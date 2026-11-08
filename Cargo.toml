@@ -70,6 +70,9 @@ ropey = "1"  # Efficient text rope for document handling
 encoding_rs = "0.8"  # Character encoding detection and conversion (Windows-1252 support)
 base64 = "0.22"  # Base64 encoding for JSON resource data
 
+[dev-dependencies]
+png = "0.17"  # Reading back the images the image list commands write
+
 [lib]
 name = "vb6_lsp"
 path = "src/lib.rs"

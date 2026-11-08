@@ -111,6 +111,8 @@ fn handle_cli_command(args: &[String]) -> anyhow::Result<()> {
         "read-bags" => cmd_read_bags(args),
         "write-res" => cmd_write_res(args),
         "parse-string-table" => cmd_parse_string_table(args),
+        "read-imagelists" => cmd_read_imagelists(args),
+        "extract-imagelists" => cmd_extract_imagelists(args),
         _ => {
             eprintln!("Unknown command: {}", args[0]);
             eprintln!("Available commands:");
@@ -118,6 +120,8 @@ fn handle_cli_command(args: &[String]) -> anyhow::Result<()> {
             eprintln!("  read-form <form> [--com-decode]        - Control tree with .frx/.ctx data resolved");
             eprintln!("  extract-form <form> <dir> [--com-decode] - Write the form's pictures and bags");
             eprintln!("  read-bags <form>                       - Decode the VB property bags of third-party controls as JSON");
+            eprintln!("  read-imagelists <file.resx> [--designer <file.Designer.cs>] - Index of the image lists in a .resx");
+            eprintln!("  extract-imagelists <file.resx> <dir> [--designer <file.Designer.cs>] - Write each image as PNG plus index.json");
             eprintln!("  write-res <input.json> <output.res>    - Write a .res file");
             eprintln!("  parse-string-table <file.res> <id>     - Parse string table");
             std::process::exit(1);
@@ -156,6 +160,68 @@ fn cmd_read_form(args: &[String]) -> anyhow::Result<()> {
     let com_decode = args.iter().any(|a| a == "--com-decode");
     let export = build_form_export_cli(path, com_decode)?;
     println!("{}", serde_json::to_string_pretty(&export)?);
+    Ok(())
+}
+
+/// Split the arguments after the command name into positional ones and the `--designer` path.
+fn imagelist_args(args: &[String]) -> (Vec<&String>, Option<&String>) {
+    let mut positional = Vec::new();
+    let mut designer = None;
+    let mut rest = args[1..].iter();
+    while let Some(arg) = rest.next() {
+        if arg == "--designer" {
+            designer = rest.next();
+        } else if !arg.starts_with("--") {
+            positional.push(arg);
+        }
+    }
+    (positional, designer)
+}
+
+/// Read the image lists of a resource file, with the designer file's key names when it is given.
+fn read_imagelists_cli(
+    resx: &str,
+    designer: Option<&String>,
+) -> anyhow::Result<Vec<vb6_formats::imagelist::ImageListOutcome>> {
+    let resx_text = std::fs::read_to_string(resx)?;
+    let designer_text = designer.map(std::fs::read_to_string).transpose()?;
+    Ok(vb6_formats::imagelist::read_image_lists(&resx_text, designer_text.as_deref())?)
+}
+
+fn cmd_read_imagelists(args: &[String]) -> anyhow::Result<()> {
+    let (positional, designer) = imagelist_args(args);
+    if positional.is_empty() {
+        eprintln!("Usage: vb6-lsp read-imagelists <file.resx> [--designer <file.Designer.cs>]");
+        std::process::exit(1);
+    }
+    let outcomes = read_imagelists_cli(positional[0], designer)?;
+    let index = vb6_formats::imagelist::index_json(positional[0], &outcomes, false);
+    println!("{}", serde_json::to_string_pretty(&index)?);
+    Ok(())
+}
+
+fn cmd_extract_imagelists(args: &[String]) -> anyhow::Result<()> {
+    let (positional, designer) = imagelist_args(args);
+    if positional.len() < 2 {
+        eprintln!("Usage: vb6-lsp extract-imagelists <file.resx> <output-dir> [--designer <file.Designer.cs>]");
+        std::process::exit(1);
+    }
+    let outdir = std::path::Path::new(positional[1].as_str());
+    let outcomes = read_imagelists_cli(positional[0], designer)?;
+    for outcome in &outcomes {
+        let Ok(list) = &outcome.list else { continue };
+        for image in &list.images {
+            let path = outdir.join(vb6_formats::imagelist::image_file_name(&outcome.name, image));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&path, vb6_formats::imagelist::encode_png(image.width, image.height, &image.rgba)?)?;
+        }
+    }
+    let index = vb6_formats::imagelist::index_json(positional[0], &outcomes, true);
+    std::fs::create_dir_all(outdir)?;
+    std::fs::write(outdir.join("index.json"), serde_json::to_string_pretty(&index)?)?;
+    println!("{}", serde_json::to_string_pretty(&index)?);
     Ok(())
 }
 

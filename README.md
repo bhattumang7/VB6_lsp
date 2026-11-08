@@ -243,9 +243,15 @@ vb6-lsp extract-form Main.frm out/
 # Decode the VB6 property bags that VB-authored controls keep in the .frx:
 # every record as name, type and value; nested groups (a column's value list) are flattened
 vb6-lsp read-bags Main.frm
+
+# Image lists of a .NET WinForms .resx file: JSON index, or every image as PNG plus index.json.
+# The designer source (optional) supplies the image key names.
+vb6-lsp read-imagelists Form1.resx --designer Form1.Designer.cs
+vb6-lsp extract-imagelists Form1.resx out/ --designer Form1.Designer.cs
 ```
 
-See [docs/RESOURCE_FILES.md](docs/RESOURCE_FILES.md) for format details.
+See [docs/RESOURCE_FILES.md](docs/RESOURCE_FILES.md) for format details and
+[docs/IMAGE_LISTS.md](docs/IMAGE_LISTS.md) for the image list commands.
 
 ## Neovim setup
 
