@@ -294,6 +294,23 @@ fn short_and_long_strings_decode_with_their_prefix_width() {
 }
 
 #[test]
+fn a_short_string_of_255_bytes_or_more_has_a_marker_and_a_u16_length() {
+    let text = "x".repeat(849);
+    let mut blob = vec![0xFFu8];
+    blob.extend_from_slice(&849u16.to_le_bytes());
+    blob.extend_from_slice(text.as_bytes());
+    assert_eq!(
+        decode_span(&blob, 0, PropKind::StringShort).unwrap(),
+        (FrxValue::Text(text.clone()), 852)
+    );
+    assert_eq!(encode(&FrxValue::Text(text), PropKind::StringShort), blob);
+
+    // 254 bytes is still the one-byte form; 255 bytes is the first that needs the marker.
+    assert_eq!(encode(&FrxValue::Text("y".repeat(254)), PropKind::StringShort)[0], 254);
+    assert_eq!(encode(&FrxValue::Text("y".repeat(255)), PropKind::StringShort)[..3], [0xFF, 255, 0]);
+}
+
+#[test]
 fn a_string_longer_than_the_file_is_a_length_overflow() {
     assert_eq!(
         decode(&[9, b'a', b'b'], 0, PropKind::StringShort).unwrap_err(),

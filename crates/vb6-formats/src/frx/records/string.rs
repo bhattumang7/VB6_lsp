@@ -32,21 +32,33 @@ impl<'a> LenPrefixedBytes<'a> {
 ///
 /// On-disk layout:
 /// ```text
-/// byteLen: u8              — number of bytes of string data (max 255)
+/// byteLen: u8              — number of bytes of string data (0 to 254)
 /// data:    [u8; byteLen]   — ANSI bytes (no NUL terminator)
 /// ```
 ///
-/// Used for short Caption / Tag properties referenced without `$` in the `.frm`
-/// file.  Strings longer than 255 bytes use `LenPrefixedBytes` (the `$` form).
+/// A string of 255 bytes or more has the marker byte 0xFF instead, then its length as a u16 LE:
+/// ```text
+/// 0xFF, byteLen: u16 LE, data: [u8; byteLen]
+/// ```
+///
+/// Used for Caption / Tag / Text properties referenced without `$` in the `.frm`
+/// file.
 #[derive(Debug)]
 pub struct StringShortBytes<'a> {
     pub data: &'a [u8],
 }
 
+/// The length byte that says a u16 length follows.
+const LONG_MARKER: usize = 0xFF;
+
 impl<'a> StringShortBytes<'a> {
     pub fn read(r: &mut FrxReader<'a>) -> Result<Self, FrxError> {
         let at = r.pos();
-        let len = r.read_u8()? as usize;
+        let mut len = r.read_u8()? as usize;
+        if len == LONG_MARKER {
+            // A string of 255 bytes or more: the marker byte, then the length as a u16.
+            len = r.read_u16_le()? as usize;
+        }
         if len > r.remaining() {
             return Err(FrxError::LengthOverflow {
                 pos: at,
@@ -59,8 +71,14 @@ impl<'a> StringShortBytes<'a> {
     }
 
     pub fn write(data: &[u8], out: &mut Vec<u8>) {
-        let len = data.len().min(255);
-        out.push(len as u8);
-        out.extend_from_slice(&data[..len]);
+        if data.len() < LONG_MARKER {
+            out.push(data.len() as u8);
+            out.extend_from_slice(data);
+        } else {
+            let len = data.len().min(u16::MAX as usize);
+            out.push(LONG_MARKER as u8);
+            out.extend_from_slice(&(len as u16).to_le_bytes());
+            out.extend_from_slice(&data[..len]);
+        }
     }
 }
