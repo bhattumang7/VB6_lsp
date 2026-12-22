@@ -1,5 +1,6 @@
 //! Reading designer values and the companion records they point at.
 
+use super::coerce::{self, Source};
 use super::number::Number;
 use vb6_formats::frm::{BeginBlock, PropValue, Property};
 use vb6_formats::frx::records::{
@@ -97,7 +98,9 @@ impl<'a> Value<'a> {
             let dollar = reference.dollar;
             return self.companion(&reference, |r| {
                 Ok(if dollar {
-                    LenPrefixedBytes::read(r)?.data.to_vec()
+                    // Such a string ends at its first NUL.
+                    let data = LenPrefixedBytes::read(r)?.data;
+                    data.split(|&b| b == 0).next().unwrap_or_default().to_vec()
                 } else {
                     StringShortBytes::read(r)?.data.to_vec()
                 })
@@ -105,6 +108,8 @@ impl<'a> Value<'a> {
         }
         let quoted = self
             .text
+            .strip_prefix('$')
+            .unwrap_or(self.text)
             .strip_prefix('"')
             .and_then(|t| t.strip_suffix('"'))
             .ok_or_else(|| self.bad())?;
@@ -231,6 +236,8 @@ pub(super) enum Member {
     Whole(i32),
     /// A number with a fraction or an exponent, or too large for [`Member::Whole`].
     Real(Number),
+    /// Data held in the companion file, which converts to no text or number.
+    Blob,
 }
 
 /// A real number as a property block writes it: an optional minus sign, digits with
@@ -269,16 +276,27 @@ fn decimal(text: &str) -> Option<Number> {
             }
         }
     };
-    Some(Number::new(negative, whole, fraction, power))
+    Number::new(negative, whole, fraction, power)
 }
 
 impl<'a> Value<'a> {
     pub(super) fn member(&self) -> Result<Member, FormError> {
-        if self.text.starts_with('"') {
-            return Ok(Member::Text);
+        if let Some(reference) = frx::parse_frx_reference(self.text) {
+            // With a `$`, what the companion file holds is the string itself.
+            if reference.dollar {
+                self.string()?;
+                return Ok(Member::Text);
+            }
+            let file = (self.companions)(&reference.file)
+                .ok_or_else(|| FormError::MissingCompanion(reference.file.clone()))?;
+            // Nothing can be held past the end of the file.
+            if reference.offset as usize > file.len() {
+                return Err(self.refused());
+            }
+            return Ok(Member::Blob);
         }
-        if self.text.contains(':') {
-            unimplemented!("a property block member held in a companion file");
+        if self.text.starts_with('"') || self.text.starts_with('$') {
+            return Ok(Member::Text);
         }
         if let Some(number) = syntax::integer(self.text) {
             return Ok(Member::Whole(number));
@@ -296,7 +314,8 @@ impl<'a> Value<'a> {
         Ok(match self.member()? {
             Member::Whole(n) => Some(n != 0),
             Member::Real(n) => Some(!n.is_zero()),
-            Member::Text => unimplemented!("conversion of {} to a Boolean member", self.text),
+            Member::Text => coerce::boolean(&Source::Text(&self.characters()?)),
+            Member::Blob => None,
         })
     }
 
@@ -305,7 +324,8 @@ impl<'a> Value<'a> {
         Ok(match self.member()? {
             Member::Whole(n) => i16::try_from(n).ok(),
             Member::Real(n) => n.whole().and_then(|n| i16::try_from(n).ok()),
-            Member::Text => unimplemented!("conversion of {} to a 16-bit member", self.text),
+            Member::Text => coerce::integer(&Source::Text(&self.characters()?)),
+            Member::Blob => None,
         })
     }
 
@@ -322,17 +342,39 @@ impl<'a> Value<'a> {
     }
 
     /// A size in points as a currency value, ten-thousandths, on a screen of `dpi`
-    /// dots to the inch.
-    fn member_size(&self, dpi: u64) -> Result<u32, FormError> {
+    /// dots to the inch. `None` if it does not convert.
+    fn member_size(&self, dpi: u64) -> Result<Option<u32>, FormError> {
         let ten_thousandths = match self.member()? {
-            Member::Whole(n) => u64::try_from(n).ok().map(|n| n * 10_000),
-            Member::Real(n) => n.currency().and_then(|n| u64::try_from(n).ok()),
-            Member::Text => unimplemented!("conversion of {} to a font size", self.text),
+            Member::Whole(n) => Some(i64::from(n) * 10_000),
+            Member::Real(n) => n.currency(),
+            Member::Text => coerce::currency(&Source::Text(&self.characters()?)),
+            Member::Blob => None,
         };
         ten_thousandths
-            .filter(|&n| takes_size(n, dpi))
-            .and_then(|n| u32::try_from(n).ok())
-            .ok_or_else(|| self.refused())
+            .map(|n| {
+                u64::try_from(n)
+                    .ok()
+                    .filter(|&n| takes_size(n, dpi))
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| self.refused())
+            })
+            .transpose()
+    }
+
+    /// The member as a string. `None` for one that does not convert.
+    fn member_string(&self) -> Result<Option<Vec<u8>>, FormError> {
+        let number = match self.member()? {
+            Member::Text => return self.string().map(Some),
+            Member::Blob => return Ok(None),
+            Member::Whole(n) => Source::Whole(n),
+            Member::Real(n) => Source::Real(n),
+        };
+        coerce::string(&number)
+            .map(|units| {
+                let text = String::from_utf16(&units).map_err(|_| self.bad())?;
+                ansi(&text)
+            })
+            .transpose()
     }
 }
 
@@ -360,15 +402,13 @@ pub fn check_members(
 ) -> Result<(), FormError> {
     for property in members {
         if let PropValue::Scalar(text) = &property.value {
-            if !text.contains(':') {
-                Value {
-                    control,
-                    property: property.name.as_str(),
-                    text,
-                    companions,
-                }
-                .member()?;
+            Value {
+                control,
+                property: property.name.as_str(),
+                text,
+                companions,
             }
+            .member()?;
         }
     }
     Ok(())
@@ -392,20 +432,20 @@ pub fn font(
     };
     let mut font = start.clone();
     if let Some(name) = member("Name") {
-        let Member::Text = name.member()? else {
-            unimplemented!("conversion of a number to a font name");
-        };
-        let face = name.string()?;
-        if face.len() > LONGEST_FACE {
-            return Err(name.refused());
-        }
-        // A name that differs only in case keeps the spelling the font has.
-        if !face.eq_ignore_ascii_case(&font.name) {
-            font.name = face;
+        if let Some(face) = name.member_string()? {
+            if face.len() > LONGEST_FACE {
+                return Err(name.refused());
+            }
+            // A name that differs only in case keeps the spelling the font has.
+            if !face.eq_ignore_ascii_case(&font.name) {
+                font.name = face;
+            }
         }
     }
     if let Some(size) = member("Size") {
-        font.size_times_10k = size.member_size(dpi)?;
+        if let Some(n) = size.member_size(dpi)? {
+            font.size_times_10k = n;
+        }
     }
     if let Some(charset) = member("Charset") {
         if let Some(n) = charset.member_unsigned(255)? {

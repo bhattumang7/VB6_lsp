@@ -1,6 +1,8 @@
 //! A number with a fraction or an exponent as a property block holds it: the type it
 //! is stored as, and what a reader that asks for another type gets.
 
+use super::coerce::{self, Source};
+
 /// The ten-thousandths of a currency value in one.
 const CURRENCY_UNIT: i64 = 10_000;
 /// The most significant digits a number here may have, and the most decimal places.
@@ -26,7 +28,13 @@ pub(super) enum Number {
 impl Number {
     /// The type of the value with the digits `whole`.`fraction` times ten to the
     /// `exponent`.
-    pub(super) fn new(negative: bool, whole: &str, fraction: &str, exponent: i64) -> Number {
+    /// `None` for a number that no type takes.
+    pub(super) fn new(
+        negative: bool,
+        whole: &str,
+        fraction: &str,
+        exponent: i64,
+    ) -> Option<Number> {
         let all = [whole, fraction].concat();
         let mut digits = all.trim_start_matches('0');
         let mut power = exponent.saturating_sub(fraction.len() as i64);
@@ -41,20 +49,21 @@ impl Number {
         let scale = power.saturating_neg().max(0);
         let whole_digits = count.saturating_add(power);
         if count > MOST_DIGITS || scale > MOST_DIGITS || whole_digits > MOST_DIGITS {
-            unimplemented!("type a number of more than 28 digits or decimal places");
+            // Past what is typed here, the system says which type takes it.
+            return coerce::number(negative, digits, power);
         }
         // Both are at most 28 from here, so the mantissa fits.
         let mantissa = digits.parse::<u128>().expect("decimal digits")
             * 10u128.pow(power.max(0) as u32);
         let signed = |n: u128| if negative { -(n as f64) } else { n as f64 };
-        if scale == 0 && whole_digits <= 7 {
+        Some(if scale == 0 && whole_digits <= 7 {
             Number::Single(signed(mantissa) as f32)
         } else if scale == 0 && whole_digits <= 15 {
             Number::Double(signed(mantissa))
         } else if (1..=4).contains(&scale) && whole_digits <= 15 {
             let units = mantissa * 10u128.pow(4 - scale as u32);
             let Ok(units) = i64::try_from(units) else {
-                unimplemented!("type a number beyond the currency range");
+                return coerce::number(negative, digits, power);
             };
             Number::Currency(if negative { -units } else { units })
         } else {
@@ -63,7 +72,7 @@ impl Number {
                 mantissa,
                 scale: scale as u8,
             }
-        }
+        })
     }
 
     /// The nearest whole number, halves to the even one.
@@ -141,7 +150,7 @@ impl Number {
             } => (negative, mantissa, scale),
         };
         if negative && mantissa == 0 {
-            unimplemented!("write a negative zero as a string");
+            return self.system_text();
         }
         let unit = 10u128.pow(u32::from(scale));
         let fraction = format!("{:0width$}", mantissa % unit, width = usize::from(scale));
@@ -149,10 +158,19 @@ impl Number {
         let sign = if negative { "-" } else { "" };
         match (mantissa / unit, scale) {
             (whole, 0) => format!("{sign}{whole}"),
-            (0, _) => unimplemented!("write a fraction below one as the user's locale does"),
+            // Whether a zero leads is the user's setting.
+            (0, _) => self.system_text(),
             (whole, _) if fraction.is_empty() => format!("{sign}{whole}"),
             (whole, _) => format!("{sign}{whole}{point}{fraction}"),
         }
+    }
+}
+
+impl Number {
+    /// The value as the system writes it in the user's locale.
+    fn system_text(self) -> String {
+        let units = coerce::string(&Source::Real(self)).expect("a number can be written");
+        String::from_utf16_lossy(&units)
     }
 }
 

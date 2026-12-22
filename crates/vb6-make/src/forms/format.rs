@@ -3,6 +3,7 @@
 
 use vb6_formats::frm::{Property, PropValue};
 
+use super::coerce::{self, Source};
 use super::number::Number;
 use super::value::{self, Companions, Member, Value};
 use super::{Environment, FormError};
@@ -90,12 +91,14 @@ fn load(
             None => None,
         })
     };
+    // A member held in the companion file is not a string: the format stays empty.
+    let format = match member("Format") {
+        Some(v) if !matches!(v.member()?, Member::Blob) => text(&v, environment.decimal_symbol)?,
+        _ => Vec::new(),
+    };
     let mut object = DataFormat {
         format_type: number("Type")?.unwrap_or(0),
-        format: member("Format")
-            .map(|v| text(&v, environment.decimal_symbol))
-            .transpose()?
-            .unwrap_or_default(),
+        format,
         has_values: number("HaveTrueFalseNull")?.unwrap_or(0),
         values: [
             Stored::Boolean(true),
@@ -135,13 +138,15 @@ fn long(v: &Value<'_>) -> Result<Option<i32>, FormError> {
     Ok(match v.member()? {
         Member::Whole(n) => Some(n),
         Member::Real(n) => n.whole().and_then(|n| i32::try_from(n).ok()),
-        Member::Text => unimplemented!("conversion of a string data format member to a number"),
+        Member::Text => coerce::long(&Source::Text(&v.characters()?)),
+        Member::Blob => None,
     })
 }
 
 fn text(v: &Value<'_>, point: char) -> Result<Vec<u16>, FormError> {
     Ok(match v.member()? {
         Member::Text => v.characters()?.encode_utf16().collect(),
+        Member::Blob => unreachable!("not asked of data in the companion file"),
         Member::Whole(n) => n.to_string().encode_utf16().collect(),
         Member::Real(n) => n.text(point).encode_utf16().collect(),
     })
@@ -150,6 +155,7 @@ fn text(v: &Value<'_>, point: char) -> Result<Vec<u16>, FormError> {
 fn stored(v: &Value<'_>) -> Result<Stored, FormError> {
     Ok(match v.member()? {
         Member::Text => Stored::Text(v.characters()?.encode_utf16().collect()),
+        Member::Blob => unimplemented!("a data format value held in a companion file"),
         Member::Whole(n) => Stored::Number(StoredNumber::Whole(n)),
         Member::Real(n) => Stored::Number(StoredNumber::Real(n)),
     })

@@ -12,6 +12,7 @@
 //! what is missing.
 
 pub mod class;
+mod coerce;
 mod format;
 mod number;
 mod record;

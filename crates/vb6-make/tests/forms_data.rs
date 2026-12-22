@@ -4,7 +4,7 @@ mod form_support;
 
 use form_support::*;
 use vb6_formats::frm::parse_frm;
-use vb6_make::forms::encode_form;
+use vb6_make::forms::{encode_form, FormError};
 
 /// The data of a form whose only control `T` stores `tail` after its position.
 fn expected(type_code: u8, position: &[u8], tail: &[u8]) -> Vec<u8> {
@@ -378,22 +378,95 @@ fn a_number_for_the_format_is_written_out_as_a_string() {
     }
 }
 
-#[test]
-#[should_panic(expected = "as the user's locale does")]
-fn a_fraction_below_one_for_the_format_is_not_written_yet() {
-    encode_control("TextBox", &block(&["Format = 0.5"]));
+/// The user's decimal symbol, and whether a zero leads a fraction.
+fn fraction_settings() -> (String, bool) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocaleInfoW(locale: u32, kind: u32, out: *mut u16, length: i32) -> i32;
+    }
+    let read = |kind| {
+        let mut out = [0u16; 8];
+        // SAFETY: the buffer is as long as said.
+        let length = unsafe { GetLocaleInfoW(0x400, kind, out.as_mut_ptr(), 8) };
+        String::from_utf16(&out[..length as usize - 1]).unwrap()
+    };
+    (read(0x0E), read(0x12) == "1")
+}
+
+fn text_box_with_format(text: &str) -> Vec<u8> {
+    let object = [header([0, 0, 0, text.len() as u32, 0, 0, 0, 0]), wide(text), footer(0, 0)];
+    text_box_with(&object.concat())
 }
 
 #[test]
-#[should_panic(expected = "more than 28 digits")]
-fn a_number_longer_than_a_decimal_is_not_typed_yet() {
-    encode_control("TextBox", &block(&["Type = 1e40"]));
+fn a_fraction_below_one_for_the_format_is_written_as_the_user_writes_it() {
+    let (point, leading_zero) = fraction_settings();
+    let zero = if leading_zero { "0" } else { "" };
+    for (line, sign, digits) in [
+        ("Format = 0.5", "", "5"),
+        ("Format = -0.25", "-", "25"),
+        ("Format = 0.000001", "", "000001"),
+    ] {
+        assert_eq!(
+            encode_control("TextBox", &block(&[line])),
+            text_box_with_format(&format!("{sign}{zero}{point}{digits}")),
+            "{line}"
+        );
+    }
 }
 
 #[test]
-#[should_panic(expected = "conversion of a string data format member to a number")]
-fn a_string_for_a_number_is_not_converted_yet() {
-    encode_control("TextBox", &block(&["Type = \"1\""]));
+fn a_negative_zero_for_the_format_keeps_its_sign() {
+    assert_eq!(
+        encode_control("TextBox", &block(&["Format = -0e0"])),
+        text_box_with_format("-0")
+    );
+}
+
+#[test]
+fn a_number_longer_than_a_decimal_is_a_double() {
+    // Too large for the whole number the member takes, so it counts as not given.
+    for line in ["Type = 1e40", "Type = 1234567890123456789012345678901234567890"] {
+        assert_eq!(
+            encode_control("TextBox", &block(&[line, "Format = \"x\""])),
+            encode_control("TextBox", &block(&["Format = \"x\""])),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_number_no_type_takes_is_a_load_error() {
+    let source = form(&control("TextBox", "T", &block(&["Type = 1e400"])));
+    assert_eq!(
+        encode_with(&source, &[]),
+        Err(FormError::Refused {
+            control: "T".into(),
+            property: "Type".into(),
+            value: "1e400".into(),
+        })
+    );
+}
+
+#[test]
+fn a_string_is_converted_to_the_number_a_member_takes() {
+    let text = encode_control("TextBox", &block(&["Type = \"1\"", "Format = \"x\"", "LCID = \"1033\""]));
+    let number = encode_control("TextBox", &block(&["Type = 1", "Format = \"x\"", "LCID = 1033"]));
+    assert_eq!(text, number);
+    let unread = encode_control("TextBox", &block(&["Type = \"one\"", "Format = \"x\""]));
+    let absent = encode_control("TextBox", &block(&["Format = \"x\""]));
+    assert_eq!(unread, absent);
+}
+
+#[test]
+fn a_member_held_in_the_companion_file_counts_as_not_given() {
+    let source = |lines: &[&str]| form(&control("TextBox", "T", &block(lines)));
+    let held = source(&["Type = \"F.frx\":0000", "Format = \"F.frx\":0000", "LCID = 1033"]);
+    let absent = source(&["LCID = 1033"]);
+    assert_eq!(
+        encode_with(&held, &[0; 4]).unwrap(),
+        encode_with(&absent, &[0; 4]).unwrap()
+    );
 }
 
 #[test]

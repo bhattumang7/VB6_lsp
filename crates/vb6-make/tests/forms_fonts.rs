@@ -460,3 +460,92 @@ fn font_members_with_fractions_and_exponents_are_converted() {
         );
     }
 }
+
+#[test]
+fn a_face_name_kept_as_a_string_in_the_companion_file() {
+    // It ends at its first NUL.
+    let companion = [&12u32.to_le_bytes()[..], b"Courier\0junk"].concat();
+    let lines = "BeginProperty Font\n Name = $\"F.frx\":0000\n Size = 12\n EndProperty";
+    let mut expected = form_with_font(font("Courier", 0, 400, 0, 120_000));
+    expected.push(4);
+    assert_eq!(body_of(&encode_with(&form(lines), &companion).unwrap()), expected);
+}
+
+#[test]
+fn a_quoted_string_may_carry_the_companion_mark() {
+    let lines = "BeginProperty Font\n Name = $\"Courier\"\n Size = 12\n EndProperty";
+    let mut expected = form_with_font(font("Courier", 0, 400, 0, 120_000));
+    expected.push(4);
+    assert_eq!(stored(lines), expected);
+}
+
+fn size_12_block(members: &str) -> String {
+    format!("BeginProperty Font\n {members}\n EndProperty")
+}
+
+#[test]
+fn members_written_as_text_are_converted() {
+    let expected = |lines: &str| stored(&over_lines(lines));
+    assert_eq!(
+        expected("Name = \"Courier\"\n Size = \"14\"\n Charset = \"2\"\n Weight = \"500\"\n \
+                  Underline = \"False\"\n Italic = \"0\"\n Strikethrough = \"True\""),
+        form_font("Courier", 2, 500, 8, 140_000)
+    );
+}
+
+#[test]
+fn text_that_does_not_convert_leaves_the_font_as_it_was() {
+    let unchanged = stored(&over_lines("Unused = 1"));
+    for members in [
+        "Size = \"large\"",
+        "Charset = \"ansi\"",
+        "Weight = \"70000\"",
+        "Weight = \"\"",
+        "Italic = \"perhaps\"",
+        "Size = 1e30",
+    ] {
+        assert_eq!(stored(&over_lines(members)), unchanged, "{members}");
+    }
+}
+
+#[test]
+fn a_number_given_as_the_face_name_becomes_its_digits() {
+    for (value, name) in [("12", "12"), ("-70000", "-70000"), ("1E2", "100")] {
+        let lines = size_12_block(&format!("Name = {value}\n Size = 12"));
+        let mut expected = form_with_font(font(name, 0, 400, 0, 120_000));
+        expected.push(4);
+        assert_eq!(stored(&lines), expected, "{value}");
+    }
+}
+
+#[test]
+fn a_member_held_in_the_companion_file_is_not_taken() {
+    let unchanged = stored(&over_lines("Unused = 1"));
+    let companion = [0u8; 8];
+    for name in ["Name", "Size", "Charset", "Weight", "Italic", "Unused"] {
+        // The very end of the file still holds it.
+        for offset in ["0000", "0008"] {
+            let lines = over_lines(&format!("{name} = \"F.frx\":{offset}"));
+            let out = encode_with(&form(&lines), &companion).unwrap();
+            assert_eq!(body_of(&out), unchanged, "{name}");
+        }
+    }
+}
+
+#[test]
+fn a_member_that_points_nowhere_is_a_load_error() {
+    let lines = over_lines("Size = \"F.frx\":0009");
+    assert_eq!(
+        encode_with(&form(&lines), &[0; 8]),
+        Err(FormError::Refused {
+            control: "F".into(),
+            property: "Size".into(),
+            value: "\"F.frx\":0009".into(),
+        })
+    );
+    let lines = over_lines("Size = \"G.frx\":0000");
+    assert_eq!(
+        encode_with(&form(&lines), &[0; 8]),
+        Err(FormError::MissingCompanion("G.frx".into()))
+    );
+}
