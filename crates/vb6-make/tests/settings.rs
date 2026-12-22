@@ -130,7 +130,8 @@ fn threading_model_depends_on_the_project() {
 fn retention_needs_unattended_and_thread_counts_are_corrected() {
     let settings = |text: &str| read(ProjectType::OleDll, text, Edition::Professional);
     assert!(!settings("Retained=1").retained);
-    assert!(!settings("RequireLicenseKey=0").require_license_key);
+    assert!(settings("RequireLicenseKey=0").require_license_key);
+    assert!(!settings("").require_license_key);
     assert!(settings("RequireLicenseKey=-1").require_license_key);
     assert_eq!(settings("Unattended=1\nMaxNumberOfThreads=0").max_threads, 1);
     assert_eq!(settings("Unattended=1\nMaxNumberOfThreads=32768").max_threads, 1);
@@ -168,11 +169,26 @@ fn base_addresses() {
 }
 
 #[test]
-fn title_keeps_thirty_nine_characters_and_empty_resource_file_is_none() {
+fn title_is_read_whole_and_empty_resource_file_is_none() {
     let long = "é".repeat(50);
     let settings = read(ProjectType::Exe, &format!("Title={long}\nResFile32=\"\""), Edition::Professional);
-    assert_eq!(settings.title, "é".repeat(39));
+    assert_eq!(settings.title, long);
     assert_eq!(settings.resource_file, None);
+}
+
+#[test]
+fn a_title_is_cut_to_thirty_nine_bytes_of_the_code_page() {
+    let single = encoding_rs::WINDOWS_1252;
+    assert_eq!(truncated(&"é".repeat(50), single), "é".repeat(39));
+    assert_eq!(truncated("short", single), "short");
+    let double = encoding_rs::SHIFT_JIS;
+    // Nineteen characters of two bytes make 38; a twentieth does not fit.
+    assert_eq!(truncated(&"日".repeat(25), double), "日".repeat(19));
+    // A single byte still fits after them, and nothing follows the character
+    // that did not.
+    assert_eq!(truncated(&format!("{}a", "日".repeat(19)), double), format!("{}a", "日".repeat(19)));
+    assert_eq!(truncated(&format!("a{}", "日".repeat(19)), double), format!("a{}", "日".repeat(19)));
+    assert_eq!(truncated(&format!("ab{}c", "日".repeat(19)), double), format!("ab{}", "日".repeat(18)));
 }
 
 #[test]

@@ -52,7 +52,6 @@ fn parts_not_built_yet_are_named() {
         ("component", "Object={00000000-0000-0000-0000-000000000000}#1.0#0; a.ocx\r\n", Unsupported::Component, "a.ocx"),
         ("subproject", "Reference=*\\Aother.vbp\r\n", Unsupported::ProjectReference, "other.vbp"),
         ("switches", "[VBCompiler]\r\nLinkSwitches=/MAP\r\n", Unsupported::LinkSwitches, ""),
-        ("increment", "AutoIncrementVer=1\r\n", Unsupported::AutoIncrement, ""),
     ];
     for (test, line, part, name) in cases {
         let error = refused(test, &format!("{PCODE}{line}"), MAIN);

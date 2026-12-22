@@ -116,6 +116,8 @@ pub(super) fn default_value(
         Value::Single(_) => VT_R4,
         Value::Double(_) => VT_R8,
         Value::String(_) => VT_BSTR,
+        Value::Decimal(_) => VT_DECIMAL,
+        Value::FileTime(_) => VT_FILETIME,
     };
     if matches!(target, VT_EMPTY | VT_VARIANT) || (source == target && target != VT_ERROR) {
         // An object value is `Nothing` whatever its tag; that is checked when it is stored.

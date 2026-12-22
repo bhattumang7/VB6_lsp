@@ -8,6 +8,7 @@
 use super::build::{build_library, is_public, BuildError};
 use super::calls::LibraryCall;
 use super::compat::*;
+use super::names::same_identifier;
 use super::project::*;
 use super::signatures::*;
 
@@ -109,7 +110,8 @@ pub fn build_compatible_library(
             &declared.procedures,
             &declared.events,
             &members,
-            &same_named_type,
+            input.code_page,
+            &|a, b| same_named_type(a, b, input.code_page),
         )
         .map_err(|error| match error {
             ContinueError::Signature(error) => CompatibleError::Signature(error),
@@ -132,7 +134,7 @@ pub fn build_compatible_library(
         class.events = event_set;
         for user in &mut class.types {
             let name = &user.name;
-            if let Some(kept) = matching.user_types.iter().find(|kept| same_name(&kept.name, name)) {
+            if let Some(kept) = matching.user_types.iter().find(|kept| same_identifier(&kept.name, name, input.code_page)) {
                 user.id = Some(earlier.types[kept.earlier as usize].id);
             }
         }

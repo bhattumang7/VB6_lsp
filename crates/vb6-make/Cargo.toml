@@ -14,7 +14,11 @@ vb6-image = { path = "../vb6-image" }
 vb6-link = { path = "../vb6-link" }
 vb6-sema = { path = "../vb6-sema" }
 vb6-syntax = { path = "../vb6-syntax" }
+vb6-typelib = { path = "../vb6-typelib" }
 encoding_rs = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-registry = "0.6"
 
 [dev-dependencies]
 encoding_rs = "0.8"

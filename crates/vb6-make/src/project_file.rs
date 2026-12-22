@@ -71,6 +71,16 @@ impl ProjectText {
         Ok(result)
     }
 
+    /// The keys and values before the first section, in the file's order.
+    pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.main.iter().map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+
+    /// The sections, each with its name and its keys and values, in order.
+    pub fn sections(&self) -> impl Iterator<Item = (&str, &[(String, String)])> {
+        self.sections.iter().map(|s| (s.name.as_str(), s.entries.as_slice()))
+    }
+
     /// The value of a key that comes before the first section.
     pub fn value(&self, key: &str) -> Option<&str> {
         self.main.iter().rev().find(|(k, _)| k.eq_ignore_ascii_case(key)).map(|(_, v)| v.as_str())

@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use vb6_formats::vbp::{
     CompatibilityMode, CompilationType, OptimizationType, ProjectType, StartMode, ThreadingModel,
-    TypeLibReference, VbpFile,
+    TypeLibReference, VbpFile, VbpReading,
 };
 
 fn sample() -> (PathBuf, VbpFile) {
@@ -15,7 +15,11 @@ fn sample() -> (PathBuf, VbpFile) {
         .join("fixtures")
         .join("vb6_sample")
         .join("Project1.vbp");
-    let vbp = VbpFile::parse(&path).expect("the sample project parses");
+    let vbp = VbpFile::parse(&path, VbpReading::Editor).expect("the sample project parses");
+    // A build reads the sample the same way.
+    let build = VbpFile::parse(&path, VbpReading::Build).expect("the sample project parses");
+    assert_eq!(build.errors, []);
+    assert_eq!(build.skipped_lines, [0usize; 0]);
     (path, vbp)
 }
 
@@ -79,7 +83,7 @@ fn the_sample_projects_settings() {
         (vbp.version_info.major, vbp.version_info.minor, vbp.version_info.revision),
         (1, 0, 0)
     );
-    assert_eq!(vbp.version_info.auto_increment, 0);
+    assert!(!vbp.version_info.auto_increment);
 
     assert_eq!(vbp.compilation.compilation_type, CompilationType::NativeCode);
     assert_eq!(vbp.compilation.optimization_type, OptimizationType::FavorFastCode);
@@ -96,7 +100,7 @@ fn the_sample_projects_settings() {
     assert!(!vbp.threading.unattended);
     assert!(!vbp.threading.retained);
     assert_eq!(vbp.threading.max_threads, 1);
-    assert_eq!(vbp.threading.thread_per_object, Some(0));
+    assert!(!vbp.threading.thread_per_object);
     assert_eq!(vbp.threading.threading_model, ThreadingModel::ApartmentThreaded);
 
     assert_eq!(vbp.compatibility.mode, CompatibilityMode::NoCompatibility);

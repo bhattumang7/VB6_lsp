@@ -554,3 +554,30 @@ fn a_compiled_library_reference_is_not_mapped_to_a_project_of_the_group_that_bui
     assert_eq!(statuses, vec![(ReferenceKind::TypeLibrary, ReferenceStatus::NotLoaded)]);
     assert_eq!(app_unit.dependencies, Vec::<usize>::new());
 }
+
+/// A project opened in the editor keeps every line, however its lines break.
+#[test]
+fn every_line_of_a_project_is_loaded_whatever_breaks_its_lines() {
+    for separator in ["\n", "\r\n", "\r"] {
+        let dir = TempDir::new("breaks");
+        let vbp = dir.write(
+            "App.vbp",
+            &"Type=Exe\nModule=modMain; modMain.bas\nModule=modUtil; modUtil.bas \nName=\"App\"\n"
+                .replace('\n', separator),
+        );
+        dir.write("modMain.bas", MAIN);
+        dir.write("modUtil.bas", UTIL);
+
+        let s = Selection::load(&vbp, &no_overlay).unwrap();
+
+        assert_eq!(s.name, "App", "{separator:?}");
+        assert_eq!(s.problems, Vec::<Problem>::new());
+        assert_eq!(
+            s.units[0].members,
+            vec![
+                member("modMain", "bas", dir.path("modMain.bas"), 2, true),
+                member("modUtil", "bas", dir.path("modUtil.bas"), 3, true),
+            ]
+        );
+    }
+}

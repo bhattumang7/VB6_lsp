@@ -1,5 +1,6 @@
 //! The order in which a library's types are created and filled.
 
+use super::names::PROJECT_LCID;
 use super::*;
 
 /// Attaches the version of the tool that wrote a library, and a class's interface mark.
@@ -160,7 +161,7 @@ impl Builder<'_> {
     fn library_attributes(&mut self) {
         let p = self.project;
         self.call(LibraryCall::SetCustomData(TOOL_DATA, TOOL_VERSION));
-        self.call(LibraryCall::SetLocale(0));
+        self.call(LibraryCall::SetLocale(PROJECT_LCID));
         self.call(LibraryCall::SetName(p.name.clone()));
         if let Some(text) = &p.doc_string {
             self.call(LibraryCall::SetDocString(text.clone()));

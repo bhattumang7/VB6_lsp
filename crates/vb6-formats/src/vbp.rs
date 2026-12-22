@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 use crate::encoding::VB6FileReader;
 
+mod lines;
+use lines::Entry;
+
 /// A parsed VBP project file
 #[derive(Debug, Clone)]
 pub struct VbpFile {
@@ -74,6 +77,66 @@ pub struct VbpFile {
 
     /// All raw key-value pairs (for properties we don't specifically handle)
     pub properties: HashMap<String, String>,
+
+    /// What the file holds that stops a build. The rest of the file is still read.
+    /// Empty when read for an editor.
+    pub errors: Vec<VbpLoadError>,
+
+    /// Lines with text that are passed over after a member entry, which happens
+    /// when the file's line breaks are a single character. Empty when read for an
+    /// editor, which reads every line.
+    pub skipped_lines: Vec<usize>,
+}
+
+/// What a project file is read for, which decides how it divides into settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VbpReading {
+    /// As a build reads it, with what the build passes over and refuses.
+    Build,
+    /// Every line, for showing and analysing the project.
+    Editor,
+}
+
+/// Something in a project file that stops a build.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VbpLoadError {
+    /// 1-based line in the project file.
+    pub line: usize,
+    pub kind: VbpLoadErrorKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VbpLoadErrorKind {
+    /// A setting whose name is not known, or the first line of a form file.
+    UnknownSetting(String),
+    /// A path that is too long, or a section that is not formed properly.
+    BadFormat,
+    /// A value the named setting cannot have.
+    InvalidValue(&'static str),
+}
+
+impl VbpLoadError {
+    /// The error number.
+    pub fn number(&self) -> u32 {
+        match self.kind {
+            VbpLoadErrorKind::UnknownSetting(_) => 0x800a_c392,
+            VbpLoadErrorKind::BadFormat => 0x800a_c38b,
+            VbpLoadErrorKind::InvalidValue(_) => 0x800a_c38e,
+        }
+    }
+}
+
+impl std::error::Error for VbpLoadError {}
+
+impl std::fmt::Display for VbpLoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "project file line {}: ", self.line)?;
+        match &self.kind {
+            VbpLoadErrorKind::UnknownSetting(name) => write!(f, "unknown setting '{name}'"),
+            VbpLoadErrorKind::BadFormat => f.write_str("the file is not formed properly"),
+            VbpLoadErrorKind::InvalidValue(key) => write!(f, "invalid value for '{key}'"),
+        }
+    }
 }
 
 /// A type library or subproject reference from a `Reference=` line
@@ -138,14 +201,15 @@ pub enum ProjectType {
 }
 
 impl ProjectType {
-    fn from_str(s: &str) -> Self {
-        match s.to_lowercase().as_str() {
-            "exe" => ProjectType::Exe,
-            "oledll" => ProjectType::OleDll,
-            "oleexe" => ProjectType::OleExe,
-            "control" => ProjectType::Control,
-            _ => ProjectType::Exe,
-        }
+    fn from_name(name: &str) -> Option<Self> {
+        [
+            ("Exe", ProjectType::Exe),
+            ("OleExe", ProjectType::OleExe),
+            ("OleDll", ProjectType::OleDll),
+            ("Control", ProjectType::Control),
+        ]
+        .into_iter()
+        .find_map(|(known, kind)| known.eq_ignore_ascii_case(name).then_some(kind))
     }
 }
 
@@ -159,7 +223,7 @@ pub struct VersionInfo {
     /// Revision number
     pub revision: u16,
     /// Auto-increment revision on each compile
-    pub auto_increment: u16,
+    pub auto_increment: bool,
     /// Company name
     pub company_name: Option<String>,
     /// File description
@@ -232,10 +296,10 @@ pub struct ThreadingSettings {
     pub unattended: bool,
     /// Retain DLL in memory
     pub retained: bool,
-    /// Thread per object (-1 means use pool)
-    pub thread_per_object: Option<u16>,
+    /// Each object gets its own thread
+    pub thread_per_object: bool,
     /// Maximum number of threads
-    pub max_threads: u16,
+    pub max_threads: u32,
     /// Threading model
     pub threading_model: ThreadingModel,
 }
@@ -261,7 +325,7 @@ pub enum ThreadingModel {
 }
 
 /// Compatibility settings
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct CompatibilitySettings {
     /// Compatibility mode
     pub mode: CompatibilityMode,
@@ -273,12 +337,27 @@ pub struct CompatibilitySettings {
     pub compatible_exe_setting: Option<String>,
     /// The `VersionCompatible32` setting as written
     pub version_compatible_setting: Option<String>,
-    /// Upgrade ActiveX controls
+    /// Upgrade ActiveX controls; on unless the file has `NoControlUpgrade`
     pub upgrade_controls: bool,
     /// Remove unused control info
     pub remove_unused_control_info: bool,
     /// Generate server support files
     pub server_support_files: bool,
+}
+
+impl Default for CompatibilitySettings {
+    fn default() -> Self {
+        CompatibilitySettings {
+            mode: CompatibilityMode::default(),
+            compatible_exe: None,
+            mode_setting: None,
+            compatible_exe_setting: None,
+            version_compatible_setting: None,
+            upgrade_controls: true,
+            remove_unused_control_info: false,
+            server_support_files: false,
+        }
+    }
 }
 
 /// Compatibility mode
@@ -315,7 +394,7 @@ impl VbpFile {
     /// Parse a VBP file from its path
     ///
     /// Automatically detects encoding (UTF-8 or Windows-1252)
-    pub fn parse(vbp_path: &Path) -> Result<Self, VbpParseError> {
+    pub fn parse(vbp_path: &Path, reading: VbpReading) -> Result<Self, VbpParseError> {
         let file_content = VB6FileReader::read_file(vbp_path).map_err(|e| VbpParseError {
             message: format!("Failed to read file: {}", e),
             line: None,
@@ -329,11 +408,15 @@ impl VbpFile {
             );
         }
 
-        Self::parse_content(vbp_path, &file_content.text)
+        Self::parse_content(vbp_path, &file_content.text, reading)
     }
 
     /// Parse VBP content (useful for testing)
-    pub fn parse_content(vbp_path: &Path, content: &str) -> Result<Self, VbpParseError> {
+    pub fn parse_content(
+        vbp_path: &Path,
+        content: &str,
+        reading: VbpReading,
+    ) -> Result<Self, VbpParseError> {
         let vbp_dir = vbp_path.parent().unwrap_or(Path::new("."));
 
         let mut vbp = VbpFile {
@@ -364,229 +447,196 @@ impl VbpFile {
             compatibility: CompatibilitySettings::default(),
             custom_sections: HashMap::new(),
             properties: HashMap::new(),
+            errors: Vec::new(),
+            skipped_lines: Vec::new(),
         };
 
-        let mut current_section: Option<String> = None;
-
-        for (index, line) in content.lines().enumerate() {
-            let line_number = index + 1;
-            let line = line.trim();
-
-            // Skip empty lines
-            if line.is_empty() {
-                continue;
-            }
-
-            // Check for section headers like [MS Transaction Server]
-            if let Some(section_name) = parse_section_header(line) {
-                vbp.custom_sections
-                    .entry(section_name.clone())
-                    .or_default();
-                current_section = Some(section_name);
-                continue;
-            }
-
-            let Some((key, value)) = line.split_once('=') else {
-                continue;
-            };
-            let key = key.trim();
-            let value = value.trim();
-
-            // If we're in a custom section, store there
-            if let Some(ref section) = current_section {
-                if let Some(section_map) = vbp.custom_sections.get_mut(section) {
-                    section_map.insert(key.to_string(), value.to_string());
+        let file = match reading {
+            VbpReading::Build => lines::read(content),
+            VbpReading::Editor => lines::read_every_line(content),
+        };
+        vbp.errors = file.errors;
+        vbp.skipped_lines = file.skipped;
+        // A setting written twice takes its last value.
+        let mut settings = Settings::new();
+        let mut section = String::new();
+        for entry in file.entries {
+            match entry {
+                Entry::Setting { key: "Reference", value, line } => {
+                    if let Some(r) = parse_reference(value, vbp_dir, line) {
+                        vbp.references.push(r);
+                    }
                 }
-                continue;
+                Entry::Setting { key, value, line } => {
+                    settings.insert(key, (value, line));
+                }
+                Entry::Member { key, name, path, line } => {
+                    vbp.add_member(key, name, &path, vbp_dir, line)
+                }
+                Entry::Section { name } => {
+                    section = name.to_string();
+                    vbp.custom_sections.entry(section.clone()).or_default();
+                }
+                Entry::SectionValue { key, value } => {
+                    vbp.custom_sections
+                        .entry(section.clone())
+                        .or_default()
+                        .insert(key.to_string(), value.to_string());
+                }
             }
-
-            vbp.apply_property(canonical_key(key), value, vbp_dir, line_number);
         }
-
+        vbp.apply_settings(&settings);
         vbp.compatibility.resolve_mode();
+        match reading {
+            VbpReading::Build => vbp.errors.sort_by_key(|error| error.line),
+            VbpReading::Editor => vbp.errors.clear(),
+        }
         Ok(vbp)
     }
 
-    /// Apply a single standard `key=value` property to the project.
-    fn apply_property(&mut self, key: &str, value: &str, vbp_dir: &Path, line: usize) {
-        if self.apply_member_property(key, value, vbp_dir, line) {
-            return;
-        }
-        if self.apply_version_property(key, value) {
-            return;
-        }
-        if self.apply_compilation_property(key, value) {
-            return;
-        }
-        if self.apply_threading_property(key, value) {
-            return;
-        }
-        if self.apply_compatibility_property(key, value) {
-            return;
-        }
-        // Store other properties for potential future use
-        self.properties.insert(key.to_string(), value.to_string());
-    }
-
-    /// Handle top-level identity, members, references and objects.
-    /// Returns `true` if the key was recognized.
-    fn apply_member_property(&mut self, key: &str, value: &str, vbp_dir: &Path, line: usize) -> bool {
-        match key {
-            "Type" => self.project_type = ProjectType::from_str(value),
-            "Name" => self.name = unquote(value),
-            "Module" => self.push_member(&mut |s| &mut s.modules, value, vbp_dir, ".bas", line),
-            "Class" => self.push_member(&mut |s| &mut s.classes, value, vbp_dir, ".cls", line),
-            "Form" => self.push_member(&mut |s| &mut s.forms, value, vbp_dir, ".frm", line),
-            "UserControl" => {
-                self.push_member(&mut |s| &mut s.user_controls, value, vbp_dir, ".ctl", line)
-            }
-            "PropertyPage" => {
-                self.push_member(&mut |s| &mut s.property_pages, value, vbp_dir, ".pag", line)
-            }
-            "UserDocument" => {
-                self.push_member(&mut |s| &mut s.user_documents, value, vbp_dir, ".dob", line)
-            }
-            "Designer" => self.push_member(&mut |s| &mut s.designers, value, vbp_dir, ".dsr", line),
-            "RelatedDoc" => self.related_documents.push(vbp_dir.join(value)),
-            "Reference" => {
-                if let Some(r) = parse_reference(value, vbp_dir, line) {
-                    self.references.push(r);
-                }
-            }
+    fn add_member(&mut self, key: &str, name: &str, path: &str, vbp_dir: &Path, line: usize) {
+        let (members, extension) = match key {
+            "Module" => (&mut self.modules, "bas"),
+            "Class" => (&mut self.classes, "cls"),
+            "Form" => (&mut self.forms, "frm"),
+            "UserControl" => (&mut self.user_controls, "ctl"),
+            "PropertyPage" => (&mut self.property_pages, "pag"),
+            "UserDocument" => (&mut self.user_documents, "dob"),
+            "Designer" => (&mut self.designers, "dsr"),
+            "RelatedDoc" => return self.related_documents.push(vbp_dir.join(path)),
             "Object" => {
-                if let Some(o) = parse_object(value, line) {
-                    self.objects.push(o);
+                if let Some(object) = parse_object(name, path, line) {
+                    self.objects.push(object);
                 }
+                return;
             }
-            "Startup" => {
-                let startup_val = unquote(value);
-                // Handle VB6's special "none" indicators
-                if startup_val != "(None)" && !startup_val.is_empty() {
-                    self.startup = Some(startup_val);
-                }
+            _ => return,
+        };
+        members.push(parse_member(name, path, vbp_dir, extension, line));
+    }
+
+    /// Converts the settings' values. The order here does not depend on the file's.
+    fn apply_settings(&mut self, settings: &Settings) {
+        let mut invalid = Vec::new();
+        let value = |key: &str| settings.get(key).map(|&(value, _)| value);
+        let number = |key: &str| value(key).map(leading_number);
+        let flag = |key: &str| number(key).is_some_and(|n| n != 0);
+        let mut refuse = |key: &'static str| {
+            if let Some(&(_, line)) = settings.get(key) {
+                invalid.push(VbpLoadError { line, kind: VbpLoadErrorKind::InvalidValue(key) });
             }
-            "ExeName32" | "ExeName" => self.exe_name = Some(unquote(value)),
-            _ => return false,
-        }
-        true
-    }
+        };
 
-    /// Push a parsed member into the vector selected by `select`.
-    fn push_member(
-        &mut self,
-        select: &mut dyn FnMut(&mut Self) -> &mut Vec<ProjectMember>,
-        value: &str,
-        vbp_dir: &Path,
-        default_ext: &str,
-        line: usize,
-    ) {
-        if let Some(member) = parse_member(value, vbp_dir, default_ext, line) {
-            select(self).push(member);
+        if let Some(name) = value("Type") {
+            match ProjectType::from_name(name) {
+                Some(kind) => self.project_type = kind,
+                None => refuse("Type"),
+            }
         }
-    }
-
-    /// Handle version-info properties. Returns `true` if recognized.
-    fn apply_version_property(&mut self, key: &str, value: &str) -> bool {
-        let v = &mut self.version_info;
-        match key {
-            "MajorVer" => v.major = value.parse().unwrap_or(0),
-            "MinorVer" => v.minor = value.parse().unwrap_or(0),
-            "RevisionVer" => v.revision = value.parse().unwrap_or(0),
-            "AutoIncrementVer" => v.auto_increment = value.parse().unwrap_or(0),
-            "VersionCompanyName" => v.company_name = Some(unquote(value)),
-            "VersionFileDescription" => v.file_description = Some(unquote(value)),
-            "VersionLegalCopyright" => v.legal_copyright = Some(unquote(value)),
-            "VersionLegalTrademarks" => v.legal_trademarks = Some(unquote(value)),
-            "VersionProductName" => v.product_name = Some(unquote(value)),
-            "VersionComments" => v.comments = Some(unquote(value)),
-            _ => return false,
+        if let Some(name) = value("Name") {
+            self.name = name.to_string();
         }
-        true
-    }
+        if let Some(startup) = value("Startup") {
+            if !startup.is_empty() && !startup.eq_ignore_ascii_case("(None)") {
+                self.startup = Some(startup.to_string());
+            }
+        }
+        self.exe_name = value("ExeName32").map(str::to_string);
 
-    /// Handle compilation-settings properties. Returns `true` if recognized.
-    fn apply_compilation_property(&mut self, key: &str, value: &str) -> bool {
+        let mut version_part = |key: &'static str, fallback: u16| match number(key) {
+            None => 0,
+            Some(n) => u16::try_from(n).ok().filter(|&n| n <= 9999).unwrap_or_else(|| {
+                refuse(key);
+                fallback
+            }),
+        };
+        let text = |key: &str| value(key).map(str::to_string);
+        self.version_info = VersionInfo {
+            major: version_part("MajorVer", 1),
+            minor: version_part("MinorVer", 0),
+            revision: version_part("RevisionVer", 0),
+            auto_increment: flag("AutoIncrementVer"),
+            company_name: text("VersionCompanyName"),
+            file_description: text("VersionFileDescription"),
+            legal_copyright: text("VersionLegalCopyright"),
+            legal_trademarks: text("VersionLegalTrademarks"),
+            product_name: text("VersionProductName"),
+            comments: text("VersionComments"),
+        };
+
         let c = &mut self.compilation;
-        match key {
-            "CompilationType" => {
-                c.compilation_type = match value.parse::<i32>().unwrap_or(-1) {
-                    0 => CompilationType::NativeCode,
-                    _ => CompilationType::PCode,
-                };
-            }
-            "OptimizationType" => {
-                c.optimization_type = match value.parse::<i32>().unwrap_or(0) {
-                    0 => OptimizationType::FavorFastCode,
-                    1 => OptimizationType::FavorSmallCode,
-                    2 => OptimizationType::None,
-                    _ => OptimizationType::FavorFastCode,
-                };
-            }
-            "FavorPentiumPro(tm)" => c.favor_pentium_pro = parse_bool(value),
-            "CodeViewDebugInfo" => c.code_view_debug_info = parse_bool(value),
-            "NoAliasing" => c.no_aliasing = parse_bool(value),
-            "BoundsCheck" => c.bounds_check = parse_bool(value),
-            "OverflowCheck" => c.overflow_check = parse_bool(value),
-            "FlPointCheck" => c.floating_point_check = parse_bool(value),
-            "FDIVCheck" => c.fdiv_check = parse_bool(value),
-            "UnroundedFP" => c.unrounded_fp = parse_bool(value),
-            "CondComp" => {
-                let cond = unquote(value);
-                if !cond.is_empty() {
-                    c.conditional_compile = Some(cond);
-                }
-            }
-            _ => return false,
+        if let Some(n) = number("CompilationType") {
+            c.compilation_type = match n {
+                0 => CompilationType::NativeCode,
+                _ => CompilationType::PCode,
+            };
         }
-        true
-    }
+        if let Some(n) = number("OptimizationType") {
+            c.optimization_type = match n {
+                0 => OptimizationType::FavorFastCode,
+                2 => OptimizationType::None,
+                _ => OptimizationType::FavorSmallCode,
+            };
+        }
+        c.favor_pentium_pro = flag("FavorPentiumPro(tm)");
+        c.code_view_debug_info = flag("CodeViewDebugInfo");
+        c.no_aliasing = flag("NoAliasing");
+        c.bounds_check = flag("BoundsCheck");
+        c.overflow_check = flag("OverflowCheck");
+        c.floating_point_check = flag("FlPointCheck");
+        c.fdiv_check = flag("FDIVCheck");
+        c.unrounded_fp = flag("UnroundedFP");
+        c.conditional_compile = value("CondComp").filter(|v| !v.is_empty()).map(str::to_string);
 
-    /// Handle threading-settings properties. Returns `true` if recognized.
-    fn apply_threading_property(&mut self, key: &str, value: &str) -> bool {
-        let t = &mut self.threading;
-        match key {
-            "StartMode" => {
-                t.start_mode = match value.parse::<i32>().unwrap_or(0) {
-                    1 => StartMode::Automation,
-                    _ => StartMode::StandAlone,
-                };
-            }
-            "Unattended" => t.unattended = parse_bool(value),
-            "Retained" => t.retained = parse_bool(value),
-            "ThreadPerObject" => {
-                let val = value.parse::<i32>().unwrap_or(-1);
-                t.thread_per_object = if val < 0 { None } else { Some(val as u16) };
-            }
-            "MaxNumberOfThreads" => t.max_threads = value.parse().unwrap_or(1),
-            "ThreadingModel" => {
-                t.threading_model = match value.parse::<i32>().unwrap_or(1) {
-                    0 => ThreadingModel::SingleThreaded,
-                    _ => ThreadingModel::ApartmentThreaded,
-                };
-            }
-            _ => return false,
+        match number("StartMode") {
+            None | Some(0) => {}
+            Some(1) => self.threading.start_mode = StartMode::Automation,
+            Some(_) => refuse("StartMode"),
         }
-        true
-    }
+        let unattended = flag("Unattended");
+        let thread_per_object = flag("ThreadPerObject");
+        let mut max_threads = number("MaxNumberOfThreads").map_or(1, |n| n as u32);
+        if unattended && !thread_per_object && (max_threads == 0 || max_threads > 0x7fff) {
+            refuse("MaxNumberOfThreads");
+            max_threads = 1;
+        }
+        self.threading.unattended = unattended;
+        self.threading.retained = unattended && flag("Retained");
+        self.threading.thread_per_object = thread_per_object;
+        self.threading.max_threads = max_threads;
+        let may_be_apartment =
+            matches!(self.project_type, ProjectType::OleDll | ProjectType::Control);
+        match number("ThreadingModel") {
+            None => {}
+            Some(0) => self.threading.threading_model = ThreadingModel::SingleThreaded,
+            Some(1) if may_be_apartment => {
+                self.threading.threading_model = ThreadingModel::ApartmentThreaded
+            }
+            Some(_) => {
+                refuse("ThreadingModel");
+                self.threading.threading_model = ThreadingModel::SingleThreaded;
+            }
+        }
+        if value("DllBaseAddress").is_some_and(|v| dll_base_address(v).is_none()) {
+            refuse("DllBaseAddress");
+        }
 
-    /// Handle compatibility-settings properties. Returns `true` if recognized.
-    fn apply_compatibility_property(&mut self, key: &str, value: &str) -> bool {
-        let c = &mut self.compatibility;
-        match key {
-            "CompatibleMode" => c.mode_setting = Some(unquote(value)),
-            "VersionCompatible32" => c.version_compatible_setting = Some(unquote(value)),
-            "CompatibleEXE32" => {
-                let path = unquote(value);
-                c.compatible_exe = (!path.is_empty()).then(|| PathBuf::from(&path));
-                c.compatible_exe_setting = Some(path);
+        let k = &mut self.compatibility;
+        k.mode_setting = value("CompatibleMode").map(str::to_string);
+        k.version_compatible_setting = value("VersionCompatible32").map(str::to_string);
+        k.compatible_exe_setting = value("CompatibleEXE32").map(str::to_string);
+        k.compatible_exe = value("CompatibleEXE32").filter(|v| !v.is_empty()).map(PathBuf::from);
+        // Writing the setting at all turns the upgrade off.
+        k.upgrade_controls = value("NoControlUpgrade").is_none();
+        k.remove_unused_control_info = flag("RemoveUnusedControlInfo");
+        k.server_support_files = flag("ServerSupportFiles");
+
+        self.errors.append(&mut invalid);
+        for (&key, &(value, _)) in settings {
+            if !TYPED_KEYS.contains(&key) {
+                self.properties.insert(key.to_string(), value.to_string());
             }
-            // NoControlUpgrade=1 means DON'T upgrade
-            "NoControlUpgrade" => c.upgrade_controls = !parse_bool(value),
-            "RemoveUnusedControlInfo" => c.remove_unused_control_info = parse_bool(value),
-            "ServerSupportFiles" => c.server_support_files = parse_bool(value),
-            _ => return false,
         }
-        true
     }
 
     /// Get all source file members (modules, classes, forms, controls, etc.)
@@ -669,47 +719,39 @@ const KEYS: [&str; 72] = [
     "DontShowDAOWarning",
 ];
 
-/// The usual spelling of a setting's name; a name that is no setting stays as written.
-fn canonical_key(key: &str) -> &str {
-    KEYS.into_iter().find(|known| known.eq_ignore_ascii_case(key)).unwrap_or(key)
-}
+/// The settings held in fields of their own; `properties` has the others.
+const TYPED_KEYS: [&str; 37] = [
+    "Type", "Name", "Startup", "ExeName32", "MajorVer", "MinorVer", "RevisionVer",
+    "AutoIncrementVer", "VersionCompanyName", "VersionFileDescription", "VersionLegalCopyright",
+    "VersionLegalTrademarks", "VersionProductName", "VersionComments", "CompilationType",
+    "OptimizationType", "FavorPentiumPro(tm)", "CodeViewDebugInfo", "NoAliasing", "BoundsCheck",
+    "OverflowCheck", "FlPointCheck", "FDIVCheck", "UnroundedFP", "CondComp", "StartMode",
+    "Unattended", "Retained", "ThreadPerObject", "MaxNumberOfThreads", "ThreadingModel",
+    "CompatibleMode", "VersionCompatible32", "CompatibleEXE32", "NoControlUpgrade",
+    "RemoveUnusedControlInfo", "ServerSupportFiles",
+];
 
-/// Parse a section header line like `[MS Transaction Server]`, returning the
-/// section name without the brackets.
-fn parse_section_header(line: &str) -> Option<String> {
-    if line.starts_with('[') && line.ends_with(']') {
-        Some(line[1..line.len() - 1].to_string())
-    } else {
-        None
+/// Each setting's last value and its line.
+type Settings<'a> = HashMap<&'a str, (&'a str, usize)>;
+
+/// A member from its entry's name and path.
+fn parse_member(
+    name: &str,
+    path: &str,
+    vbp_dir: &Path,
+    default_ext: &str,
+    line: usize,
+) -> ProjectMember {
+    let mut relative_path = PathBuf::from(path);
+    if relative_path.extension().is_none() {
+        relative_path.set_extension(default_ext);
     }
-}
-
-/// Parse a project member entry (Module, Class, Form, etc.)
-/// Format: "name; path" or just "path"
-fn parse_member(value: &str, vbp_dir: &Path, default_ext: &str, line: usize) -> Option<ProjectMember> {
-    let (name, raw_path) = if let Some((n, p)) = value.split_once(';') {
-        (n.trim().to_string(), p.trim())
-    } else {
-        (String::new(), value.trim())
-    };
-
-    let relative_path = PathBuf::from(raw_path);
-
-    // Ensure extension is present
-    let relative_path = if relative_path.extension().is_none() {
-        relative_path.with_extension(default_ext.trim_start_matches('.'))
-    } else {
-        relative_path
-    };
-
-    // Resolve to absolute path
     let absolute_path = if relative_path.is_absolute() {
         relative_path.clone()
     } else {
         vbp_dir.join(&relative_path)
     };
-
-    Some(ProjectMember { name, relative_path, absolute_path, line })
+    ProjectMember { name: name.to_string(), relative_path, absolute_path, line }
 }
 
 /// Parse a `Reference=` value into a [`TypeLibReference`]
@@ -742,23 +784,60 @@ fn parse_reference(value: &str, vbp_dir: &Path, line: usize) -> Option<TypeLibRe
     }
 }
 
-/// Parse an `Object=` value into an [`ObjectReference`]
-///
-/// Format: `{GUID}#version#0; filename.ocx`
-fn parse_object(value: &str, line: usize) -> Option<ObjectReference> {
-    let parts: Vec<&str> = value.splitn(4, '#').collect();
-    if parts.len() < 3 {
-        return None;
+/// An `Object=` entry: `{GUID}#version#flags` as its name, the file as its path.
+fn parse_object(name: &str, path: &str, line: usize) -> Option<ObjectReference> {
+    let mut parts = name.split('#');
+    let guid = parts.next()?.trim().trim_matches(|c| c == '{' || c == '}').to_string();
+    let version = parts.next()?.to_string();
+    parts.next()?;
+    Some(ObjectReference { guid, version, filename: path.to_string(), line })
+}
+
+/// A DLL base address: a non-zero multiple of 64K below 2G, written as a
+/// decimal, `&H` or `&O` number. Blanks may lead and trail, and one `&` may
+/// follow a digit.
+pub fn dll_base_address(value: &str) -> Option<u32> {
+    let address = integer_literal(value)?;
+    (address & 0xffff == 0 && address > 0xffff && address < 0x7fff_0001).then_some(address)
+}
+
+fn integer_literal(value: &str) -> Option<u32> {
+    const BLANKS: [char; 2] = [' ', '\t'];
+    let value = value.trim_start_matches(BLANKS);
+    let (radix, limit, negative, digits) = if let Some(rest) = value.strip_prefix('&') {
+        let radix = match rest.chars().next()?.to_ascii_uppercase() {
+            'H' => 16,
+            'O' => 8,
+            _ => return None,
+        };
+        (radix, u32::MAX, false, &rest[1..])
+    } else if let Some(rest) = value.strip_prefix('-') {
+        (10, 0x8000_0000, true, rest)
+    } else {
+        (10, 0x7fff_ffff, false, value)
+    };
+    let mut total: u32 = 0;
+    let mut has_digit = false;
+    let mut ended = false;
+    let mut suffixed = false;
+    for c in digits.chars() {
+        let c = c.to_ascii_uppercase();
+        if c.is_ascii_digit() || ('A'..='F').contains(&c) {
+            if ended {
+                return None;
+            }
+            let digit = c.to_digit(16).filter(|&d| d < radix)?;
+            total = total.checked_mul(radix)?.checked_add(digit).filter(|&t| t <= limit)?;
+            has_digit = true;
+        } else if BLANKS.contains(&c) {
+            ended |= has_digit;
+        } else if c == '&' && has_digit && !ended && !suffixed {
+            suffixed = true;
+        } else {
+            return None;
+        }
     }
-    let guid = parts[0].trim().trim_matches(|c| c == '{' || c == '}').to_string();
-    let version = parts[1].to_string();
-    let filename = parts
-        .get(2)
-        .and_then(|p| p.split_once(';'))
-        .map(|(_, f)| f.trim().to_string())
-        .or_else(|| parts.get(3).map(|p| p.trim().to_string()))
-        .unwrap_or_default();
-    Some(ObjectReference { guid, version, filename, line })
+    Some(if negative { total.wrapping_neg() } else { total })
 }
 
 impl CompatibilitySettings {
@@ -801,20 +880,6 @@ fn leading_number(text: &str) -> i32 {
         value.wrapping_neg()
     } else {
         value
-    }
-}
-
-/// Remove surrounding quotes from a string
-fn unquote(s: &str) -> String {
-    s.trim_matches('"').to_string()
-}
-
-/// Parse a VB6 boolean value (-1 = true, 0 = false)
-fn parse_bool(s: &str) -> bool {
-    let s = unquote(s);
-    match s.parse::<i32>() {
-        Ok(v) => v != 0,
-        Err(_) => s.eq_ignore_ascii_case("true"),
     }
 }
 

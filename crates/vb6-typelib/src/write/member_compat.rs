@@ -4,9 +4,11 @@
 //! an interface, the same kind. It passes its identifier and table position on to it. The first
 //! member that cannot be continued ends a command-line build.
 
+use encoding_rs::Encoding;
 use std::collections::HashSet;
 
-use super::compat::{same_name, CompatibilityError, Incompatibility};
+use super::compat::{CompatibilityError, Incompatibility};
+use super::names::same_identifier;
 use super::project::*;
 
 const PARAMFLAG_FLCID: u16 = 0x4;
@@ -95,6 +97,7 @@ pub fn match_members(
     set: MemberSet,
     earlier: &[EarlierMember],
     current: &[CurrentMember],
+    code_page: &'static Encoding,
     same_named: &dyn Fn(&NamedType, &NamedType) -> bool,
 ) -> Result<MemberMatching, CompatibilityError> {
     let mut kept = Vec::new();
@@ -104,7 +107,7 @@ pub fn match_members(
     for old in earlier.iter().filter(|old| old.member.flags & FUNCFLAG_FRESTRICTED == 0) {
         let invoke = old.member.invoke;
         let found = current.iter().position(|c| {
-            same_name(&c.member.name, &old.member.name) && (set == MemberSet::Events || c.member.invoke == invoke)
+            same_identifier(&c.member.name, &old.member.name, code_page) && (set == MemberSet::Events || c.member.invoke == invoke)
         });
         let broken = |what: fn(String, String, InvokeKind) -> Incompatibility| {
             Err(CompatibilityError::Incompatible(what(owner.to_string(), old.member.name.clone(), invoke)))
@@ -277,6 +280,8 @@ fn same_value(a: &Value, b: &Value) -> bool {
         }
         (Value::Empty, Value::Empty) | (Value::Null, Value::Null) => true,
         (Value::String(x), Value::String(y)) => x == y,
+        (Value::Decimal(x), Value::Decimal(y)) => x == y,
+        (Value::FileTime(x), Value::FileTime(y)) => x == y,
         _ => false,
     }
 }

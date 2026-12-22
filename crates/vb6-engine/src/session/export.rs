@@ -436,7 +436,7 @@ impl Exporter<'_> {
     fn expr_text(&self, id: NodeId) -> String {
         let m = self.m;
         match m.arena.get(id) {
-            ExprNode::Literal { lit } => lit_text(lit),
+            ExprNode::Literal { lit } => lit_text(lit).unwrap_or_else(|| self.source_text(id)),
             ExprNode::NameRef { sym, .. } => self.spell(*sym),
             ExprNode::MemberAccess { base, member, bang, .. } => {
                 format!("{}{}{}", self.expr_text(*base), if *bang { "!" } else { "." }, self.spell(*member))
@@ -453,11 +453,15 @@ impl Exporter<'_> {
             ExprNode::BinOp { op, lhs, rhs } => {
                 format!("{} {} {}", self.expr_text(*lhs), binop_text(*op), self.expr_text(*rhs))
             }
-            _ => {
-                let s = m.spans.get(id);
-                String::from_utf8_lossy(m.source.get(s.start as usize..(s.start + s.len) as usize).unwrap_or(&[])).into_owned()
-            }
+            _ => self.source_text(id),
         }
+    }
+
+    /// What the source holds for a node.
+    fn source_text(&self, id: NodeId) -> String {
+        let m = self.m;
+        let s = m.spans.get(id);
+        String::from_utf8_lossy(m.source.get(s.start as usize..(s.start + s.len) as usize).unwrap_or(&[])).into_owned()
     }
 }
 
@@ -488,8 +492,10 @@ fn binop_text(op: BinOpKind) -> &'static str {
     }
 }
 
-fn lit_text(lit: &AstLit) -> String {
-    match lit {
+/// A literal spelled from its value; `None` for a date, which keeps the spelling
+/// the source gives it.
+fn lit_text(lit: &AstLit) -> Option<String> {
+    Some(match lit {
         AstLit::Int(n) | AstLit::Long(n) => n.to_string(),
         AstLit::Single(f) => f.to_string(),
         AstLit::Double(f) => f.to_string(),
@@ -505,49 +511,10 @@ fn lit_text(lit: &AstLit) -> String {
             }
         }
         AstLit::Str(s) => format!("\"{}\"", s.replace('"', "\"\"")),
-        AstLit::Date(d) => date_text(*d),
+        AstLit::Date(_) => return None,
         AstLit::Bool(true) => "True".into(),
         AstLit::Bool(false) => "False".into(),
         AstLit::Empty => "Empty".into(),
         AstLit::Null => "Null".into(),
-    }
-}
-
-/// An OLE date (days since 30 December 1899, the fraction the time of day) as
-/// a VB date literal: `#m/d/yyyy#`, with ` h:mm:ss AM` when it has a time.
-fn date_text(d: f64) -> String {
-    let days = d.trunc() as i64;
-    // The fraction counts from midnight of the day, also for dates before 1899.
-    let secs = (d.fract().abs() * 86_400.0).round() as i64;
-    // Civil date from a day number (days since 1970-01-01).
-    let z = days - 25_569 + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z.rem_euclid(146_097);
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
-    let date = format!("{month}/{day}/{year}");
-    if secs == 0 {
-        if days == 0 {
-            // Day zero with no time is the bare time 0: midnight.
-            return "#12:00:00 AM#".into();
-        }
-        return format!("#{date}#");
-    }
-    let (h, mi, sc) = (secs / 3600, secs / 60 % 60, secs % 60);
-    let (h12, ampm) = match h {
-        0 => (12, "AM"),
-        1..=11 => (h, "AM"),
-        12 => (12, "PM"),
-        _ => (h - 12, "PM"),
-    };
-    let time = format!("{h12}:{mi:02}:{sc:02} {ampm}");
-    if days == 0 {
-        format!("#{time}#")
-    } else {
-        format!("#{date} {time}#")
-    }
+    })
 }

@@ -3,6 +3,7 @@
 #[allow(dead_code)]
 mod write_support;
 
+use encoding_rs::WINDOWS_1252;
 use vb6_typelib::write::*;
 use write_support::*;
 
@@ -102,7 +103,7 @@ fn build(
     declarations: &[ClassDeclarations],
     types: Vec<EarlierType>,
 ) -> Result<CompatibleBuild, CompatibleError> {
-    let input = CompatibilityInput { project, module_types: &[], imported_interface_name: &|_| unreachable!() };
+    let input = CompatibilityInput { project, module_types: &[], imported_interface_name: &|_| unreachable!(), code_page: WINDOWS_1252 };
     let earlier = EarlierLibrary { name: "Lib".into(), unmarked: false, types };
     build_compatible_library(&input, declarations, &earlier, &mut guids())
 }
@@ -265,7 +266,7 @@ fn a_missing_type_is_reported_before_any_member() {
 fn a_module_enumeration_is_not_compared() {
     let module_types = [colour(&[("Green", 7)])];
     let empty = project(vec![]);
-    let input = CompatibilityInput { project: &empty, module_types: &module_types, imported_interface_name: &|_| unreachable!() };
+    let input = CompatibilityInput { project: &empty, module_types: &module_types, imported_interface_name: &|_| unreachable!(), code_page: WINDOWS_1252 };
     let earlier = EarlierLibrary { name: "Lib".into(), unmarked: false, types: vec![old_colour()] };
     let found = build_compatible_library(&input, &[], &earlier, &mut guids()).unwrap();
     // The library's one type is more than the project is expected to publish.

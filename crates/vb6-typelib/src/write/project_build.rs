@@ -8,7 +8,8 @@ use encoding_rs::Encoding;
 use msft_typelib::{TypeInfoEntry, TypeLib};
 
 use super::build::{build_library, is_public};
-use super::compat::{same_name, CompatibilityInput};
+use super::compat::CompatibilityInput;
+use super::names::same_library_name;
 use super::compat_build::*;
 use super::earlier::{read_earlier_library, EarlierError, ImportedLibraries};
 use super::project::*;
@@ -146,11 +147,11 @@ fn guid(bytes: &[u8]) -> Guid {
 /// library's name table, which belongs to the first type that used it for itself or for a member:
 /// that type's id is found, also when a later type is the one called `name`. Parameters do not
 /// claim a name.
-fn type_id(library: &TypeLib<'_>, name: &str) -> Option<Guid> {
+fn type_id(library: &TypeLib<'_>, name: &str, code_page: &'static Encoding) -> Option<Guid> {
     let entry = (0..library.typeinfo_count())
         .filter_map(|index| library.typeinfo(index).ok())
         .map(|entry| entry.name_offset())
-        .find(|&offset| library.name(offset).is_some_and(|own| same_name(own, name)))?;
+        .find(|&offset| library.name(offset).is_some_and(|own| same_library_name(own, name, code_page)))?;
     let names = library.segment_data(NAME_SEGMENT)?;
     let header = names.get(usize::try_from(entry).ok()?..)?.get(..NAME_HEADER)?;
     // Only the entry of a type's own name is answered with a type rather than a member of one.
@@ -206,14 +207,13 @@ fn finish(project: Project, new_guid: &mut dyn FnMut() -> Guid) -> Result<Compat
 /// `input.project` describes the project as if it were new: its library id is a new one, its
 /// version 1.0, and each class has ids of its own and takes its members from `declarations`.
 /// `claimed_ids` are the library ids the other projects of the group took from their compatible
-/// components. `imports` and `code_page` are used for binary compatibility only.
+/// components. `imports` is used for binary compatibility only.
 pub fn build_project_library(
     input: &CompatibilityInput,
     declarations: &[ClassDeclarations],
     compatible: CompatibleFile,
     claimed_ids: &[Guid],
     imports: &dyn ImportedLibraries,
-    code_page: &'static Encoding,
     new_guid: &mut dyn FnMut() -> Guid,
 ) -> Result<CompatibleBuild, ProjectLibraryError> {
     match compatible {
@@ -227,7 +227,7 @@ pub fn build_project_library(
             project.library_id = found.id;
             project.version = (found.version.0.wrapping_add(1), 0);
             for class in &mut project.classes {
-                if let Some(id) = type_id(&found.library, &class.name) {
+                if let Some(id) = type_id(&found.library, &class.name, input.code_page) {
                     class.class_id = id;
                 }
             }
@@ -235,7 +235,7 @@ pub fn build_project_library(
         }
         CompatibleFile::Binary(file) => {
             let found = load(file, claimed_ids)?;
-            let earlier = read_earlier_library(file, imports, code_page).map_err(ProjectLibraryError::Earlier)?;
+            let earlier = read_earlier_library(file, imports, input.code_page).map_err(ProjectLibraryError::Earlier)?;
             let mut project = input.project.clone();
             project.library_id = found.id;
             project.version = found.version;
@@ -243,6 +243,7 @@ pub fn build_project_library(
                 project: &project,
                 module_types: input.module_types,
                 imported_interface_name: input.imported_interface_name,
+                code_page: input.code_page,
             };
             Ok(build_compatible_library(&input, declarations, &earlier, new_guid)?)
         }

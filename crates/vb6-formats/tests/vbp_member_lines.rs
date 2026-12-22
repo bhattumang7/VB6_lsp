@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use vb6_formats::vbp::{TypeLibReference as VbpReference, VbpFile};
+use vb6_formats::vbp::{TypeLibReference as VbpReference, VbpFile, VbpReading};
 
 const VBP: &str = "Type=Exe\n\
 Reference=*\\G{00020430-0000-0000-C000-000000000046}#2.0#0#..\\stdole2.tlb#OLE Automation\n\
@@ -15,8 +15,18 @@ Form=frmMain.frm\n\
 Name=\"App\"\n\
 Title=\"Shown title\"\n";
 
+/// The project as an editor reads it, after checking that a build reading the
+/// same lines with CR LF breaks finds the same entries on the same lines.
 fn project() -> VbpFile {
-    VbpFile::parse_content(&std::env::temp_dir().join("p").join("App.vbp"), VBP).unwrap()
+    let path = std::env::temp_dir().join("p").join("App.vbp");
+    let editor = VbpFile::parse_content(&path, VBP, VbpReading::Editor).unwrap();
+    let build =
+        VbpFile::parse_content(&path, &VBP.replace('\n', "\r\n"), VbpReading::Build).unwrap();
+    assert_eq!(format!("{:?}", build.all_source_files().collect::<Vec<_>>()), format!("{:?}", editor.all_source_files().collect::<Vec<_>>()));
+    assert_eq!(format!("{:?}", build.references), format!("{:?}", editor.references));
+    assert_eq!(format!("{:?}", build.objects), format!("{:?}", editor.objects));
+    assert_eq!(build.name, editor.name);
+    editor
 }
 
 #[test]
@@ -60,9 +70,16 @@ fn the_project_name_is_the_name_entry_not_the_title() {
 
 #[test]
 fn without_a_name_entry_the_project_is_named_after_its_file() {
-    let vbp = VbpFile::parse_content(Path::new("C:\\p\\Fallback.vbp"), "Type=Exe\nTitle=\"Shown\"\n").unwrap();
+    for reading in [VbpReading::Editor, VbpReading::Build] {
+        let vbp = VbpFile::parse_content(
+            Path::new("C:\\p\\Fallback.vbp"),
+            "Type=Exe\nTitle=\"Shown\"\n",
+            reading,
+        )
+        .unwrap();
 
-    assert_eq!(vbp.name, "Fallback");
+        assert_eq!(vbp.name, "Fallback", "{reading:?}");
+    }
 }
 
 #[test]

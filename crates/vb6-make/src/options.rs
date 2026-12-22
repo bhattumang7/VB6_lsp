@@ -4,6 +4,7 @@ use std::fs::OpenOptions;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use encoding_rs::Encoding;
 use vb6_formats::vbp::{ProjectType, VbpFile};
 
 use crate::settings::{
@@ -29,7 +30,7 @@ pub mod flags {
 
 /// The library compiled programs run on.
 pub const RUNTIME_LIBRARY: &str = "MSVBVM60.DLL";
-/// The library native code is linked with, in the product's directory.
+/// The library native code is linked with, in the installation directory.
 pub const NATIVE_LIBRARY: &str = "VBAEXE6.LIB";
 /// Where a program that is not a library is loaded.
 pub const PROGRAM_BASE_ADDRESS: u32 = 0x40_0000;
@@ -38,7 +39,7 @@ pub const PROGRAM_BASE_ADDRESS: u32 = 0x40_0000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildEnvironment {
     pub edition: Edition,
-    /// The directory the product is installed in.
+    /// The directory VB6 is installed in.
     pub product_directory: PathBuf,
     /// The output file named on the command line.
     pub requested_output: Option<String>,
@@ -80,6 +81,9 @@ pub enum Rejection {
     OutputInUse(PathBuf),
     /// The output has the extension of a file the build itself writes beside it.
     OutputNameTaken(PathBuf),
+    /// The component a compatibility mode needs is not named or cannot be
+    /// opened; the full path named, or nothing.
+    CompatibleComponent(String),
 }
 
 impl Rejection {
@@ -95,6 +99,7 @@ impl Rejection {
             Rejection::MissingSubMain => 23222,
             Rejection::OutputInUse(_) => 23029,
             Rejection::OutputNameTaken(_) => 23017,
+            Rejection::CompatibleComponent(_) => 23264,
         })
     }
 }
@@ -309,12 +314,47 @@ fn join_on_drive(directory: &Path, path: &str) -> PathBuf {
     }
 }
 
+/// A form of the project, as far as the choice of the program's icon goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormEntry<'a> {
+    pub name: &'a str,
+    /// It is the first of the project file's references, components and files.
+    pub first_entry: bool,
+    /// It is a form a program can start with.
+    pub can_start: bool,
+}
+
+/// Which of `forms`, in the project file's order, gives the program its icon.
+/// `None` leaves the program the default icon.
+///
+/// A form that is the project's first entry is the icon form if a program can
+/// start with it, whatever `IconForm` says; a later form that `IconForm` names
+/// takes its place. Without an icon form the startup form gives the icon.
+pub fn icon_form(forms: &[FormEntry], setting: Option<&str>, startup: &Startup) -> Option<usize> {
+    let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+    let chosen = forms.iter().rposition(|form| {
+        if form.first_entry {
+            form.can_start
+        } else {
+            setting.is_some_and(|name| same(name, form.name))
+        }
+    });
+    chosen.or_else(|| match startup {
+        Startup::Form(name) => forms.iter().position(|form| form.can_start && same(name, form.name)),
+        Startup::Nothing | Startup::SubMain => None,
+    })
+}
+
 /// The name the program shows as its title: the `Title` setting, or the
 /// project file's name.
-pub fn application_title(project_path: &Path, settings: &ProjectSettings) -> String {
+pub fn application_title(
+    project_path: &Path,
+    settings: &ProjectSettings,
+    code_page: &'static Encoding,
+) -> String {
     if settings.title.is_empty() {
-        truncated(&project_path.file_stem().unwrap_or_default().to_string_lossy())
+        truncated(&project_path.file_stem().unwrap_or_default().to_string_lossy(), code_page)
     } else {
-        settings.title.clone()
+        truncated(&settings.title, code_page)
     }
 }

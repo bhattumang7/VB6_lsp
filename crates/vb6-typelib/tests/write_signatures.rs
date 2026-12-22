@@ -324,7 +324,7 @@ fn continued(
     events: &[EventDeclaration],
     old: &EarlierMembers,
 ) -> Result<ContinuedSignatures, ContinueError> {
-    continued_signatures("_C", "__C", variables, declared, events, old, &|a, b| a == b)
+    continued_signatures("_C", "__C", variables, declared, events, old, encoding_rs::WINDOWS_1252, &|a, b| a == b)
 }
 
 fn members(interface_size: u16, interface: Vec<EarlierMember>) -> EarlierMembers {

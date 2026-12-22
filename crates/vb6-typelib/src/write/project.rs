@@ -110,6 +110,10 @@ pub enum Value {
     Single(f32),
     Double(f64),
     String(String),
+    /// A decimal or a file time, which no declaration writes but the library of an earlier
+    /// component may hold. The decimal is the 16 bytes stored.
+    Decimal([u8; 16]),
+    FileTime(u64),
 }
 
 /// A parameter, or a function's result, with its `PARAMFLAG_*` bits.

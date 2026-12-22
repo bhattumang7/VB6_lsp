@@ -7,6 +7,9 @@
 //!
 //! A command-line build cannot accept an incompatibility: the first one ends it.
 
+use encoding_rs::Encoding;
+
+use super::names::{same_identifier, same_text};
 use super::build::{coclass_flags, is_public};
 use super::member_compat::{same_type, EarlierMember, MemberDifference};
 use super::project::*;
@@ -93,6 +96,8 @@ pub struct CompatibilityInput<'a> {
     pub module_types: &'a [UserType],
     /// The name of an interface of another library that a class implements.
     pub imported_interface_name: &'a dyn Fn(&ImportedType) -> String,
+    /// The code page of the machine, in which the project's names are hashed.
+    pub code_page: &'static Encoding,
 }
 
 /// A way the project no longer serves programs built against the earlier component.
@@ -237,26 +242,15 @@ pub struct Matching {
 /// Whether a named type of the earlier version and one of the project are the same type. The
 /// project's own types are the same when they have the same name, those of other libraries
 /// when they have the same GUID.
-pub fn same_named_type(earlier: &NamedType, current: &NamedType) -> bool {
+pub fn same_named_type(earlier: &NamedType, current: &NamedType, code_page: &'static Encoding) -> bool {
     match (earlier, current) {
         (NamedType::Class(a), NamedType::Class(b))
         | (NamedType::Enum(a), NamedType::Enum(b))
-        | (NamedType::Record(a), NamedType::Record(b)) => same_name(a, b),
+        | (NamedType::Record(a), NamedType::Record(b)) => same_identifier(a, b, code_page),
         (NamedType::Imported(a), NamedType::Imported(b))
         | (NamedType::ObjectAlias(a), NamedType::ObjectAlias(b)) => a.type_guid == b.type_guid,
         (a, b) => a == b,
     }
-}
-
-/// Names are equal ignoring case.
-pub(super) fn same_name(a: &str, b: &str) -> bool {
-    if a.to_lowercase() == b.to_lowercase() {
-        return true;
-    }
-    if a.is_ascii() && b.is_ascii() {
-        return false;
-    }
-    unimplemented!("compare non-ASCII names ignoring case, kana type and width in the project's locale: {a} and {b}")
 }
 
 /// How the name of an earlier type is read.
@@ -298,7 +292,7 @@ fn implements(input: &CompatibilityInput, matches: &[ClassMatch], class: &Class,
                     .classes
                     .iter()
                     .enumerate()
-                    .find(|(_, c)| same_name(&c.name, other))
+                    .find(|(_, c)| same_identifier(&c.name, other, input.code_page))
                     .expect("Implements names a class of the project");
                 let id = matches[index].interface.map_or(found.interface_id, |(_, id)| id);
                 (id, found.name.clone())
@@ -308,7 +302,7 @@ fn implements(input: &CompatibilityInput, matches: &[ClassMatch], class: &Class,
             }
             other => unimplemented!("identify the interface Implements names: {other:?}"),
         };
-        id == wanted.id || same_name(&bare(&name), &bare(&wanted.name))
+        id == wanted.id || same_text(&bare(&name), &bare(&wanted.name))
     })
 }
 
@@ -319,12 +313,16 @@ fn user_type<'a>(input: &CompatibilityInput<'a>, name: &str, record: bool) -> Op
         .module_types
         .iter()
         .chain(published)
-        .find(|t| matches!(t.body, UserTypeBody::Record(_)) == record && same_name(&t.name, name))
+        .find(|t| matches!(t.body, UserTypeBody::Record(_)) == record && same_identifier(&t.name, name, input.code_page))
 }
 
 /// Compares the contents of an enum or record with the earlier one's. `Ok(true)` when the
 /// enumeration has gained constants.
-fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, CompatibilityError> {
+fn compare_user_type(
+    old: &EarlierKind,
+    new: &UserType,
+    code_page: &'static Encoding,
+) -> Result<bool, CompatibilityError> {
     let name = || new.name.clone();
     let incompatible = |what| Err(CompatibilityError::Incompatible(what));
     match (old, &new.body) {
@@ -334,7 +332,7 @@ fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, Compatib
         (EarlierKind::Enum(before), UserTypeBody::Enum(after)) => {
             let kept = before.len() <= after.len()
                 && before.iter().all(|(constant, value)| {
-                    after.iter().find(|(other, _)| same_name(constant, other)).is_some_and(|(_, v)| v == value)
+                    after.iter().find(|(other, _)| same_identifier(constant, other, code_page)).is_some_and(|(_, v)| v == value)
                 });
             match kept {
                 true => Ok(after.len() > before.len()),
@@ -346,7 +344,10 @@ fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, Compatib
                 && before
                     .iter()
                     .zip(after)
-                    .all(|((a, x), (b, y))| same_name(a, b) && same_type(x, y, &same_named_type));
+                    .all(|((a, x), (b, y))| {
+                        let same_named = |a: &NamedType, b: &NamedType| same_named_type(a, b, code_page);
+                        same_identifier(a, b, code_page) && same_type(x, y, &same_named)
+                    });
             match kept {
                 true => Ok(false),
                 false => incompatible(Incompatibility::RecordChanged { name: name() }),
@@ -377,12 +378,13 @@ pub fn match_earlier_types(
 pub(super) struct Contents<'e, 'p> {
     old: &'e EarlierKind,
     pub(super) new: &'p UserType,
+    code_page: &'static Encoding,
 }
 
 impl Contents<'_, '_> {
     /// `Ok(true)` when the enumeration has gained constants.
     pub(super) fn compare(&self) -> Result<bool, CompatibilityError> {
-        compare_user_type(self.old, self.new)
+        compare_user_type(self.old, self.new, self.code_page)
     }
 }
 
@@ -396,7 +398,7 @@ pub(super) fn match_type_names<'e, 'p>(
 ) -> Result<(Matching, Vec<Contents<'e, 'p>>), CompatibilityError> {
     let project = input.project;
     let incompatible = |what| Err(CompatibilityError::Incompatible(what));
-    if !same_name(&project.name, &earlier.name) {
+    if !same_text(&project.name, &earlier.name) {
         return incompatible(Incompatibility::ProjectName {
             earlier: earlier.name.clone(),
             current: project.name.clone(),
@@ -413,7 +415,7 @@ pub(super) fn match_type_names<'e, 'p>(
             continue;
         }
         let reading = read_name(old, earlier.unmarked);
-        let module = project.classes.iter().position(|c| same_name(&c.name, reading.name));
+        let module = project.classes.iter().position(|c| same_identifier(&c.name, reading.name, input.code_page));
         let public = module.filter(|&m| is_public(&project.classes[m].kind));
         let global = public.is_some_and(|m| coclass_flags(&project.classes[m].kind) & TYPEFLAG_APPOBJECT != 0);
         let coclass = matches!(old.kind, EarlierKind::CoClass { .. });
@@ -459,7 +461,7 @@ pub(super) fn match_type_names<'e, 'p>(
         if !matched && (record || enumeration) {
             if let Some(found) = user_type(input, reading.name, record) {
                 user_types.push(UserTypeMatch { name: reading.name.to_string(), earlier: index });
-                contents.push(Contents { old: &old.kind, new: found });
+                contents.push(Contents { old: &old.kind, new: found, code_page: input.code_page });
                 matched = true;
             }
         }

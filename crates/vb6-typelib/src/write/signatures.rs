@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use encoding_rs::Encoding;
+
 use super::members::{as_event, holds_objects, is_object_type, is_variant, variable_accessors, VariableList};
 use super::*;
 
@@ -434,6 +436,7 @@ enum Origin {
 /// numbered and placed after all of the earlier ones. `interface` and `event_set` name the
 /// two interfaces in an incompatibility, and `same_named` says whether an earlier named type
 /// and a current one are the same type.
+#[allow(clippy::too_many_arguments)]
 pub fn continued_signatures(
     interface: &str,
     event_set: &str,
@@ -441,6 +444,7 @@ pub fn continued_signatures(
     procedures: &[ProcedureDeclaration],
     events: &[EventDeclaration],
     earlier: &EarlierMembers,
+    code_page: &'static Encoding,
     same_named: &dyn Fn(&NamedType, &NamedType) -> bool,
 ) -> Result<ContinuedSignatures, ContinueError> {
     let draft = member_signatures(variables, procedures, events).map_err(ContinueError::Signature)?;
@@ -473,7 +477,7 @@ pub fn continued_signatures(
             CurrentMember { member, explicit_id: *explicit_id, source }
         })
         .collect();
-    let matched = match_members(interface, MemberSet::Interface, &earlier.interface, &current, same_named)
+    let matched = match_members(interface, MemberSet::Interface, &earlier.interface, &current, code_page, same_named)
         .map_err(ContinueError::Compatibility)?;
 
     // Earlier events are read from a dispatch interface, so the current ones take that form too.
@@ -486,7 +490,7 @@ pub fn continued_signatures(
             CurrentMember { member, explicit_id, source: MemberSource::Procedure }
         })
         .collect();
-    let matched_events = match_members(event_set, MemberSet::Events, &earlier.events, &current, same_named)
+    let matched_events = match_members(event_set, MemberSet::Events, &earlier.events, &current, code_page, same_named)
         .map_err(ContinueError::Compatibility)?;
 
     let mut kept = Kept { size: earlier.interface_size, ..Kept::default() };

@@ -15,6 +15,8 @@ pub(super) const VT_R4: u16 = 4;
 pub(super) const VT_R8: u16 = 5;
 pub(super) const VT_CY: u16 = 6;
 pub(super) const VT_DATE: u16 = 7;
+pub(super) const VT_DECIMAL: u16 = 14;
+pub(super) const VT_FILETIME: u16 = 64;
 pub(super) const VT_BSTR: u16 = 8;
 pub(super) const VT_DISPATCH: u16 = 9;
 pub(super) const VT_ERROR: u16 = 10;
@@ -187,6 +189,8 @@ pub(super) fn value_field(
         Value::Empty => return Err(MsftError::BadType(VT_EMPTY)),
         Value::Null => return Err(MsftError::BadType(VT_NULL)),
         Value::Date(days) => (VT_DATE, days.to_le_bytes().to_vec()),
+        Value::Decimal(_) => unimplemented!("store a decimal default in a type library"),
+        Value::FileTime(_) => unimplemented!("store a file time default in a type library"),
         Value::Integer(vt, number) => match *vt {
             VT_I2 | VT_UI2 | VT_BOOL => return inline(*vt, u32::from(*number as u16)),
             VT_I1 | VT_UI1 => return inline(*vt, u32::from(*number as u8)),

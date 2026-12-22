@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use vb6_formats::vbp::{ProjectType, VbpFile};
+use vb6_formats::vbp::{ProjectType, VbpFile, VbpReading};
 use vb6_make::options::*;
 use vb6_make::project_file::ProjectText;
-use vb6_make::settings::{Edition, ProjectSettings};
+use vb6_make::settings::{Edition, ProjectSettings, Startup};
 
 const PROJECT: &str = r"C:\work\app\Thing.vbp";
 
@@ -32,7 +32,8 @@ fn build_in(
     environment: &BuildEnvironment,
     project_path: &Path,
 ) -> Result<BuildOptions, Rejection> {
-    let project = VbpFile::parse_content(project_path, text).unwrap();
+    let text = &text.replace('\n', "\r\n");
+    let project = VbpFile::parse_content(project_path, text, VbpReading::Build).unwrap();
     let settings = ProjectSettings::read(
         project.project_type,
         &ProjectText::parse(text).unwrap(),
@@ -243,9 +244,34 @@ fn the_title_falls_back_to_the_project_file_name() {
             &ProjectText::parse(text).unwrap(),
             Edition::Professional,
         );
-        application_title(Path::new(path), &settings)
+        application_title(Path::new(path), &settings, encoding_rs::WINDOWS_1252)
     };
     assert_eq!(title("Title=\"Shown\"", PROJECT), "Shown");
     assert_eq!(title("", PROJECT), "Thing");
     assert_eq!(title("", &format!(r"C:\{}.vbp", "n".repeat(45))), "n".repeat(39));
+    assert_eq!(title(&format!("Title=\"{}\"", "t".repeat(45)), PROJECT), "t".repeat(39));
+}
+
+#[test]
+fn the_form_that_gives_the_program_its_icon() {
+    let form = |name, first_entry, can_start| FormEntry { name, first_entry, can_start };
+    let forms = [form("Main", true, true), form("About", false, true), form("Child", false, false)];
+    let none = Startup::SubMain;
+    assert_eq!(icon_form(&forms, None, &none), Some(0));
+    assert_eq!(icon_form(&forms, Some("ABOUT"), &none), Some(1));
+    assert_eq!(icon_form(&forms, Some("child"), &none), Some(2));
+    assert_eq!(icon_form(&forms, Some("Gone"), &Startup::Form("About".into())), Some(0));
+
+    let later = [form("Main", false, true), form("About", false, true), form("Child", false, false)];
+    assert_eq!(icon_form(&later, None, &none), None);
+    assert_eq!(icon_form(&later, None, &Startup::Nothing), None);
+    assert_eq!(icon_form(&later, Some("main"), &Startup::Form("About".into())), Some(0));
+    assert_eq!(icon_form(&later, None, &Startup::Form("about".into())), Some(1));
+    assert_eq!(icon_form(&later, None, &Startup::Form("Child".into())), None);
+    assert_eq!(icon_form(&later, None, &Startup::Form("Gone".into())), None);
+
+    // A first entry that cannot start a program is not chosen, even when named.
+    let first_cannot = [form("Child", true, false)];
+    assert_eq!(icon_form(&first_cannot, Some("Child"), &none), None);
+    assert_eq!(icon_form(&[], Some("Main"), &Startup::Form("Main".into())), None);
 }

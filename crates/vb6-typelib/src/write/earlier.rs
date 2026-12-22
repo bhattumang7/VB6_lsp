@@ -559,7 +559,9 @@ impl Reader<'_, '_> {
             ConstValue::R8(n) => Value::Double(n),
             ConstValue::Bstr(bytes) => Value::String(self.text(bytes)),
             ConstValue::NullBstr => Value::String(String::new()),
-            other => unimplemented!("read a default value of type {}", other.vt()),
+            ConstValue::Decimal(bytes) => Value::Decimal(bytes.try_into().expect("a decimal has 16 bytes")),
+            ConstValue::Filetime(time) => Value::FileTime(time),
+            other => unreachable!("every kind of constant is listed, but not {}", other.vt()),
         }
     }
 }

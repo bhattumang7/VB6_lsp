@@ -12,6 +12,7 @@ mod earlier;
 mod member_compat;
 mod members;
 mod msft;
+mod names;
 mod project;
 mod project_build;
 mod signatures;

@@ -46,6 +46,7 @@ fn run_unmarked(project: &Project, types: Vec<EarlierType>) -> Result<Matching, 
         project,
         module_types: &[],
         imported_interface_name: &|_| "IOutside".to_string(),
+        code_page: encoding_rs::WINDOWS_1252,
     };
     match_earlier_types(&input, &EarlierLibrary { unmarked: true, ..library(types) })
 }
@@ -59,6 +60,7 @@ fn run_with(
         project,
         module_types,
         imported_interface_name: &|_| "IOutside".to_string(),
+        code_page: encoding_rs::WINDOWS_1252,
     };
     match_earlier_types(&input, &library(types))
 }
@@ -443,21 +445,46 @@ fn a_user_defined_type_keeps_its_fields() {
 #[test]
 fn named_types_are_the_same_by_name_in_the_project_and_by_id_outside_it() {
     let class = |name: &str| NamedType::Class(name.into());
-    assert!(same_named_type(&class("Widget"), &class("WIDGET")));
-    assert!(!same_named_type(&class("Widget"), &class("Gadget")));
-    assert!(same_named_type(&NamedType::Enum("E".into()), &NamedType::Enum("e".into())));
-    assert!(same_named_type(&NamedType::Record("R".into()), &NamedType::Record("r".into())));
-    assert!(!same_named_type(&NamedType::Record("R".into()), &NamedType::Enum("R".into())));
+    let same = |a: &NamedType, b: &NamedType| same_named_type(a, b, encoding_rs::WINDOWS_1252);
+    assert!(same(&class("Widget"), &class("WIDGET")));
+    assert!(!same(&class("Widget"), &class("Gadget")));
+    assert!(same(&NamedType::Enum("E".into()), &NamedType::Enum("e".into())));
+    assert!(same(&NamedType::Record("R".into()), &NamedType::Record("r".into())));
+    assert!(!same(&NamedType::Record("R".into()), &NamedType::Enum("R".into())));
 
     let outside = imported_type(ImportedKind::Interface);
     let moved = ImportedType { file: "p.tlb".into(), ..outside.clone() };
     let other = ImportedType { type_guid: guid(0x999), ..outside.clone() };
-    assert!(same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(moved.clone())));
+    assert!(same(&NamedType::Imported(outside.clone()), &NamedType::Imported(moved.clone())));
     // Another version of the library, in which the type is laid out differently.
     let mut later = ImportedType { major: outside.major + 1, minor: outside.minor + 1, ..outside.clone() };
     later.shape.size += 4;
-    assert!(same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(later)));
-    assert!(!same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(other.clone())));
-    assert!(same_named_type(&NamedType::ObjectAlias(outside.clone()), &NamedType::ObjectAlias(moved)));
-    assert!(!same_named_type(&NamedType::ObjectAlias(outside), &NamedType::ObjectAlias(other)));
+    assert!(same(&NamedType::Imported(outside.clone()), &NamedType::Imported(later)));
+    assert!(!same(&NamedType::Imported(outside.clone()), &NamedType::Imported(other.clone())));
+    assert!(same(&NamedType::ObjectAlias(outside.clone()), &NamedType::ObjectAlias(moved)));
+    assert!(!same(&NamedType::ObjectAlias(outside), &NamedType::ObjectAlias(other)));
+}
+
+/// The project's name is compared as text; a class is looked up among the project's names,
+/// where a sharp s and its two-letter spelling hash differently.
+#[cfg(windows)]
+#[test]
+fn a_looked_up_name_must_hash_alike_and_a_compared_one_need_not() {
+    let mut renamed = project(vec![]);
+    renamed.name = "Straße".into();
+    let input = CompatibilityInput {
+        project: &renamed,
+        module_types: &[],
+        imported_interface_name: &|_| unreachable!(),
+        code_page: encoding_rs::WINDOWS_1252,
+    };
+    let earlier_library = EarlierLibrary { name: "STRASSE".into(), ..library(vec![]) };
+    assert_eq!(
+        match_earlier_types(&input, &earlier_library),
+        Ok(Matching { classes: vec![], user_types: vec![], new_minor_version: false })
+    );
+
+    let class = Class { name: "Straße".into(), ..widget(Instancing::MultiUse) };
+    let types = vec![interface("_Strasse", 0x20), coclass("Strasse", CANCREATE, 0x10, vec![])];
+    assert_eq!(run(&project(vec![class]), types), broken(Incompatibility::MissingClass { name: "Strasse".into() }));
 }

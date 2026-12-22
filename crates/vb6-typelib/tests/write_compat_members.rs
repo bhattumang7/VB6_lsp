@@ -65,7 +65,7 @@ fn run(
     earlier: &[EarlierMember],
     current: &[CurrentMember],
 ) -> Result<MemberMatching, CompatibilityError> {
-    match_members("_C", set, earlier, current, &|a, b| a == b)
+    match_members("_C", set, earlier, current, encoding_rs::WINDOWS_1252, &|a, b| a == b)
 }
 
 fn broken(what: Incompatibility) -> Result<MemberMatching, CompatibilityError> {
@@ -235,6 +235,12 @@ fn default_values_compare_as_their_type_is_stored() {
         (Value::String("a".into()), Value::String("A".into()), differs),
         (Value::String("a".into()), Value::String("a".into()), None),
         (Value::Double(1.0), Value::Single(1.0), differs),
+        (Value::Decimal([1; 16]), Value::Decimal([1; 16]), None),
+        (Value::Decimal([1; 16]), Value::Decimal([2; 16]), differs),
+        (Value::Decimal([0; 16]), Value::Integer(I4, 0), differs),
+        (Value::FileTime(7), Value::FileTime(7), None),
+        (Value::FileTime(7), Value::FileTime(8), differs),
+        (Value::FileTime(0), Value::Date(0.0), differs),
     ] {
         check(one(a), one(b), expected);
     }

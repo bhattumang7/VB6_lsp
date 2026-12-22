@@ -435,23 +435,27 @@ fn another_project_implements_an_interface_of_the_library() {
 }
 
 #[test]
-fn date_defaults_cover_day_zero_times_alone_and_dates_before_1900() {
+fn date_defaults_keep_the_spelling_of_the_source() {
     let cls = public_class(
         "clsA",
         "Public Sub S(Optional a As Date = #12/30/1899#, Optional b As Date = #3:00:00 PM#, \
          Optional c As Date = #1/1/1800#, Optional d As Date = #12/31/9999 11:59:59 PM#, \
-         Optional e As Date = #2/29/2000 12:00:01 AM#)\nEnd Sub\n",
+         Optional e As Date = #2/29/2000 12:00:01 AM#, Optional f As Date = #January 31, 2000#, \
+         Optional g As Date = #01-02-2000 14:05#, Optional h As Variant = (#1/31/2000#))\nEnd Sub\n",
     );
     let lib = export(&[("clsA.cls", &cls)], ProjectKind::OleDll, project("P"));
     let defaults: Vec<Option<LibraryDefault>> = lib.types[0].members[0].params.iter().map(|p| p.default.clone()).collect();
     assert_eq!(
         defaults,
         vec![
-            Some("#12:00:00 AM#".into()),
+            Some("#12/30/1899#".into()),
             Some("#3:00:00 PM#".into()),
             Some("#1/1/1800#".into()),
             Some("#12/31/9999 11:59:59 PM#".into()),
             Some("#2/29/2000 12:00:01 AM#".into()),
+            Some("#January 31, 2000#".into()),
+            Some("#01-02-2000 14:05#".into()),
+            Some("(#1/31/2000#)".into()),
         ]
     );
 }

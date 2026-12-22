@@ -49,7 +49,7 @@ pub enum ModuleKind {
     UserDocument {
         class_id: Guid,
         designer_value: u32,
-        /// The document's icon, or the product's default one.
+        /// The document's icon, or the default one.
         icon: Vec<u8>,
     },
     Designer {

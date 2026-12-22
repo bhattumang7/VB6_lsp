@@ -29,8 +29,19 @@ pub enum Unsupported {
     ProjectReference,
     NativeCode,
     LinkSwitches,
-    /// Writing the project file back with the next revision number.
-    AutoIncrement,
+    /// Saving the project file with conditional compilation constants.
+    SavedConstants,
+    /// Saving the project file of a project with a compatibility mode.
+    SavedCompatibility,
+    /// Saving the project file of a project without a name.
+    SavedName,
+    /// Saving a reference to a library that does not load, or whose registered
+    /// path holds environment variables, or whose path cannot be resolved.
+    SavedReference,
+    /// Saving a debug startup that names no component.
+    SavedDebugStartup,
+    /// Reading the component a compatibility mode compares with.
+    CompatibleComponent,
     /// A `Declare` statement named `Main` for the program to start with.
     DeclaredSubMain,
 }
@@ -92,6 +103,9 @@ impl BuildError {
             Rejection::MissingSubMain => "Sub Main() doesn't exist".into(),
             Rejection::OutputInUse(path) => with_path("Permission denied", path),
             Rejection::OutputNameTaken(path) => with_path("File already exists", path),
+            Rejection::CompatibleComponent(path) => {
+                format!("Unable to set the version compatible component: {path}")
+            }
         })
     }
 }

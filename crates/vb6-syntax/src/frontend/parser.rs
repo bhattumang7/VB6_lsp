@@ -731,6 +731,10 @@ impl<'src> Parser<'src> {
     /// whole number was written when that was in octal or hexadecimal.
     fn literal_node(&mut self, arena: &mut ExprArena, tok: &Token) -> NodeId {
         let id = arena.alloc(ExprNode::Literal { lit: ast_lit_from_token(tok) });
+        // A date is shown as written, so its node says where that is.
+        if tok.kind == TokenKind::DateLit {
+            self.set_span(id, tok.span);
+        }
         if matches!(tok.kind, TokenKind::IntLit | TokenKind::LongLit) {
             let text = self.src.get(tok.span.start as usize..).unwrap_or(&[]);
             if let [b'&', marker, ..] = text {

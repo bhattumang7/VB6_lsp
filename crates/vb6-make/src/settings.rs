@@ -1,10 +1,11 @@
 //! The project settings that shape a build.
 
-use vb6_formats::vbp::ProjectType;
+use encoding_rs::Encoding;
+use vb6_formats::vbp::{dll_base_address, ProjectType};
 
 use crate::project_file::ProjectText;
 
-/// The installed edition of the product.
+/// The installed edition of VB6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Edition {
     /// No licensed edition: nothing can be built.
@@ -97,7 +98,8 @@ pub struct ProjectSettings {
     pub switches: NativeSwitches,
     pub unattended: bool,
     pub retained: bool,
-    /// Whether the classes of the program ask for a license key.
+    /// Whether the classes of the program ask for a license key: the setting is
+    /// there, whatever its value.
     pub require_license_key: bool,
     pub thread_per_object: bool,
     pub max_threads: u32,
@@ -109,7 +111,7 @@ pub struct ProjectSettings {
     pub version: VersionNumbers,
     /// Comments, company name, file description, copyright, trademarks, product name.
     pub version_strings: [String; 6],
-    /// The `Title` setting, at most 39 characters; empty when absent.
+    /// The `Title` setting as written; empty when absent.
     pub title: String,
     pub exe_name: String,
     pub path: String,
@@ -120,8 +122,8 @@ pub struct ProjectSettings {
 
 const DEFAULT_DLL_BASE: u32 = 0x1100_0000;
 
-/// The longest title or project name the build keeps.
-pub const TITLE_LENGTH: usize = 39;
+/// The most bytes of a title the program keeps.
+pub const TITLE_BYTES: usize = 39;
 
 impl ProjectSettings {
     pub fn read(kind: ProjectType, text: &ProjectText, edition: Edition) -> Self {
@@ -170,11 +172,11 @@ impl ProjectSettings {
             },
             unattended,
             retained: unattended && flag("Retained"),
-            require_license_key: flag("RequireLicenseKey"),
+            require_license_key: text.value("RequireLicenseKey").is_some(),
             thread_per_object,
             max_threads,
             apartment_threaded,
-            dll_base_address: text.value("DllBaseAddress").and_then(base_address).unwrap_or(DEFAULT_DLL_BASE),
+            dll_base_address: text.value("DllBaseAddress").and_then(dll_base_address).unwrap_or(DEFAULT_DLL_BASE),
             server_support_files: flag("ServerSupportFiles"),
             startup,
             version: VersionNumbers {
@@ -191,7 +193,7 @@ impl ProjectSettings {
                 string("VersionLegalTrademarks"),
                 string("VersionProductName"),
             ],
-            title: truncated(&string("Title")),
+            title: string("Title"),
             exe_name: string("ExeName32"),
             path: string("Path32"),
             resource_file: text.value("ResFile32").filter(|v| !v.is_empty()).map(str::to_string),
@@ -201,13 +203,20 @@ impl ProjectSettings {
     }
 }
 
-/// The first [`TITLE_LENGTH`] characters.
-pub fn truncated(text: &str) -> String {
-    text.chars().take(TITLE_LENGTH).collect()
+/// The characters that fit in [`TITLE_BYTES`] bytes of the code page; a
+/// character of two bytes is never divided.
+pub fn truncated(text: &str, code_page: &'static Encoding) -> String {
+    let mut bytes = 0;
+    text.chars()
+        .take_while(|c| {
+            bytes += code_page.encode(c.encode_utf8(&mut [0; 4])).0.len();
+            bytes <= TITLE_BYTES
+        })
+        .collect()
 }
 
 /// Leading blanks, a sign and digits; anything after them is ignored.
-fn leading_number(value: &str) -> i32 {
+pub(crate) fn leading_number(value: &str) -> i32 {
     let value = value.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
     let (negative, digits) = match value.as_bytes().first() {
         Some(b'-') => (true, &value[1..]),
@@ -225,51 +234,3 @@ fn leading_number(value: &str) -> i32 {
     }
 }
 
-/// A base address, if the text is a number that is a usable one: a non-zero
-/// multiple of 64K below 2G.
-fn base_address(value: &str) -> Option<u32> {
-    let address = integer_literal(value)?;
-    (address & 0xffff == 0 && address > 0xffff && address < 0x7fff_0001).then_some(address)
-}
-
-/// A decimal, `&H` or `&O` number. Blanks may lead and trail, and one `&` may
-/// follow a digit.
-fn integer_literal(value: &str) -> Option<u32> {
-    let value = value.trim_start_matches(BLANKS);
-    let (radix, limit, negative, digits) = if let Some(rest) = value.strip_prefix('&') {
-        let radix = match rest.chars().next()?.to_ascii_uppercase() {
-            'H' => 16,
-            'O' => 8,
-            _ => return None,
-        };
-        (radix, u32::MAX, false, &rest[1..])
-    } else if let Some(rest) = value.strip_prefix('-') {
-        (10, 0x8000_0000, true, rest)
-    } else {
-        (10, 0x7fff_ffff, false, value)
-    };
-    let mut total: u32 = 0;
-    let mut has_digit = false;
-    let mut ended = false;
-    let mut suffixed = false;
-    for c in digits.chars() {
-        let c = c.to_ascii_uppercase();
-        if c.is_ascii_digit() || ('A'..='F').contains(&c) {
-            if ended {
-                return None;
-            }
-            let digit = c.to_digit(radix)?;
-            total = total.checked_mul(radix)?.checked_add(digit).filter(|&t| t <= limit)?;
-            has_digit = true;
-        } else if BLANKS.contains(&c) {
-            ended |= has_digit;
-        } else if c == '&' && !suffixed && !ended && has_digit {
-            suffixed = true;
-        } else {
-            return None;
-        }
-    }
-    Some(if negative { total.wrapping_neg() } else { total })
-}
-
-const BLANKS: [char; 2] = [' ', '\t'];

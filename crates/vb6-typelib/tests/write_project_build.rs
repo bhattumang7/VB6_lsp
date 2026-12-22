@@ -83,8 +83,8 @@ fn build(
     compatible: CompatibleFile,
     claimed: &[Guid],
 ) -> Result<CompatibleBuild, ProjectLibraryError> {
-    let input = CompatibilityInput { project, module_types: &[], imported_interface_name: &|_| unreachable!() };
-    build_project_library(&input, declarations, compatible, claimed, &NoLibraries, WINDOWS_1252, &mut guids(0x9000))
+    let input = CompatibilityInput { project, module_types: &[], imported_interface_name: &|_| unreachable!(), code_page: WINDOWS_1252 };
+    build_project_library(&input, declarations, compatible, claimed, &NoLibraries, &mut guids(0x9000))
 }
 
 fn built(expected: Project, records: Vec<InterfaceRecord>) -> CompatibleBuild {

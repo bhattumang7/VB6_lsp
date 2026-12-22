@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use encoding_rs::Encoding;
 use vb6_compile::{is_startup_procedure, ProcedureKind};
-use vb6_formats::vbp::{TypeLibReference, VbpFile};
+use vb6_formats::vbp::{TypeLibReference, VbpFile, VbpReading};
 use vb6_sema::frontend::ast::{ExprArena, ExprNode, NodeId, NodeSpans, ProcKind};
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
@@ -19,6 +19,8 @@ use crate::settings::{Edition, ProjectSettings};
 
 pub(super) struct Project {
     pub file: VbpFile,
+    /// The directory of the project file.
+    pub file_directory: PathBuf,
     pub text: ProjectText,
 }
 
@@ -82,12 +84,19 @@ impl Project {
     pub fn open(input: &BuildInput) -> Result<Self, BuildError> {
         let path = &input.project_path;
         let text = read(path, input.code_page)?;
-        let file = VbpFile::parse_content(path, &text).map_err(|error| BuildError::Read {
+        let file = VbpFile::parse_content(path, &text, VbpReading::Build).map_err(|error| BuildError::Read {
             path: path.clone(),
             error: std::io::Error::other(error),
         })?;
+        if let Some(error) = file.errors.first() {
+            return Err(BuildError::Read {
+                path: path.clone(),
+                error: std::io::Error::other(error.clone()),
+            });
+        }
         let text = ProjectText::parse(&text).map_err(BuildError::ProjectFile)?;
-        Ok(Project { file, text })
+        let file_directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
+        Ok(Project { file, file_directory, text })
     }
 
     pub fn directory_path(&self, project_path: &Path, name: &str) -> PathBuf {
@@ -125,9 +134,6 @@ impl Project {
         }
         if settings.link_switches.as_deref().is_some_and(|s| !s.is_empty()) {
             return refuse(Unsupported::LinkSwitches, "");
-        }
-        if settings.version.auto_increment {
-            return refuse(Unsupported::AutoIncrement, "");
         }
         Ok(())
     }

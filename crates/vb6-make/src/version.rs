@@ -19,7 +19,7 @@ pub struct VersionDetails<'a> {
     pub in_process: bool,
     /// The program can register itself: it has a public object.
     pub self_registering: bool,
-    /// The language of the product's user interface.
+    /// The language of the user interface.
     pub language_id: u16,
 }
 
@@ -64,7 +64,7 @@ fn string_entry(name: &str, value: &str) -> Vec<u8> {
     out
 }
 
-/// The version resource: name 1, in the product's language.
+/// The version resource: name 1, in the user interface's language.
 pub fn version_resource(details: &VersionDetails) -> ResourceEntry {
     let VersionNumbers { major, minor, revision, .. } = details.numbers;
     let number_text = if revision > 0 {

@@ -19,7 +19,7 @@ use super::{BuildError, BuildInput};
 use crate::icon::{icon_resources, IconIds};
 use crate::options::BuildOptions;
 use crate::program::{place_program, Names, ProgramError, ProgramInput};
-use crate::settings::{is_in_process, ProjectSettings};
+use crate::settings::{is_in_process, leading_number, ProjectSettings};
 use crate::user_resources::user_resources;
 use crate::version::{version_resource, VersionDetails};
 
@@ -55,12 +55,6 @@ fn add_resource(
     let language = ResourceId::Number(entry.language_id);
     let section = object.add_resource(SectionFlags(USER_RESOURCE), kind, name, language)?;
     object.set_data(section, &entry.data)
-}
-
-fn leading_digits(value: &str) -> u32 {
-    value.trim().bytes().take_while(u8::is_ascii_digit).fold(0, |n, d| {
-        n.wrapping_mul(10).wrapping_add(u32::from(d - b'0'))
-    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -141,7 +135,7 @@ pub(super) fn make(
             name: project_name,
             description: optional("Description")?,
             help_file,
-            help_context: project.text.value("HelpContextID").map_or(0, leading_digits),
+            help_context: project.text.value("HelpContextID").map_or(0, |v| leading_number(v) as u32),
             id: input.project_id.unwrap_or_default(),
             table_option: is_in_process(project.file.project_type),
             lcid: ENGLISH_US,

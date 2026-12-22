@@ -102,7 +102,7 @@ fn build(
     earlier: &EarlierLibrary,
     first_guid: u128,
 ) -> Result<CompatibleBuild, CompatibleError> {
-    let input = CompatibilityInput { project, module_types: &[], imported_interface_name: &|_| "IThing".into() };
+    let input = CompatibilityInput { project, module_types: &[], imported_interface_name: &|_| "IThing".into(), code_page: WINDOWS_1252 };
     build_compatible_library(&input, declarations, earlier, &mut guids(first_guid))
 }
 
@@ -461,5 +461,41 @@ fn a_coclass_continued_without_its_interface_passes_on_only_the_class_id() {
             interface_ids: vec![current.classes[0].interface_id],
             source_ids: vec![record.source_ids[0], events],
         }
+    );
+}
+
+/// The default read back for a `Variant` parameter written with `written`, after the type the
+/// file stores it under is changed from `from` to `to`.
+fn retyped_default(written: Value, stored: &[u8], to: u8) -> Option<Value> {
+    let optional = Parameter { optional: true, default: Some(written), ..param("d", TypeDesc::Simple(12), Passing::ByRef) };
+    let declared = ClassDeclarations { procedures: vec![procedure("At", ProcedureKind::Sub, vec![optional])], ..Default::default() };
+    let (built, mut bytes) = first_version(&project(vec![class("Widget")]), std::slice::from_ref(&declared));
+    let at: Vec<usize> = (0..bytes.len()).filter(|&at| bytes[at..].starts_with(stored)).collect();
+    assert_eq!(at.len(), 1);
+    bytes[at[0]] = to;
+    let record = &built.records[0];
+    let resources = [
+        ("_IID_Widget", ids(&[record.interface_ids[0]])),
+        ("_SRCIID_Widget", ids(&record.source_ids)),
+    ];
+    let earlier = read(&component(bytes, &resources), &Libraries(vec![])).unwrap();
+    let interface = earlier.types.iter().find(|ty| ty.name == "_Widget").unwrap();
+    let EarlierKind::DispatchInterface(interface) = &interface.kind else {
+        panic!("{:?}", interface.kind);
+    };
+    interface.members[0].member.params[0].1.default.clone()
+}
+
+#[test]
+fn file_time_and_decimal_defaults_are_read_as_stored() {
+    let number = 1234.5f64;
+    let stored = [&[5, 0][..], &number.to_le_bytes()].concat();
+    assert_eq!(retyped_default(Value::Double(number), &stored, 64), Some(Value::FileTime(number.to_bits())));
+
+    // A string's length and its twelve characters are the sixteen bytes of a decimal.
+    let stored = b"\x08\0\x0c\0\0\0abcdefghijkl";
+    assert_eq!(
+        retyped_default(Value::String("abcdefghijkl".into()), stored, 14),
+        Some(Value::Decimal(*b"\x0c\0\0\0abcdefghijkl"))
     );
 }

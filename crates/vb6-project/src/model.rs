@@ -11,7 +11,7 @@ use vb6_engine::session::{Library, ProjectKind, Session, SessionConfig};
 
 use super::paths::{engine_key_for_path, lookup_key, normalize};
 use vb6_formats::vbg::VbgFile;
-use vb6_formats::vbp::{ProjectMember, ProjectType, TypeLibReference as VbpReference, VbpFile};
+use vb6_formats::vbp::{ProjectMember, ProjectType, TypeLibReference as VbpReference, VbpFile, VbpReading};
 
 /// How serious a problem found while loading is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -291,7 +291,7 @@ impl Selection {
             if index.contains_key(&key) {
                 continue;
             }
-            let vbp = match VbpFile::parse(&project_path) {
+            let vbp = match VbpFile::parse(&project_path, VbpReading::Editor) {
                 Ok(v) => v,
                 Err(e) if !is_group && listed => {
                     return Err(LoadError { file: project_path, line: e.line, message: e.message });

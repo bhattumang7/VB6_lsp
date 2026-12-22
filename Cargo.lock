@@ -1396,6 +1396,8 @@ dependencies = [
  "vb6-object",
  "vb6-sema",
  "vb6-syntax",
+ "vb6-typelib",
+ "windows-registry",
 ]
 
 [[package]]

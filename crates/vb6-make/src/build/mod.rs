@@ -4,9 +4,11 @@
 //! are built. Every other part of a project is refused with an error naming it.
 
 mod command_line;
+mod compatibility;
 mod error;
 mod program;
 mod project;
+mod save;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -20,6 +22,7 @@ pub use error::{BuildError, Unsupported};
 
 use crate::options::{application_title, build_options, output_path, BuildEnvironment, Rejection, SourceFacts};
 use crate::program::Language;
+use crate::project_writer::SavedProject;
 use crate::settings::{Edition, ProjectSettings, Startup};
 
 /// Everything a build takes.
@@ -45,14 +48,72 @@ pub struct BuildInput {
     pub timestamp: u32,
 }
 
+/// What a build did.
+#[derive(Debug)]
+pub struct BuildReport {
+    /// The path the program was written to.
+    pub result: Result<PathBuf, BuildError>,
+    /// Why the project file, due to be saved, could not be.
+    pub save_error: Option<io::Error>,
+}
+
 /// Builds the program and returns the path it was written to.
 pub fn build(input: &BuildInput) -> Result<PathBuf, BuildError> {
+    build_reporting(input).result
+}
+
+/// Builds the program. A project that increments its revision is saved once
+/// the build has got as far as its startup object, whether or not it then
+/// succeeds; the revision rises only if it does. A project file that is read
+/// only is left as it is.
+pub fn build_reporting(input: &BuildInput) -> BuildReport {
+    let mut saved = None;
+    let result = make(input, &mut saved);
+    let save_error = saved
+        .and_then(|project| save::save(input, project, result.is_ok()).err());
+    BuildReport { result, save_error }
+}
+
+/// Whether a build that failed this way had got as far as the startup object.
+fn reached_compile(error: &BuildError) -> bool {
+    match error {
+        BuildError::Rejected(rejection) => matches!(
+            rejection,
+            Rejection::MissingStartup | Rejection::MissingSubMain | Rejection::OutputNameTaken(_)
+        ),
+        BuildError::Unsupported { .. }
+        | BuildError::Read { .. }
+        | BuildError::ProjectFile(_)
+        | BuildError::ConditionalConstants
+        | BuildError::Resources(_)
+        | BuildError::Icon(_) => false,
+        BuildError::MainNameTaken
+        | BuildError::InvalidUseOfProperty
+        | BuildError::AmbiguousName(_)
+        | BuildError::Source { .. }
+        | BuildError::Compile(_)
+        | BuildError::Link(_)
+        | BuildError::ObjectName(_)
+        | BuildError::Name(_)
+        | BuildError::Write { .. } => true,
+    }
+}
+
+/// The build itself; `saved` is left holding the project to save, if any.
+fn make(input: &BuildInput, saved: &mut Option<SavedProject>) -> Result<PathBuf, BuildError> {
     if input.environment.edition == Edition::Unlicensed {
         return Err(BuildError::Rejected(Rejection::Unlicensed));
     }
     let project = project::Project::open(input)?;
+    let directory = input.project_path.parent().unwrap_or(Path::new(""));
+    compatibility::check(&project.file.compatibility, directory)?;
     let settings = ProjectSettings::read(project.file.project_type, &project.text, input.environment.edition);
     project.check_parts(&settings, input.environment.edition)?;
+    let to_save = if settings.version.auto_increment {
+        Some(save::saved_project(input, &project, &settings)?)
+    } else {
+        None
+    };
     let project::Modules { modules, errors } = project.modules(input, &settings)?;
 
     // A failed look for `Sub Main` is reported after the other reasons to refuse.
@@ -62,16 +123,21 @@ pub fn build(input: &BuildInput) -> Result<PathBuf, BuildError> {
     };
     let has_sub_main = !matches!(lookup, Ok(None));
     let facts = SourceFacts { has_sub_main, ..SourceFacts::default() };
+    let mut to_save = to_save.map(|to_save| save::with_modules(to_save, &project, &modules));
     let options = build_options(&project.file, &input.project_path, &settings, &facts, &input.environment)
         .map_err(|error| BuildError::Write { path: input.project_path.clone(), error })?
-        .map_err(BuildError::Rejected)?;
+        .map_err(BuildError::Rejected);
+    if options.as_ref().map_or_else(reached_compile, |_| true) {
+        *saved = to_save.take();
+    }
+    let options = options?;
     // A project here has no forms, so a startup setting naming one names
     // nothing and the program starts with `Sub Main`.
     let sub_main = lookup?;
     if let Some(errors) = errors {
         return Err(errors);
     }
-    let title = application_title(&input.project_path, &settings);
+    let title = application_title(&input.project_path, &settings, input.code_page);
     let image = program::make(input, &project, &settings, &options, &title, &modules, sub_main)?;
     fs::write(&options.output, image)
         .map_err(|error| BuildError::Write { path: options.output.clone(), error })?;

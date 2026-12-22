@@ -163,7 +163,7 @@ fn the_systems_locale_is_only_the_second_of_the_tables_two() {
 
 #[test]
 fn a_required_license_key_is_flagged_in_the_header() {
-    let cases = [("", 8), ("RequireLicenseKey=0", 8), ("RequireLicenseKey=1", 10), ("RequireLicenseKey=-1", 10)];
+    let cases = [("", 8), ("RequireLicenseKey=0", 10), ("RequireLicenseKey=1", 10), ("RequireLicenseKey=-1", 10)];
     for (line, flags) in cases {
         let folder = Folder::new("license_key");
         folder.write("p.vbp", &format!("{PCODE}{line}\r\n"));
