@@ -4,6 +4,7 @@
 //! EXE or DLL. The image of an EXE has no base relocations; the image of a DLL has them.
 
 mod archive;
+mod bind;
 mod coff;
 mod error;
 mod exports;
@@ -11,6 +12,7 @@ mod image;
 mod resolve;
 mod sections;
 
+pub use bind::{bind, BindError, Bound, Unchanged};
 pub use error::{LinkError, Unresolved};
 
 /// An object file or a library, in the order given to the linker.
