@@ -268,6 +268,7 @@ fn lower_convert_operand(
 ) -> Result<NodeRef, LowerErrorKind> {
     const BOOLEAN: u16 = 3;
     const BYTE: u16 = 5;
+    const INTEGER: u16 = 6;
     const SINGLE: u16 = 10;
     const DOUBLE: u16 = 11;
     const DATE: u16 = 12;
@@ -293,9 +294,11 @@ fn lower_convert_operand(
             let floating = explicit_conversion(source, root, DOUBLE, arena);
             coerce::conversion(DOUBLE, floating, DATE, arena)
         }
-        // A `Byte` is made from a date by way of `Integer`; a value used in an
-        // expression would need the step to `Byte` as well.
-        (DATE, BYTE) => return Err(LowerErrorKind::UnsupportedNode),
+        // A `Byte` is made from a date by way of `Integer`.
+        (DATE, BYTE) => {
+            let whole = coerce::conversion(source, root, INTEGER, arena);
+            coerce::conversion(INTEGER, whole, target, arena)
+        }
         _ => convert(source, root, target, arena)?,
     })
 }
@@ -306,8 +309,7 @@ fn explicit_conversion(source: u16, root: NodeRef, target: u16, arena: &mut Node
     arena.alloc(NodeArena::node(0x7c, target, root.0, u32::from(source), 0, 0))
 }
 
-/// `CSng` of a `Single`. A computed value is rounded to `Single` precision; a
-/// constant, a variable or the result of another conversion already has it.
+/// `CSng` of a `Single`. A computed value is rounded to `Single` precision.
 fn round_single(
     ctx: &LowerCtx,
     arg: NodeId,
@@ -316,18 +318,10 @@ fn round_single(
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerErrorKind> {
     const SINGLE: u16 = 10;
-    let value = unparenthesized(arg, expr_arena);
-    if matches!(expr_arena.get(value), ExprNode::BinOp { .. }) {
-        return Ok(coerce::conversion(SINGLE, root, SINGLE, arena));
-    }
-    let stored = matches!(arena.get(root).opcode(), 1..=3 | 0x74..=0x77 | 0x7a | 0x7b)
-        || matches!(ctx.module.builtins.get(&value.0), Some(BuiltinCall::Convert(_)));
-    if stored {
-        Ok(root)
+    if coerce::computed_float(ctx, arg, root, expr_arena, arena)? {
+        Ok(coerce::conversion(SINGLE, root, SINGLE, arena))
     } else {
-        // Whether a function result, array element or other value is rounded is
-        // not implemented.
-        Err(LowerErrorKind::UnsupportedNode)
+        Ok(root)
     }
 }
 
@@ -1301,13 +1295,34 @@ pub(super) fn lower_binop(
         return Err(LowerErrorKind::UnsupportedNode);
     }
 
+    // A comparison of `Single` or `Double` values is made at the precision of
+    // the first operand's type.
+    let precision = (is_comparison_op(op) && !types.swapped)
+        .then(|| conversion_tag(&types.left))
+        .flatten()
+        .filter(|&tag| coerce::has_precision(tag));
     let operand = |id: NodeId, to: &VbaType, arena: &mut NodeArena| -> Result<NodeRef, LowerErrorKind> {
         let tag = conversion_tag(to).ok_or(LowerErrorKind::UnsupportedType)?;
         let root = lower_expr_coerced(ctx, id, expr_arena, arena, Some(tag))?;
-        coerce_assign_value(ctx, id, root, tag, arena)
+        let source = ctx.module.types.get(&id.0).and_then(conversion_tag);
+        match (precision, source) {
+            (Some(class), Some(source)) if coerce::is_floating(source) => {
+                coerce::compared_float(ctx, id, root, source, class, expr_arena, arena)
+            }
+            _ => coerce_assign_value(ctx, id, root, tag, arena),
+        }
     };
     let mut lhs_ref = operand(lhs_id, &types.left, arena)?;
     let mut rhs_ref = operand(rhs_id, &types.right, arena)?;
+    // A number compared with a `Date` is converted even if it is a `Double`.
+    if precision.is_some()
+        && types.right == VbaType::Date
+        && lhs_ty == &VbaType::Double
+        && arena.get(lhs_ref).opcode() != 0x78
+    {
+        let double = conversion_tag(&VbaType::Double).ok_or(LowerErrorKind::UnsupportedType)?;
+        lhs_ref = coerce::conversion(double, lhs_ref, double, arena);
+    }
     let mut op = if types.concatenates { BinOpKind::Cat } else { op };
     if types.swapped {
         std::mem::swap(&mut lhs_ref, &mut rhs_ref);

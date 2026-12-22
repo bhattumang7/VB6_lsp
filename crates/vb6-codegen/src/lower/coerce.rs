@@ -5,6 +5,8 @@
 //! where they stand.
 
 use super::*;
+use super::expr::{resolve_class_field, unparenthesized};
+use super::decl::member_access_base_is_class;
 
 /// The node tag of a type as a conversion sees it. `Boolean` shares the loads and
 /// stores of `Integer` but converts differently, so it keeps its own tag here.
@@ -103,4 +105,78 @@ pub(super) fn convert(
 /// the operand's type in word 5.
 pub(super) fn conversion(source: u16, root: NodeRef, target: u16, arena: &mut NodeArena) -> NodeRef {
     arena.alloc(NodeArena::node(0x78, target, root.0, u32::from(source), 0, 0))
+}
+
+/// Whether the floating value `root` of the expression `id` has just been
+/// produced, by an operator or a procedure, and so may be held more precisely
+/// than its type. A variable, an element, a field, a constant or the result of a
+/// conversion already has the precision of its type.
+pub(super) fn computed_float(
+    ctx: &LowerCtx,
+    id: NodeId,
+    root: NodeRef,
+    expr_arena: &ExprArena,
+    arena: &NodeArena,
+) -> Result<bool, LowerErrorKind> {
+    Ok(match arena.get(root).opcode() {
+        // Arithmetic, `^`, negation, `Abs`, `Int` and `Fix`.
+        0x16..=0x19 | 0x1a | 7 | 0x7d => true,
+        // A call.
+        0x7e => {
+            let value = unparenthesized(id, expr_arena);
+            match ctx.module.builtins.get(&value.0) {
+                // Whether the result of a library function counts as computed
+                // is not implemented.
+                Some(_) => return Err(LowerErrorKind::UnsupportedNode),
+                None => match expr_arena.get(value) {
+                    // A class's public variable is read through a call too.
+                    ExprNode::MemberAccess { base, .. }
+                        if member_access_base_is_class(ctx.module, *base)
+                            && ctx.module.class_member_slots.contains_key(&value.0) =>
+                    {
+                        resolve_class_field(ctx, *base, value)?.is_property
+                    }
+                    _ => true,
+                },
+            }
+        }
+        _ => false,
+    })
+}
+
+/// The value `root` of the expression `id`, of the floating type `source` tags,
+/// as an operand of a comparison or `Case` test made at the precision `class`
+/// (`Single` or `Double`) tags. A computed value is brought to that precision, as
+/// is a value of the other floating type. A `Date` value is a `Double` as it
+/// stands unless it was computed.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn compared_float(
+    ctx: &LowerCtx,
+    id: NodeId,
+    root: NodeRef,
+    source: u16,
+    class: u16,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<NodeRef, LowerErrorKind> {
+    let constant = matches!(arena.get(root).opcode(), 1..=3);
+    if (source, class) == (DATE, DOUBLE) && constant {
+        return convert(source, root, class, arena);
+    }
+    let other_type = source != class && (source, class) != (DATE, DOUBLE);
+    if other_type || computed_float(ctx, id, root, expr_arena, arena)? {
+        Ok(conversion(source, root, class, arena))
+    } else {
+        Ok(root)
+    }
+}
+
+/// Whether `tag` is `Single`, `Double` or `Date`, which share one representation.
+pub(super) fn is_floating(tag: u16) -> bool {
+    matches!(tag, SINGLE | DOUBLE | DATE)
+}
+
+/// Whether `tag` is a type comparisons are made in at a chosen precision.
+pub(super) fn has_precision(tag: u16) -> bool {
+    matches!(tag, SINGLE | DOUBLE)
 }

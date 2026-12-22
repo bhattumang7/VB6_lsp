@@ -207,3 +207,14 @@ fn a_new_string_from_cstr_used_any_other_way_is_refused() {
         refused(&body, LowerErrorKind::UnsupportedNode);
     }
 }
+
+#[test]
+fn a_byte_is_made_from_a_date_by_way_of_integer() {
+    check("Dim y As Byte\nDim d As Date\ny = d", "6f 70 ff e5 fc f0 7a ff 14");
+    check("Dim y As Byte\nDim d As Date\ny = CByte(d)", "6f 70 ff e5 fc 0d fc f0 7a ff 14");
+}
+
+#[test]
+fn csng_rounds_a_negated_single() {
+    check("Dim x As Single\nx = CSng(-x)", "6e 78 ff b9 ea 73 78 ff 14");
+}

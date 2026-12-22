@@ -59,3 +59,63 @@ fn a_print_item_is_pushed_as_computed_with_no_conversion() {
         "6e 78 ff b9 37 6c 78 ff f4 01 ff 0e 00 00 10 00 14",
     );
 }
+
+#[test]
+fn a_comparison_rounds_a_computed_operand_to_the_first_operand_type() {
+    let single = "Dim a As Single\nDim b As Single\nDim r As Boolean\n";
+    check(&format!("{single}r = a < b"), "6e 78 ff 6e 74 ff d2 70 72 ff 14");
+    check(&format!("{single}r = a + b < b"), "6e 78 ff 6e 74 ff ab ea 6e 74 ff d2 70 72 ff 14");
+    check(&format!("{single}r = -a = b"), "6e 78 ff b9 ea 6e 74 ff c8 70 72 ff 14");
+    check(&format!("{single}r = Abs(a) > b"), "6e 78 ff bd ea 6e 74 ff dc 70 72 ff 14");
+    check(
+        "Dim a As Double\nDim b As Double\nDim r As Boolean\nr = a < b * b",
+        "6f 74 ff 6f 6c ff 6f 6c ff b3 ed d2 70 6a ff 14",
+    );
+}
+
+#[test]
+fn a_comparison_converts_the_other_floating_type() {
+    check(
+        "Dim a As Single\nDim b As Double\nDim r As Boolean\nr = a < b",
+        "6e 78 ff 6f 70 ff ea d2 70 6e ff 14",
+    );
+    check("Dim b As Double\nDim r As Boolean\nr = b > 1!", "6f 74 ff ea f9 00 00 80 3f dc 70 72 ff 14");
+}
+
+#[test]
+fn a_number_compared_with_a_date_is_converted_when_it_comes_first() {
+    let dim = "Dim a As Double\nDim d As Date\nDim r As Boolean\n";
+    check(&format!("{dim}r = a > d"), "6f 74 ff ed 6f 6c ff dc 70 6a ff 14");
+    check(&format!("{dim}r = d > a"), "6f 6c ff 6f 74 ff dc 70 6a ff 14");
+    check(&format!("{dim}r = a > -d"), "6f 74 ff ed 6f 6c ff b9 ed dc 70 6a ff 14");
+    check(
+        "Dim a As Single\nDim d As Date\nDim r As Boolean\nr = a > d",
+        "6e 78 ff ed 6f 70 ff dc 70 6e ff 14",
+    );
+}
+
+#[test]
+fn a_case_value_is_brought_to_the_precision_of_the_subject() {
+    check(
+        "Dim x As Double\nSelect Case x\nCase x + x\nEnd Select",
+        "6f 74 ff 74 6c ff 6f 6c ff 6f 74 ff 6f 74 ff ab ed c8 1c 15 00 14",
+    );
+    check(
+        "Dim x As Single\nDim y As Double\nSelect Case x\nCase y\nEnd Select",
+        "6e 78 ff 73 6c ff 6e 6c ff 6f 70 ff ea c8 1c 11 00 14",
+    );
+    let dim = "Dim x As Double\nDim d As Date\nSelect Case x\n";
+    check(&format!("{dim}Case d\nEnd Select"), "6f 74 ff 74 64 ff 6f 64 ff 6f 6c ff c8 1c 10 00 14");
+    check(&format!("{dim}Case -d\nEnd Select"), "6f 74 ff 74 64 ff 6f 64 ff 6f 6c ff b9 ed c8 1c 12 00 14");
+}
+
+#[test]
+fn the_result_of_a_function_is_a_computed_value() {
+    let lowered = lower(
+        "Function F() As Single\nEnd Function\nSub S()\nDim s As Single\ns = CSng(F())\nDim r As Boolean\nr = F() = s\nEnd Sub\n",
+    );
+    assert_eq!(
+        lowered.module().procs[1].code.to_vec(),
+        bytes("0a 00 00 00 00 ea 73 78 ff 0a 00 00 00 00 ea 6e 78 ff c8 70 76 ff 14")
+    );
+}

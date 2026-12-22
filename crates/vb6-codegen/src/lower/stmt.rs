@@ -1056,7 +1056,13 @@ pub(super) fn emit_clause_test(
     // Every value of a `Case` is converted to the subject's type.
     let value = |id: NodeId, arena: &mut NodeArena| -> Result<NodeRef, LowerErrorKind> {
         let root = lower_expr(ctx, id, expr_arena, arena)?;
-        coerce_assign_value(ctx, id, root, conv_tag, arena)
+        let source = ctx.module.types.get(&id.0).and_then(conversion_tag);
+        match source {
+            Some(source) if coerce::has_precision(conv_tag) && coerce::is_floating(source) => {
+                coerce::compared_float(ctx, id, root, source, conv_tag, expr_arena, arena)
+            }
+            _ => coerce_assign_value(ctx, id, root, conv_tag, arena),
+        }
     };
     match expr_arena.get(clause_id) {
         ExprNode::RangeTo { lo, hi } => {

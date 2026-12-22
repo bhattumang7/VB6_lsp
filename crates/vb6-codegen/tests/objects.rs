@@ -10,7 +10,7 @@ use vb6_codegen::{lower_module_with_classes, LowerErrorKind};
 use vb6_sema::frontend::ast::ExprArena;
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
-use vb6_sema::sema::{bind_with_classes, ExternalClass};
+use vb6_sema::sema::{bind_with_classes, AccessorKind, ClassMemberSlot, ExternalClass, VbaType};
 
 fn compile(source: &str) -> Result<Vec<u8>, LowerErrorKind> {
     let mut ctx = ScannerContext::new(1, 1, 0x0409);
@@ -193,4 +193,35 @@ fn not_applies_to_the_result() {
         "Dim a As Object\nDim r As Boolean\nr = Not a Is Nothing",
         "6c 78 ff fc 63 fb d2 c3 70 76 ff 14",
     );
+}
+
+/// Code of a statement over an object of a class with a `Single` public field
+/// `F` and a `Single` property `P`.
+fn class_single_code(statement: &str) -> Vec<u8> {
+    let mut ctx = ScannerContext::new(1, 1, 0x0409);
+    ctx.intern_keywords();
+    let mut arena = ExprArena::new();
+    let source = format!("Sub S()\nDim o As New Class1\nDim s As Single\n{statement}\nEnd Sub\n");
+    let mut parser = Parser::new(&mut ctx, source.as_bytes());
+    let top = parser.parse_module(&mut arena);
+    assert!(parser.diagnostics.is_empty(), "source has diagnostics: {source}");
+    let spans = std::mem::take(&mut parser.node_spans);
+    let visibility = std::mem::take(&mut parser.decl_public);
+    drop(parser);
+    let members = vec![
+        ClassMemberSlot::Field { name: "f".into(), vba_type: VbaType::Single, is_object: false },
+        ClassMemberSlot::PropertyAccessor { name: "p".into(), vba_type: VbaType::Single, kind: AccessorKind::Get },
+    ];
+    let classes: HashMap<String, ExternalClass> =
+        [("class1".to_string(), ExternalClass { members })].into_iter().collect();
+    let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &classes);
+    lower_module_with_classes(&module, &arena, 0x0008, &classes).expect("lowers").procs.remove(0).code
+}
+
+#[test]
+fn a_property_is_computed_and_a_public_variable_is_not() {
+    let call = |slot: &str, rest: &str| hex(&format!("04 70 ff 04 78 ff 24 00 00 0d {slot} 00 01 00 {rest}"));
+    assert_eq!(class_single_code("s = CSng(o.F)"), call("1c", "6e 70 ff 73 74 ff 14"));
+    // `ea` rounds what the property returned.
+    assert_eq!(class_single_code("s = CSng(o.P)"), call("24", "6e 70 ff ea 73 74 ff 14"));
 }
