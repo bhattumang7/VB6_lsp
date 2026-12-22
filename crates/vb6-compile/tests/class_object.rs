@@ -1,5 +1,6 @@
-use vb6_compile::{class_descriptor_flags, ClassFacts, ModuleOption};
-use vb6_image::{ArenaId, Ref};
+use vb6_codegen::module_data::{DataItem, DataKind};
+use vb6_compile::{class_descriptor_flags, instance_layout, ClassFacts, ModuleOption};
+use vb6_image::{ArenaId, PrivateObject, Ref};
 
 fn at(record: usize) -> Ref {
     Ref {
@@ -87,7 +88,7 @@ fn a_record_without_the_optional_part_is_refused() {
 
 #[test]
 fn the_private_object_of_a_class_without_members() {
-    let private = ClassFacts::private_object(at(7), false);
+    let private = private_object(false, &[], 0);
 
     let mut expected = [0; 0x40];
     expected[0x08..0x0C].copy_from_slice(&[0xFF; 4]);
@@ -104,7 +105,27 @@ fn the_private_object_of_a_class_without_members() {
 
 #[test]
 fn the_private_object_says_whether_the_class_is_creatable() {
-    let mut expected = ClassFacts::private_object(at(7), false).data;
+    let mut expected = private_object(false, &[], 0).data;
     expected[0x3D] = 1;
-    assert_eq!(ClassFacts::private_object(at(7), true).data, expected);
+    assert_eq!(private_object(true, &[], 0).data, expected);
+}
+
+fn private_object(creatable: bool, items: &[DataItem], variables: u16) -> PrivateObject {
+    let instance = instance_layout(items).unwrap();
+    ClassFacts::private_object(at(7), creatable, &instance, variables)
+}
+
+#[test]
+fn the_private_object_counts_variables_that_have_no_description() {
+    let long = DataItem { kind: DataKind::Long, is_public: false };
+    let private = private_object(false, &[long.clone(), long], 2);
+
+    let mut expected = [0; 0x40];
+    expected[0x08..0x0C].copy_from_slice(&[0xFF; 4]);
+    expected[0x10] = 2;
+    expected[0x38] = 0x44;
+    expected[0x3C] = 4;
+    assert_eq!(private.data, expected);
+    assert_eq!(private.variables.len(), 2);
+    assert!(private.variables.iter().all(Option::is_none));
 }

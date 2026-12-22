@@ -1,5 +1,6 @@
 //! Compiles the bound modules of a project into the tables of its program image.
 
+mod class_layout;
 mod class_object;
 mod compile;
 mod constants;
@@ -14,6 +15,7 @@ mod scope;
 mod stubs;
 mod variable;
 
+pub use class_layout::{instance_layout, InstanceLayout};
 pub use class_object::{ClassFacts, ClassIdentity, ClassModule};
 pub use compile::{
     compile_project, compile_project_with_classes, CompileError, ModuleSource, ProjectSource,

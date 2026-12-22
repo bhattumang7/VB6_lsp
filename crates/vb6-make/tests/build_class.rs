@@ -211,8 +211,8 @@ fn a_class_with_a_member_is_refused() {
     let error = refused("member", PROJECT, &format!("{HEADER}{ATTRIBUTES}Public n As Long\r\n"));
     assert!(matches!(
         error,
-        BuildError::Compile(CompileError::Unsupported(CompileUnsupported::ClassMember { module }))
-            if module == "Class1"
+        BuildError::Compile(CompileError::Unsupported(CompileUnsupported::PublicClassVariable { module, name }))
+            if module == "Class1" && name == "n"
     ));
 }
 

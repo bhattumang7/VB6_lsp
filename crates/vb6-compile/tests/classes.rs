@@ -1,8 +1,9 @@
-//! Projects with class modules that declare nothing.
+//! Projects with class modules that declare no more than variables.
 
 mod common;
 
 use common::*;
+use vb6_sema::frontend::parser::ModuleKind;
 use vb6_compile::*;
 
 fn identity() -> ClassIdentity {
@@ -221,7 +222,6 @@ fn refusal(class: &str) -> Unsupported {
 #[test]
 fn a_class_that_declares_anything_is_refused() {
     for text in [
-        "Private x As Long\n",
         "Public Sub F()\nEnd Sub\n",
         "Const C = 1\n",
         "Private Type T\n    a As Long\nEnd Type\n",
@@ -230,6 +230,77 @@ fn a_class_that_declares_anything_is_refused() {
     ] {
         let module = "Class1".to_owned();
         assert_eq!(refusal(text), Unsupported::ClassMember { module }, "{text}");
+    }
+}
+
+#[test]
+fn a_public_variable_of_a_class_is_refused() {
+    let module = "Class1".to_owned();
+    let name = "Total".to_owned();
+    assert_eq!(
+        refusal("Private a As Long\nPublic Total As Long\n"),
+        Unsupported::PublicClassVariable { module, name }
+    );
+}
+
+const PRIVATE_VARIABLES: &str = "Attribute VB_Name = \"Class1\"\n\
+Private b As Byte\n\
+Private s As String, o As Object\n\
+Private v As Variant\n";
+
+#[test]
+fn the_private_variables_of_a_class_are_counted_and_placed_in_its_instances() {
+    let object = program(PRIVATE_VARIABLES);
+    let text = &object.section(".text").data;
+
+    // The private object ends the program's records, as for an empty class, but counts four
+    // variables, none of them described, in instances of 0x58 bytes.
+    let private = text.len() - 0x40;
+    let expected = joined(&[
+        (0x00, hex("00 00 00 00 | 00 00 00 00 | ff ff ff ff")),
+        (0x0C, vec![0; 4]),
+        (0x10, hex("04 00 00 00")),
+        (0x14, vec![0; 0x24]),
+        (0x38, hex("58 00 00 00 | 04 00 00 00")),
+    ]);
+    assert_eq!(&text[private..], expected.as_slice());
+
+    // The variables have one pointer each, all null.
+    let relocations = relocated(&object, private as u32, text.len() as u32);
+    let array = relocations.iter().find(|(at, _)| *at == 0x20).unwrap().1.clone();
+    let array = usize::from_str_radix(array.strip_prefix(".text+0x").unwrap(), 16).unwrap();
+    assert_eq!(&text[array..array + 0x10], [0; 0x10]);
+    assert_eq!(relocated(&object, array as u32, array as u32 + 0x10), Vec::new());
+
+    // The description of the data: the instance size, then the variables to release by their
+    // places in an instance.
+    let data = hex(
+        "18 00 58 00 | 00 00 03 00 | 00 00 00 00 | 38 00 01 00 | 3c 00 03 00 | 40 00 02 00",
+    );
+    assert_eq!(text.windows(data.len()).filter(|window| *window == data).count(), 1);
+}
+
+#[test]
+fn a_variable_with_events_or_a_constant_beside_variables_is_refused() {
+    // Only a class module may say `WithEvents`.
+    let with_events = "Private a As Long\nPrivate WithEvents x As Thing\n";
+    let constant = "Private a As Long, b As Long\nConst C = 1\n";
+    for text in [with_events, constant] {
+        let class = parse_as(ModuleKind::Class, "Class1", text.as_bytes());
+        let result = compile_project_with_classes(
+            project(vec![class.module()]),
+            &[class_at(0)],
+            start,
+            b"a.obj",
+            0x1234_5678,
+        );
+        let module = "Class1".to_owned();
+        match result {
+            Err(CompileError::Unsupported(part)) => {
+                assert_eq!(part, Unsupported::ClassMember { module }, "{text}")
+            }
+            other => panic!("not refused: {other:?}"),
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! The records of a class module that declares nothing.
+//! The records of a class module that declares no more than private variables.
 //!
 //! Such a class has one coclass identifier, one interface identifier, no source interface and
 //! one event source: the class itself, with its two events `Initialize` and `Terminate`.
@@ -7,7 +7,7 @@ use vb6_image::{
     Arenas, Body, BssSymbol, Control, OptionalInfo, PrivateObject, Record, Ref,
 };
 
-use crate::{ModuleDataRecords, NameRecords};
+use crate::{InstanceLayout, ModuleDataRecords, NameRecords};
 
 /// The length of the object information record with its optional part.
 const LEN: usize = 0x78;
@@ -27,9 +27,6 @@ const EVENTS: [u8; 16] = [
     0x21, 0x3D, 0xFB, 0xFC, 0xFA, 0xA0, 0x68, 0x10, 0xA7, 0x38, 0x08, 0x00, 0x2B, 0x33, 0x71, 0xB5,
 ];
 const SOURCE_NAME: &[u8] = b"Class";
-/// The size and alignment of an instance of a class with no member variables.
-pub(crate) const INSTANCE_SIZE: u16 = 0x3C;
-const INSTANCE_ALIGNMENT: u8 = 4;
 /// The uninitialised storage of a class module.
 pub(crate) const CLASS_STORAGE: u32 = 0x14;
 /// Where in that storage the part named after the object's project data starts.
@@ -109,18 +106,26 @@ impl ClassFacts {
     }
 
     /// The private object of the class, whose object information is at `info`. `creatable` is
-    /// what the class's `VB_Creatable` attribute says, false without one.
-    pub fn private_object(info: Ref, creatable: bool) -> PrivateObject {
+    /// what the class's `VB_Creatable` attribute says, false without one. `instance` is the
+    /// layout of its `variables` module variables, none of them `Public`.
+    pub fn private_object(
+        info: Ref,
+        creatable: bool,
+        instance: &InstanceLayout,
+        variables: u16,
+    ) -> PrivateObject {
         let mut data = vec![0; 0x40];
         data[0x08..0x0C].copy_from_slice(&NONE.to_le_bytes());
-        data[0x38..0x3C].copy_from_slice(&u32::from(INSTANCE_SIZE).to_le_bytes());
-        data[0x3C] = INSTANCE_ALIGNMENT;
+        data[0x10..0x12].copy_from_slice(&variables.to_le_bytes());
+        data[0x38..0x3C].copy_from_slice(&u32::from(instance.size).to_le_bytes());
+        data[0x3C] = instance.alignment;
         data[0x3D] = u8::from(creatable);
         PrivateObject {
             data,
             info,
             link_2c: None,
-            variables: Vec::new(),
+            // Only a `Public` variable is described.
+            variables: (0..variables).map(|_| None).collect(),
             methods: Vec::new(),
             events: Vec::new(),
             links_28: Vec::new(),

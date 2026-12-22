@@ -7,7 +7,7 @@ use vb6_compile::*;
 use vb6_image::PROJECT_HEADER_LEN;
 use vb6_object::{Anchor, ObjectBuilder, ObjectError, SectionFlags, SectionId};
 use vb6_sema::frontend::ast::{ExprArena, NodeId, NodeSpans};
-use vb6_sema::frontend::parser::Parser;
+use vb6_sema::frontend::parser::{ModuleKind, Parser};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{bind, BoundModule};
 
@@ -26,10 +26,15 @@ pub fn parse(name: &'static str, text: &str) -> Source {
 
 /// [`parse`] of text already in the project's code page.
 pub fn parse_bytes(name: &'static str, text: &[u8]) -> Source {
+    parse_as(ModuleKind::Standard, name, text)
+}
+
+/// [`parse_bytes`] of a module of the given kind.
+pub fn parse_as(kind: ModuleKind, name: &'static str, text: &[u8]) -> Source {
     let mut context = ScannerContext::new(1, 1, 0x0409);
     context.intern_keywords();
     let mut arena = ExprArena::new();
-    let mut parser = Parser::new(&mut context, text);
+    let mut parser = Parser::with_module_kind(&mut context, text, kind);
     let top = parser.parse_module(&mut arena);
     assert!(parser.diagnostics.is_empty(), "source has diagnostics: {}", String::from_utf8_lossy(text));
     let spans = std::mem::take(&mut parser.node_spans);

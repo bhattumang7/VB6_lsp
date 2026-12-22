@@ -6,8 +6,9 @@ use std::fmt;
 
 use encoding_rs::Encoding;
 use vb6_codegen::{
-    lower_module_in_project, Constant as Operand, FrameInfo, FrameVariable, LowerError, ModuleCode,
-    ModuleVariable, ProcCode as Lowered, StaticVariable, ProcedureFrame, TemporaryKind, TemporaryList,
+    lower_module_in_project, module_data::{DataItem, LayoutError}, Constant as Operand, FrameInfo, FrameVariable, LowerError, ModuleCode,
+    ModuleVariable, ProcCode as Lowered, StaticVariable, ProcedureFrame, TemporaryKind,
+    TemporaryList,
 };
 use vb6_image::{
     ArenaId, Arenas, Body, Emitter, ImageError, ModuleOutput, ProcCode, Record, Ref, TypeArena,
@@ -21,12 +22,12 @@ use vb6_sema::sema::{
 };
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
-use crate::class_object::{CLASS_STORAGE, INSTANCE_SIZE};
+use crate::class_object::CLASS_STORAGE;
 use crate::scope::{Declarations, StandardModules};
 use crate::variable::{Declared, KindError, Kinds, NamedTypes, TypedModule};
 use crate::{
-    order_locals, procedure_stub, ClassFacts, ClassIdentity, ClassModule, ConstantEntry,
-    ConstantTable, LineNumber, ModuleDataRecords, ModuleEntry, ModuleOption, ModuleStatics,
+    instance_layout, order_locals, procedure_stub, ClassFacts, ClassIdentity, ClassModule,
+    ConstantEntry, ConstantTable, InstanceLayout, LineNumber, ModuleDataRecords, ModuleEntry, ModuleOption, ModuleStatics,
     NameRecords, Procedure, ProcedureError, ProcedureKind, ProjectFacts, ProjectTables, Slot,
     SlotKind, StandardModule, StringLiterals,
 };
@@ -79,8 +80,13 @@ pub struct ProjectSource<'a> {
 /// A part of a project that cannot be compiled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
-    /// A class module that declares something.
+    /// A class module that declares something other than variables, or a `WithEvents`
+    /// variable.
     ClassMember { module: String },
+    /// A `Public` variable of a class module.
+    PublicClassVariable { module: String, name: String },
+    /// A class whose instances would take more than the language allows.
+    InstanceTooLarge { module: String },
     /// A class module with an attribute other than those a private class has.
     ClassAttribute { module: String, attribute: String },
     /// A `Declare` statement.
@@ -181,13 +187,16 @@ struct Shared {
     data: ModuleDataRecords,
 }
 
-/// Refuses a class module that declares anything or is not a private class. Returns whether
+/// Refuses a class module that declares anything but variables or is not a private class. Returns whether
 /// the class is creatable: what its last `VB_Creatable` attribute says, false without one.
 fn check_class(source: &ModuleSource) -> Result<bool, CompileError> {
     let module = || source.name.to_owned();
     let mut creatable = false;
-    for &node in source.top {
+    let mut nodes: Vec<NodeId> = source.top.iter().rev().copied().collect();
+    while let Some(node) = nodes.pop() {
         match source.arena.get(node) {
+            ExprNode::Block { stmts } => nodes.extend(stmts.iter().rev().copied()),
+            ExprNode::DimItem { is_const: false, with_events: false, .. } => {}
             ExprNode::OptionExplicit
             | ExprNode::OptionBase { .. }
             | ExprNode::OptionCompare { .. }
@@ -262,7 +271,7 @@ pub fn compile_project(
 }
 
 /// [`compile_project`] for a project in which the modules named by `classes` are class modules.
-/// A class module must declare nothing.
+/// A class module must declare nothing but variables that are not `Public`.
 pub fn compile_project_with_classes(
     project: ProjectSource,
     classes: &[ClassModule],
@@ -516,8 +525,16 @@ fn compile_module(
     });
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
-    let variables = variables(source, bound, code, &mut kinds)?;
-    let size = if class.is_some() { INSTANCE_SIZE } else { code.data.size };
+    // A class's variables are in its instances, everything else's in the module's data.
+    let (instance, places, size) = match class {
+        Some(_) => {
+            let (layout, places) = class_instance(source, bound, code)?;
+            let size = layout.size;
+            (Some(layout), places, size)
+        }
+        None => (None, data_places(code), code.data.size),
+    };
+    let variables = variables(source, bound, &places, &mut kinds)?;
     let data = shared.data.intern(&mut shared.arenas, size, &variables)?;
     let statics = match own.statics {
         Some(storage) => {
@@ -557,11 +574,13 @@ fn compile_module(
         constants: &constants,
     }
     .object_info();
-    let object_info = match (&class, private) {
-        (Some((class, creatable)), Some(private)) => {
+    let object_info = match (&class, private, &instance) {
+        (Some((class, creatable)), Some(private), Some(instance)) => {
             let at = Ref { arena: private, record: 0, offset: 0 };
-            let body =
-                Body::PrivateObject(Box::new(ClassFacts::private_object(info, *creatable)));
+            // The variables fit in an instance, so their number fits.
+            let count = places.len() as u16;
+            let object = ClassFacts::private_object(info, *creatable, instance, count);
+            let body = Body::PrivateObject(Box::new(object));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
             class.object_info(object_info, at)
         }
@@ -755,16 +774,56 @@ fn kind_error(source: &ModuleSource, error: KindError, vba_type: &VbaType) -> Co
 fn variables(
     source: &ModuleSource,
     bound: &BoundModule,
-    code: &ModuleCode,
+    places: &[(usize, u16)],
     kinds: &mut Kinds,
 ) -> Result<Vec<Slot>, CompileError> {
-    let mut laid: Vec<&ModuleVariable> = code.data.variables.iter().collect();
-    laid.sort_by_key(|variable| variable.var_idx);
-    laid.into_iter()
-        .map(|variable| {
-            data_slot(source, &bound.module_vars[variable.var_idx], variable.offset, kinds)
-        })
+    places
+        .iter()
+        .map(|&(var_idx, offset)| data_slot(source, &bound.module_vars[var_idx], offset, kinds))
         .collect()
+}
+
+/// Each module variable and its offset in the module's data, in declaration order.
+fn data_places(code: &ModuleCode) -> Vec<(usize, u16)> {
+    let mut places: Vec<_> =
+        code.data.variables.iter().map(|variable| (variable.var_idx, variable.offset)).collect();
+    places.sort_by_key(|&(var_idx, _)| var_idx);
+    places
+}
+
+/// The layout of an instance of a class, and each of its variables with its offset there, in
+/// declaration order.
+///
+/// `Public` variables are not implemented: they need their `Property` procedures and the
+/// descriptions of those.
+fn class_instance(
+    source: &ModuleSource,
+    bound: &BoundModule,
+    code: &ModuleCode,
+) -> Result<(InstanceLayout, Vec<(usize, u16)>), CompileError> {
+    let mut declared: Vec<&ModuleVariable> = code.data.variables.iter().collect();
+    declared.sort_by_key(|variable| variable.var_idx);
+    if let Some(public) =
+        declared.iter().map(|v| &bound.module_vars[v.var_idx]).find(|var| var.is_public)
+    {
+        let module = source.name.to_owned();
+        let name = source.context.sym_name(public.sym_id as usize).to_owned();
+        return Err(Unsupported::PublicClassVariable { module, name }.into());
+    }
+    let items: Vec<DataItem> = declared
+        .iter()
+        .map(|variable| DataItem { kind: variable.kind.clone(), is_public: false })
+        .collect();
+    let layout = instance_layout(&items).map_err(|error| match error {
+        LayoutError::TooLarge => Unsupported::InstanceTooLarge { module: source.name.to_owned() },
+        LayoutError::Empty => {
+            unreachable!("the module's data, laid out before, holds every variable")
+        }
+    })?;
+    let mut places: Vec<_> =
+        layout.placements.iter().map(|&(i, offset)| (declared[i].var_idx, offset)).collect();
+    places.sort_by_key(|&(var_idx, _)| var_idx);
+    Ok((layout, places))
 }
 
 /// The entries of the module's `Static` locals, in the order of their places.
