@@ -174,16 +174,15 @@ fn a_value_with_a_colon_or_backslash_is_read_further() {
     let zeros = |count| "\u{FF10}".repeat(count);
     // At the second byte, and at the last from which it still counts.
     for text in [
-        format!("1:{}", zeros(200)),
         format!("1\\{}", zeros(200)),
-        format!("{}:{}", zeros(64), zeros(200)),
+        format!("{}\\{}", zeros(64), zeros(200)),
     ] {
         assert_read_as(&text, &japanese(&text)[..260]);
     }
     // Past the shorter limit, and as the first byte, it does not count.
     for text in [
         format!("1{}:{}", zeros(64), zeros(200)),
-        format!(":{}", zeros(200)),
+        format!("\\{}", zeros(200)),
     ] {
         assert_read_as(&text, &japanese(&text)[..128]);
     }
@@ -191,6 +190,27 @@ fn a_value_with_a_colon_or_backslash_is_read_further() {
     let text = format!("\u{30BD}{}", zeros(200));
     assert_eq!(japanese(&text)[..2], [0x83, b'\\']);
     assert_read_as(&text, &japanese(&text)[..260]);
+}
+
+/// A `:` within what is read makes the value a reference into a companion file, not a
+/// number: the file is what stands before it.
+#[test]
+fn a_number_with_a_colon_is_a_companion_reference() {
+    let zeros = |count| "\u{FF10}".repeat(count);
+    for (text, value) in [
+        (format!("1:{}", zeros(200)), format!("\"1\":{}", zeros(129))),
+        (":0".to_string(), "\"\":0".to_string()),
+    ] {
+        let line = button(&format!("TabIndex = {text}"));
+        assert_eq!(
+            encode_in(&line, &japanese_system()),
+            Err(FormError::Refused {
+                control: "C".to_string(),
+                property: "TabIndex".to_string(),
+                value,
+            })
+        );
+    }
 }
 
 #[test]

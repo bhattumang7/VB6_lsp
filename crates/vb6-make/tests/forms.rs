@@ -1175,8 +1175,68 @@ fn a_block_member_with_a_long_companion_name_is_refused() {
     }
 }
 
+/// The bytes of the `Connect` line `file`:`offset`, and the names of the companion
+/// files asked for.
+fn asked(line: &str) -> (Result<Vec<u8>, FormError>, Vec<String>) {
+    let lines = format!("Begin VB.Data D\n Connect = {line}\n Left = 1\n Top = 2\n End");
+    let names = std::cell::RefCell::new(Vec::new());
+    let result = encode_form(
+        &parse_frm(&form(&lines)).unwrap(),
+        &identity(),
+        &environment(),
+        &|name: &str| {
+            names.borrow_mut().push(name.to_string());
+            Some(vec![2, b'a', b'b', 2, b'c', b'd'])
+        },
+    );
+    (result, names.into_inner())
+}
+
+/// A name of `length` bytes that starts with `head`.
+fn padded(head: &str, length: usize) -> String {
+    format!("{head}{}", "n".repeat(length - head.len()))
+}
+
 #[test]
-#[should_panic(expected = "read the companion file named by the text before the last `:`")]
-fn a_long_companion_name_with_a_drive_is_not_handled() {
-    let _ = connected(&format!("C:\\{}", long_name(260)), "0000");
+fn a_long_companion_name_with_a_colon_names_the_file_before_it() {
+    let (short, _) = asked("\"F.frx\":0003");
+    let (start, _) = asked("\"F.frx\":0000");
+    for length in [261, 263] {
+        for (head, expected) in [("F.frx:0000", &start), ("F.frx:3 ", &short)] {
+            let (result, names) = asked(&format!("\"{}\":0000", padded(head, length)));
+            assert_eq!(&result, expected, "{head} {length}");
+            assert_eq!(names, ["F.frx"]);
+        }
+        // Nothing before the colon but a drive letter: that is the file.
+        let (result, names) = asked(&format!("\"{}\":0003", padded("C:", length)));
+        assert_eq!(result, start);
+        assert_eq!(names, ["C"]);
+    }
+}
+
+#[test]
+fn a_companion_name_of_the_longest_path_length_keeps_its_own_colon() {
+    let name = padded("C:\\", 260);
+    assert_eq!(asked(&format!("\"{name}\":0000")), (Err(refused("Connect", &name)), vec![]));
+}
+
+#[test]
+fn a_companion_name_that_is_still_too_long_before_its_colon_is_not_opened() {
+    let name = format!("{}:1", "n".repeat(260));
+    assert_eq!(asked(&format!("\"{name}\":0000")), (Err(refused("Connect", &name)), vec![]));
+}
+
+#[test]
+fn any_name_before_a_colon_is_a_companion_file_quoted_or_not() {
+    let expected = asked("\"F.frx\":0003").0.unwrap();
+    for (line, file) in [
+        ("\"data.bin\":0003", "data.bin"),
+        ("data.bin:0003", "data.bin"),
+        ("C:\\forms\\F:3", "C:\\forms\\F"),
+        ("\"a:b\":3", "a:b"),
+    ] {
+        let (result, names) = asked(line);
+        assert_eq!(result.unwrap(), expected, "{line}");
+        assert_eq!(names, [file], "{line}");
+    }
 }

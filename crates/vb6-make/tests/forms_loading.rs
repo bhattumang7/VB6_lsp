@@ -3,6 +3,7 @@
 mod form_support;
 
 use form_support::*;
+use vb6_make::forms::FormError;
 
 const TIMER: [u8; 10] = [7, 120, 0, 0, 0, 8, 240, 0, 0, 0];
 
@@ -187,3 +188,52 @@ fn a_name_repeated_after_a_single_control_is_not_handled_with_an_unknown_type() 
     let holder = control("CommandButton", "C", "Index = -1\n TabIndex = 0");
     let _ = encoded(&[holder, control("Grid", "C", "TabIndex = 1")]);
 }
+
+fn button_block(name: &str) -> String {
+    control("CommandButton", name, "TabIndex = 0")
+}
+
+fn refused_load(blocks: &[String]) -> Result<Vec<u8>, FormError> {
+    encode_with(&form(&blocks.join("\n")), &[])
+}
+
+#[test]
+fn the_last_control_written_again_never_finishes_loading() {
+    let twice = [button_block("C"), button_block("c")];
+    assert_eq!(refused_load(&twice), Err(FormError::LoadNeverEnds("c".into())));
+
+    let thrice = [timer("T"), timer("T"), timer("T")];
+    assert_eq!(refused_load(&thrice), Err(FormError::LoadNeverEnds("T".into())));
+
+    // The control written first may be inside another one.
+    let held = format!("Begin VB.Frame G\n {}\n End", button_block("C"));
+    assert_eq!(
+        refused_load(&[held, button_block("C")]),
+        Err(FormError::LoadNeverEnds("C".into()))
+    );
+
+    // A block that is left out loads nothing.
+    let blocks = [element("A", 0), timer("T"), timer("T"), control("Label", "A", "")];
+    assert_eq!(refused_load(&blocks), Err(FormError::LoadNeverEnds("T".into())));
+}
+
+#[test]
+#[should_panic(expected = "store the controls after T, which is written twice")]
+fn controls_after_one_written_twice_are_not_handled() {
+    let _ = encoded(&[timer("T"), timer("T"), timer("U")]);
+}
+
+#[test]
+#[should_panic(expected = "store the controls after G, which is written twice")]
+fn controls_inside_one_written_twice_are_not_handled() {
+    let empty = "Begin VB.Frame G\n End".to_string();
+    let filled = format!("Begin VB.Frame G\n {}\n End", timer("T"));
+    let _ = encoded(&[empty, filled]);
+}
+
+#[test]
+#[should_panic(expected = "load T, which repeats a name without being an array element")]
+fn an_earlier_control_written_again_is_not_handled() {
+    let _ = encoded(&[timer("T"), timer("U"), timer("T")]);
+}
+

@@ -1,39 +1,76 @@
 use super::*;
 
+fn reference(file: &str, offset: u32, dollar: bool) -> Option<FrxRef> {
+    Some(FrxRef { file: file.to_string(), offset, dollar })
+}
+
 #[test]
 fn parse_both_forms() {
-    let a = parse_frx_reference("\"frmMain.frx\":0000").unwrap();
-    assert_eq!(a.file, "frmMain.frx");
-    assert_eq!(a.offset, 0);
-    assert!(!a.dollar);
-
-    let b = parse_frx_reference("$\"frmMain.frx\":0BCA").unwrap();
-    assert_eq!(b.offset, 0x0BCA);
-    assert!(b.dollar);
-
-    let c = parse_frx_reference("\"Ctl.ctx\":00AC").unwrap();
-    assert_eq!(c.offset, 0xAC);
-
-    assert!(parse_frx_reference("Just a caption").is_none());
+    assert_eq!(parse_frx_reference("\"frmMain.frx\":0000"), reference("frmMain.frx", 0, false));
+    assert_eq!(parse_frx_reference("$\"frmMain.frx\":0BCA"), reference("frmMain.frx", 0xBCA, true));
+    assert_eq!(parse_frx_reference("\"Ctl.ctx\":00AC"), reference("Ctl.ctx", 0xAC, false));
+    assert_eq!(parse_frx_reference("Just a caption"), None);
+    assert_eq!(parse_frx_reference("\"Just a caption\""), None);
 }
 
 #[test]
-fn parse_rejects_malformed_references() {
-    // No offset digits.
-    assert!(parse_frx_reference("\"a.frx\":").is_none());
-    assert!(parse_frx_reference("\"a.frx\":zz").is_none());
-    // Missing colon, missing closing quote, wrong extension.
-    assert!(parse_frx_reference("\"a.frx\" 0001").is_none());
-    assert!(parse_frx_reference("\"a.frx:0001").is_none());
-    assert!(parse_frx_reference("\"a.txt\":0001").is_none());
-    // Offset does not fit in 32 bits.
-    assert!(parse_frx_reference("\"a.frx\":123456789").is_none());
+fn parse_takes_any_quoted_file_name() {
+    for name in ["a.txt", "a", "", "C:\\forms\\a.bin", "..\\a.frx", "a b.dob"] {
+        let value = format!("\"{name}\":001C");
+        assert_eq!(parse_frx_reference(&value), reference(name, 0x1C, false), "{value}");
+    }
+    assert_eq!(parse_frx_reference("\"a\"\"b\":1"), reference("a\"b", 1, false));
 }
 
 #[test]
-fn parse_tolerates_spacing_case_and_trailing_text() {
-    let r = parse_frx_reference("  $ \"A.FRX\" : 00ff trailing").unwrap();
-    assert_eq!(r, FrxRef { file: "A.FRX".to_string(), offset: 0xFF, dollar: true });
+fn parse_splits_the_name_from_the_offset_at_the_last_colon() {
+    assert_eq!(parse_frx_reference("\"a.frx\":0000:5"), reference("a.frx:0000", 5, false));
+    assert_eq!(parse_frx_reference("\"a.frx\"::2a"), reference("a.frx:", 0x2A, false));
+}
+
+#[test]
+fn parse_reads_the_offset_as_far_as_it_is_hex() {
+    assert_eq!(parse_frx_reference("\"a.frx\":"), reference("a.frx", 0, false));
+    assert_eq!(parse_frx_reference("\"a.frx\":zz"), reference("a.frx", 0, false));
+    assert_eq!(parse_frx_reference("\"a.frx\":1fg2"), reference("a.frx", 0x1F, false));
+    assert_eq!(parse_frx_reference("\"a.frx\":123456789"), reference("a.frx", 0x2345_6789, false));
+}
+
+#[test]
+fn parse_ends_the_reference_at_a_blank_a_quote_or_an_equals_sign() {
+    for value in [
+        "  $\"A.FRX\":00ff trailing:1",
+        "$\"A.FRX\":00ff\t:1",
+        "$\"A.FRX\":00ff':1",
+        "$\"A.FRX\":00ff=:1",
+    ] {
+        assert_eq!(parse_frx_reference(value), reference("A.FRX", 0xFF, true), "{value}");
+    }
+    assert_eq!(parse_frx_reference("\"a.frx\": 00ff"), reference("a.frx", 0, false));
+}
+
+#[test]
+fn split_keeps_the_name_apart_from_what_follows_it() {
+    assert_eq!(
+        split_reference(" $\"a:b\":1:2 c"),
+        Some(WrittenReference { dollar: true, name: "a:b".to_string(), tail: ":1:2" })
+    );
+    assert_eq!(split_reference("\"a.frx\""), None);
+}
+
+#[test]
+fn parse_rejects_what_is_not_a_reference() {
+    for value in [
+        "\"a.frx\" 0001",
+        "\"a.frx\" :0001",
+        "$ \"a.frx\":0001",
+        "\"a.frx:0001",
+        "\"a\"\":0001",
+        "\"a\r\nb\":0001",
+        "a.frx:0001",
+    ] {
+        assert_eq!(parse_frx_reference(value), None, "{value}");
+    }
 }
 
 #[test]

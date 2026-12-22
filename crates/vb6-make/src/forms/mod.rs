@@ -131,6 +131,9 @@ pub enum FormError {
     FaceNameTooLong(String),
     /// A companion file name of this many bytes.
     CompanionNameTooLong(usize),
+    /// The last control of the form, written twice without being an array element:
+    /// VB6 never finishes loading such a form.
+    LoadNeverEnds(String),
 }
 
 impl fmt::Display for FormError {
@@ -194,6 +197,9 @@ impl fmt::Display for FormError {
             }
             FormError::CompanionNameTooLong(length) => {
                 write!(f, "a companion file name of {length} bytes cannot be read")
+            }
+            FormError::LoadNeverEnds(name) => {
+                write!(f, "loading never ends: the last control, {name}, is written twice")
             }
         }
     }
@@ -299,36 +305,62 @@ const LONGEST_REFERENCE: usize = 261;
 /// becomes of the form cannot be told from its text.
 const UNREADABLE_NAME: usize = 264;
 
-/// Cut a reference into a companion file to what is read of it.
+/// Cut a reference into a companion file to what is read of it, and write it in the
+/// usual spelling.
 ///
-/// A file whose name is as long as the longest path is never opened: what is left is
-/// text for the property, and the length of the name is returned.
+/// A value that is not quoted and holds a `:` is such a reference too. A file whose
+/// name is as long as the longest path is never opened: what is left is text for the
+/// property, and the length of the name is returned.
 fn shorten_reference(text: &mut String, code_page: u16) -> Result<Option<usize>, FormError> {
-    let Some(reference) = frx::parse_frx_reference(text) else {
+    if !quoted(text) {
+        if let Some(reference) = unquoted_reference(text, code_page)? {
+            *text = reference;
+        }
+    }
+    let Some(written) = frx::split_reference(text) else {
         return Ok(None);
     };
-    let name = value::ansi(&reference.file, code_page)?;
-    let length = name.len();
+    let length = value::ansi(&written.name, code_page)?.len();
     if length >= UNREADABLE_NAME {
         return Err(FormError::CompanionNameTooLong(length));
     }
-    if length >= LONGEST_PATH {
-        if name.contains(&b':') {
-            unimplemented!(
-                "read the companion file named by the text before the last `:` of {}",
-                reference.file
-            );
+    // What follows the name is kept up to the longest reference; the name stays whole.
+    let mut read = written.name.clone();
+    let mut size = length;
+    for character in written.tail.chars() {
+        size += value::ansi(character.encode_utf8(&mut [0; 4]), code_page)?.len();
+        if size > LONGEST_REFERENCE {
+            break;
         }
-        *text = reference.file;
-        return Ok(Some(length));
+        read.push(character);
     }
-    let tail = text.rfind('"').expect("the name is quoted") + 1;
-    let mut end = text.len().min(tail + LONGEST_REFERENCE - length);
-    while !text.is_char_boundary(end) {
-        end -= 1;
+    // The file is named by what stands before the last `:` of what is read.
+    if let Some((file, offset)) = read.rsplit_once(':') {
+        if value::ansi(file, code_page)?.len() < LONGEST_PATH {
+            let dollar = if written.dollar { "$" } else { "" };
+            *text = format!("{dollar}\"{}\":{offset}", file.replace('"', "\"\""));
+            return Ok(None);
+        }
     }
-    text.truncate(end);
-    Ok(None)
+    *text = written.name;
+    Ok(Some(length))
+}
+
+/// The quoted spelling of a reference written without quotes, if the value is one.
+fn unquoted_reference(text: &str, code_page: u16) -> Result<Option<String>, FormError> {
+    let (dollar, rest) = match text.strip_prefix('$') {
+        Some(rest) => ("$", rest),
+        None => ("", text),
+    };
+    let bytes = read_value(rest, code_page)?;
+    if !bytes.contains(&b':') {
+        return Ok(None);
+    }
+    let read = codepage::read(&bytes, code_page)?;
+    let token = read.split([' ', '\t', '\r', '\n', '\'', '=']).next().unwrap_or_default();
+    Ok(token.rsplit_once(':').map(|(file, offset)| {
+        format!("{dollar}\"{}\":{offset}", file.replace('"', "\"\""))
+    }))
 }
 
 fn quoted(text: &str) -> bool {
@@ -346,11 +378,11 @@ fn shorten_members(
     ) -> Result<(), FormError> {
         for property in properties {
             match &mut property.value {
-                PropValue::Scalar(text) if !quoted(text) && text.len() > LONGEST_VALUE => {
-                    let bytes = read_value(text, code_page)?;
-                    *text = codepage::read(&bytes, code_page)?;
-                }
                 PropValue::Scalar(text) => {
+                    if !quoted(text) && text.len() > LONGEST_VALUE {
+                        let bytes = read_value(text, code_page)?;
+                        *text = codepage::read(&bytes, code_page)?;
+                    }
                     // A member can take nothing from what is left of such a reference.
                     if let Some(length) = shorten_reference(text, code_page)? {
                         return Err(FormError::CompanionNameTooLong(length));

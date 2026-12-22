@@ -32,41 +32,72 @@ pub enum PropKind {
     OcxBag,
 }
 
-/// Parse an FRX reference from a `.frm` property value string.
+/// A reference into a companion file as a `.frm` property line spells it, before the
+/// file name is told apart from the offset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenReference<'a> {
+    pub dollar: bool,
+    /// The quoted file name, without its quotes.
+    pub name: String,
+    /// What follows the closing quote, from its `:` up to a blank, `'` or `=`.
+    pub tail: &'a str,
+}
+
+/// Find the reference into a companion file that a `.frm` property value holds.
 ///
-/// Accepts both forms: `"file.frx":NNNN` and `$"file.frx":NNNN`.
+/// Accepts both forms: `"name":NNNN` and `$"name":NNNN`, where the quoted file name may
+/// be any name (a `"` in it written twice). Nothing may stand between the `$`, the
+/// quotes and the colon.
+pub fn split_reference(value: &str) -> Option<WrittenReference<'_>> {
+    let value = value.trim_start();
+    let (dollar, rest) = match value.strip_prefix('$') {
+        Some(rest) => (true, rest),
+        None => (false, value),
+    };
+    let (name, after) = quoted_string(rest)?;
+    if !after.starts_with(':') {
+        return None;
+    }
+    let end = after.find([' ', '\t', '\r', '\n', '\'', '=']).unwrap_or(after.len());
+    Some(WrittenReference { dollar, name, tail: &after[..end] })
+}
+
+/// Parse a reference into a companion file from a `.frm` property value.
+///
+/// The last `:` of the reference separates the file name from the offset. The offset is
+/// the leading run of hex digits, zero when there is none, and keeps its low 32 bits.
 pub fn parse_frx_reference(value: &str) -> Option<FrxRef> {
-    let (dollar, rest) = split_dollar_flag(value.trim());
-    let (file, after) = rest.strip_prefix('"')?.split_once('"')?;
-    if !is_companion_file(file) {
-        return None;
-    }
-    let offset = parse_hex_prefix(after.trim_start().strip_prefix(':')?.trim())?;
-    Some(FrxRef { file: file.to_string(), offset, dollar })
+    let WrittenReference { dollar, mut name, tail } = split_reference(value)?;
+    name.push_str(tail);
+    let (file, offset) = name.rsplit_once(':')?;
+    Some(FrxRef { file: file.to_string(), offset: hex_prefix(offset), dollar })
 }
 
-/// Separate a leading `$` flag from the rest of a property value.
-fn split_dollar_flag(v: &str) -> (bool, &str) {
-    match v.strip_prefix('$') {
-        Some(r) => (true, r.trim_start()),
-        None => (false, v),
+/// The quoted string `text` starts with, and what follows its closing quote.
+fn quoted_string(text: &str) -> Option<(String, &str)> {
+    let mut rest = text.strip_prefix('"')?;
+    let mut string = String::new();
+    loop {
+        let (part, after) = rest.split_once('"')?;
+        if part.contains(['\r', '\n']) {
+            return None;
+        }
+        string.push_str(part);
+        match after.strip_prefix('"') {
+            Some(more) => {
+                string.push('"');
+                rest = more;
+            }
+            None => return Some((string, after)),
+        }
     }
 }
 
-/// Whether `file` names an FRX or CTX companion file (any case).
-fn is_companion_file(file: &str) -> bool {
-    let lower = file.to_ascii_lowercase();
-    lower.ends_with(".frx") || lower.ends_with(".ctx")
-}
-
-/// The value of the leading run of hex digits, `None` when there is none or
-/// it does not fit in 32 bits.
-fn parse_hex_prefix(text: &str) -> Option<u32> {
-    let end = text.find(|c: char| !c.is_ascii_hexdigit()).unwrap_or(text.len());
-    if end == 0 {
-        return None;
-    }
-    u32::from_str_radix(&text[..end], 16).ok()
+/// The low 32 bits of the number the leading hex digits of `text` spell.
+fn hex_prefix(text: &str) -> u32 {
+    text.chars()
+        .map_while(|c| c.to_digit(16))
+        .fold(0, |number, digit| number.wrapping_mul(16).wrapping_add(digit))
 }
 
 /// Map a designer property name (plus the `$` flag from the `.frm` line) to

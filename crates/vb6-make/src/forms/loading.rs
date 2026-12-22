@@ -33,9 +33,14 @@ pub(super) fn load(
         unknown_types: root.children.iter().any(has_unknown_type),
         names: Names::default(),
         menus: false,
+        last: None,
+        unending: None,
     };
     let mut form = without_children(root);
     form.children = loader.blocks(&root.children, 1)?;
+    if let Some(name) = loader.unending {
+        return Err(FormError::LoadNeverEnds(name));
+    }
     Ok((form, loader.names))
 }
 
@@ -73,6 +78,11 @@ struct Loader<'a> {
     names: Names,
     /// A menu has been loaded.
     menus: bool,
+    /// The name of the control loaded last.
+    last: Option<String>,
+    /// The control loaded last has been written again: unless another control is
+    /// loaded after it, the load of the form does not end.
+    unending: Option<String>,
 }
 
 impl Loader<'_> {
@@ -148,6 +158,13 @@ impl Loader<'_> {
                     loaded.extend(self.blocks(&block.children, level + 1)?);
                     continue;
                 }
+                Some(holder)
+                    if !holder.array && index.is_none() && !menu && self.is_last(&block.name)? =>
+                {
+                    self.unending = Some(block.name.clone());
+                    loaded.extend(self.blocks(&block.children, level + 1)?);
+                    continue;
+                }
                 Some(holder) => {
                     if !holder.array || index.is_none_or(|i| i == -1) {
                         unimplemented!(
@@ -161,11 +178,23 @@ impl Loader<'_> {
                 }
                 None => {}
             }
+            if let Some(name) = &self.unending {
+                unimplemented!("store the controls after {name}, which is written twice");
+            }
             self.menus |= menu;
+            self.last = Some(block.name.clone());
             control.children = self.blocks(&block.children, level + 1)?;
             loaded.push(control);
         }
         Ok(loaded)
+    }
+
+    fn is_last(&self, name: &str) -> Result<bool, FormError> {
+        let Some(last) = &self.last else {
+            return Ok(false);
+        };
+        let number = |name| self.names.find(name, self.environment).map(|(n, _)| n);
+        Ok(number(last)? == number(name)?)
     }
 
     /// Number the names of a block and of the blocks inside it.
