@@ -58,15 +58,15 @@ impl ResultKind {
         matches!(self, Self::Variant)
     }
 
-    /// The call instruction for a procedure with this result.
+    /// The call instruction for a procedure with this result. A result passed
+    /// back through a pointer leaves nothing on the stack, as a `Sub` does.
     pub(super) fn call_opcode(self) -> &'static [u8] {
         match self {
             Self::Byte => &[0xfe, 0x20],
             Self::Word | Self::String | Self::Object => &[0x0b],
             Self::Long | Self::Array => &[0x5e],
-            Self::Single | Self::Double => &[0x0a],
+            Self::Single | Self::Double | Self::Variant => &[0x0a],
             Self::Currency => &[0x0c],
-            Self::Variant => &[0xfe, 0x26],
         }
     }
 }

@@ -3,6 +3,7 @@ use crate::constants::{Code, Constant};
 use super::*;
 use super::decl::*;
 use super::expr::*;
+use super::coerce::{conversion_tag, convert};
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
@@ -627,28 +628,41 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool,
     if !member_access_base_is_class(ctx.module, base) {
         return Ok(false);
     }
-    // Target type drives the store — VB6 requires the
-    // target's declared type to match the function's return type,
-    // so a plain-`Assign` `Object`-typed target here means the
-    // source wrote it (`r = o.Method()` with `r As Object`),
-    // which is invalid VB6 (`Set` is required); reject rather
-    // than guess. `module.types` has no entry for a `Call` node
-    // (the binder never records one), so the RHS's type is read
-    // off the resolved TARGET local instead.
+    // A plain assignment to an `Object` needs `Set`.
     let (target, target_ty) = site.variable()?;
     let target_ty = target_ty.clone();
     if matches!(target_ty, VbaType::Object) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
+    let ret_ty = class_method_ret_type(ctx, base, func).ok_or(LowerErrorKind::Unresolved)?;
+    let mut call = Code::new();
     let (pending_releases, pending_object_releases, _) =
-        lower_class_method_call(ctx, base, func, args, ClassCallMode::VALUE, expr_arena, out)?;
+        lower_class_method_call(ctx, base, func, args, ClassCallMode::VALUE, expr_arena, &mut call)?;
     // A String result's temp is read back via the `0x3e`
     // steal-load (see `lower_class_method_call`) — it must be
     // consumed with the move-store (ctx 9), the same rule
     // used for a class-member Get returning
     // String (`value_is_class_get_string` below).
     let sctx = store_ctx_of(&target_ty, true)?;
-    target.emit_store(ctx, sctx, out);
+    if ret_ty == target_ty {
+        out.append(&call);
+        target.emit_store(ctx, sctx, out);
+    } else {
+        // A converted `String` would have to be released, which is not
+        // implemented.
+        let source = conversion_tag(&ret_ty).filter(|_| ret_ty != VbaType::String);
+        let (Some(source), Some(tag)) = (source, conversion_tag(&target_ty)) else {
+            return Err(LowerErrorKind::UnsupportedType);
+        };
+        let mut arena = NodeArena::new();
+        let offset = arena.alloc_code(&call);
+        let value = arena.alloc(NodeArena::node(0x7e, source, offset, call.len() as u32, 0, 0));
+        let value = convert(source, value, tag, &mut arena)?;
+        let mut emitter = Emitter::new(&arena);
+        let on_fpu = emitter.emit_expr(value, 2) != 0;
+        target.store_with(ctx, sctx, on_fpu, &mut emitter);
+        out.append(&emitter.into_code());
+    }
     // The staged String/Object argument temps' release comes after the target
     // store — see `lower_class_method_call`'s own doc comment on its returned
     // temps.
@@ -911,6 +925,14 @@ fn object_typed_local(ctx: &LowerCtx, node_id: NodeId, expr_arena: &ExprArena) -
         }
         _ => None,
     }
+}
+
+/// The declared return type of the method `func` names on a class-typed `base`.
+fn class_method_ret_type(ctx: &LowerCtx, base: NodeId, func: NodeId) -> Option<VbaType> {
+    if !member_access_base_is_class(ctx.module, base) {
+        return None;
+    }
+    ctx.module.class_member_slots.get(&func.0)?.method_ret_type.clone()
 }
 
 /// `o.Method(args)` on a class-typed base whose declared return type is

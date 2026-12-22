@@ -223,7 +223,6 @@ fn a_name_without_parentheses_calls_the_function() {
 #[test]
 fn results_needing_a_temporary_are_refused() {
     let refused = [
-        ("Variant", "Dim n As Long\nn = F()"),
         ("String", "F"),
         ("Object", "F"),
         ("Long()", "F"),
@@ -242,4 +241,133 @@ fn a_returned_string_is_joined_from_a_temporary() {
         lowered.module().procs[0].code,
         bytes("0b 00 00 00 00 23 74 ff 6c 78 ff 2a 31 78 ff 2f 74 ff 14")
     );
+}
+
+/// A `Variant` result is written to a temporary whose address is pushed after
+/// the arguments. The call leaves nothing, and the temporary is read in its
+/// place.
+#[test]
+fn a_variant_result_is_taken_from_a_temporary() {
+    for (body, code) in [
+        // Assigned to a `Variant`, the temporary is moved in.
+        ("Dim v As Variant\nv = F()", "04 5c ff 0a 00 00 04 00 04 5c ff fc f6 6c ff 14"),
+        ("Dim v As Variant\nv = F", "04 5c ff 0a 00 00 04 00 04 5c ff fc f6 6c ff 14"),
+        // Converted, it is released after the statement.
+        ("Dim n As Long\nn = F()", "04 68 ff 0a 00 00 04 00 04 68 ff fc 22 71 78 ff 35 68 ff 14"),
+        ("Dim d As Double\nd = F", "04 64 ff 0a 00 00 04 00 04 64 ff 42 74 74 ff 35 64 ff 14"),
+        ("Dim s As String\ns = F()", "04 68 ff 0a 00 00 04 00 04 68 ff 60 31 78 ff 35 68 ff 14"),
+        // Discarded, it is released at once.
+        ("F", "04 6c ff 0a 00 00 04 00 35 6c ff 14"),
+        ("Call F", "04 6c ff 0a 00 00 04 00 35 6c ff 14"),
+        // The next statement takes the same temporary.
+        (
+            "Dim v As Variant\nv = F()\nv = F()",
+            "04 5c ff 0a 00 00 04 00 04 5c ff fc f6 6c ff \
+             04 5c ff 0a 00 00 04 00 04 5c ff fc f6 6c ff 14",
+        ),
+    ] {
+        let lowered = caller("Variant", body);
+        assert_eq!(lowered.module().procs[0].code, bytes(code), "{body}");
+    }
+}
+
+#[test]
+fn a_variant_result_is_an_operand_of_variant_operators() {
+    for (body, code) in [
+        (
+            "Dim v As Variant\nv = F() + F()",
+            "04 5c ff 0a 00 00 04 00 04 5c ff 04 4c ff 0a 00 00 04 00 04 4c ff \
+             fb 94 3c ff fc f6 6c ff 36 04 00 5c ff 4c ff 14",
+        ),
+        (
+            "Dim v As Variant, w As Variant\nv = w - F",
+            "04 5c ff 04 4c ff 0a 00 00 04 00 04 4c ff fb 9c 3c ff fc f6 6c ff 35 4c ff 14",
+        ),
+        (
+            "Dim v As Variant\nv = F() & 1",
+            "04 5c ff 0a 00 00 04 00 04 5c ff 28 4c ff 01 00 fb ef 3c ff fc f6 6c ff \
+             35 5c ff 14",
+        ),
+        (
+            "Dim n As Long\nn = F() = 1",
+            "04 68 ff 0a 00 00 04 00 04 68 ff 28 58 ff 01 00 5d fb 2f 48 ff fc 22 71 78 ff \
+             35 68 ff 14",
+        ),
+        (
+            "Dim n As Long\nn = F() + 1",
+            "04 68 ff 0a 00 00 04 00 04 68 ff 28 58 ff 01 00 fb 94 48 ff fc 22 71 78 ff \
+             36 04 00 68 ff 48 ff 14",
+        ),
+    ] {
+        let lowered = caller("Variant", body);
+        assert_eq!(lowered.module().procs[0].code, bytes(code), "{body}");
+    }
+}
+
+#[test]
+fn a_variant_result_is_stored_into_an_array_element() {
+    for (body, code) in [
+        (
+            "Dim v(3) As Variant\nv(1) = F()",
+            "04 50 ff 0a 00 00 04 00 04 50 ff f5 01 00 00 00 04 64 ff 52 35 50 ff 14",
+        ),
+        (
+            "Dim v(3) As String\nv(1) = F()",
+            "04 50 ff 0a 00 00 04 00 04 50 ff 60 23 4c ff f5 01 00 00 00 04 64 ff 3b \
+             2f 4c ff 35 50 ff 14",
+        ),
+    ] {
+        let lowered = caller("Variant", body);
+        assert_eq!(lowered.module().procs[0].code, bytes(code), "{body}");
+    }
+}
+
+#[test]
+fn a_variant_result_pointer_is_pushed_after_the_arguments() {
+    let source = |body: &str| {
+        format!(
+            "Sub S()\n{body}\nEnd Sub\nFunction F(x As Long, ByVal y As Long) As Variant\nEnd Function\n"
+        )
+    };
+    for (body, code) in [
+        (
+            "Dim a As Long\nDim v As Variant\nv = F(a, a)",
+            "6c 78 ff 04 78 ff 04 58 ff 0a 00 00 0c 00 04 58 ff fc f6 68 ff 14",
+        ),
+        (
+            "Dim a As Long\nF a, 2",
+            "f5 02 00 00 00 04 78 ff 04 68 ff 0a 00 00 0c 00 35 68 ff 14",
+        ),
+    ] {
+        let lowered = lower(&source(body));
+        assert_eq!(lowered.module().procs[0].code, bytes(code), "{body}");
+    }
+}
+
+/// A `ByRef` argument of another type than its parameter is passed through a
+/// copy or a wrapper.
+#[test]
+fn a_reference_to_a_variable_of_another_type_is_refused() {
+    for (parameter, declared) in [
+        ("Long", "Integer"),
+        ("Variant", "Long"),
+        ("String", "String * 4"),
+    ] {
+        let lowered = lower(&format!(
+            "Sub S()\nDim a As {declared}\nT a\nEnd Sub\nSub T(x As {parameter})\nEnd Sub\n"
+        ));
+        assert_eq!(
+            lowered.result,
+            Err(LowerErrorKind::UnsupportedNode),
+            "{parameter} {declared}"
+        );
+    }
+}
+
+#[test]
+fn a_variant_result_that_would_be_released_elsewhere_is_refused() {
+    for body in ["If F() Then\nEnd If", "Dim n As Long\nn = CLng(F())"] {
+        let lowered = caller("Variant", body);
+        assert_eq!(lowered.result, Err(LowerErrorKind::UnsupportedType), "{body}");
+    }
 }

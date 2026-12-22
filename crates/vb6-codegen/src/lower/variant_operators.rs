@@ -14,7 +14,8 @@ use super::decl::{alloc_concat_temp, flatten_concat};
 use super::stmt::lower_expr_to_bytes;
 use super::stmt::lower_converted;
 use super::decl::emit_variant_temp_free;
-use super::intrinsics::emit_temp_release_list;
+use super::intrinsics::{emit_temp_release_list, lower_call};
+use super::result::ResultKind;
 use super::element::{
     is_array_element, lower_element_reference, lower_variant_element_operand,
 };
@@ -83,13 +84,58 @@ fn is_variant_operator(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bo
         && operand_type(ctx, id, expr_arena) == Some(VbaType::Variant)
 }
 
-/// `x = <Variant operator>` with a variable `x`.
+/// The callee and arguments of a call of a function returning a `Variant`.
+fn variant_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<(NodeId, NodeId)> {
+    let id = without_grouping(id, expr_arena);
+    // A name written without parentheses is a call too, with no arguments.
+    let (func, args) = match expr_arena.get(id) {
+        ExprNode::Call { func, args } => (*func, *args),
+        ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. } => (id, id),
+        _ => return None,
+    };
+    if ctx.module.builtins.contains_key(&id.0) {
+        return None;
+    }
+    let (proc, _) = ctx.procedure(ctx.module.resolutions.get(&func.0)?)?;
+    matches!(ResultKind::of(ctx.module, proc), Ok(Some(ResultKind::Variant)))
+        .then_some((func, args))
+}
+
+/// Whether `id` is a `Variant` left in a temporary by the statement: an
+/// operator's result or a function's.
+fn is_computed_variant(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    is_variant_operator(ctx, id, expr_arena) || variant_call(ctx, id, expr_arena).is_some()
+}
+
+/// Evaluate an operator or a function call, for which `is_computed_variant`
+/// holds.
+fn lower_computed_variant(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+    releases: &mut Releases,
+) -> Result<Value, LowerErrorKind> {
+    let Some((func, args)) = variant_call(ctx, id, expr_arena) else {
+        let id = without_grouping(id, expr_arena);
+        return lower_operator(ctx, id, expr_arena, arena, releases);
+    };
+    let mut code = Code::new();
+    let temp = lower_call(ctx, func, args, true, expr_arena, &mut code)?
+        .ok_or(LowerErrorKind::UnsupportedNode)?;
+    Slot::Frame(temp).emit_address(ctx, &mut code);
+    let offset = arena.alloc_code(&code);
+    let node = arena.alloc(NodeArena::node(BYTES, VARIANT, offset, code.len() as u32, 0, 0));
+    Ok(Value { node, owned: Some(temp), strings: Vec::new() })
+}
+
+/// `x = <Variant operator or function call>` with a variable `x`.
 pub(super) fn assign_variant_operator(
     site: &AssignSite,
     out: &mut Code,
 ) -> Result<bool, LowerErrorKind> {
     let (ctx, expr_arena) = (site.ctx, site.expr_arena);
-    if !is_variant_operator(ctx, site.value_id, expr_arena) {
+    if !is_computed_variant(ctx, site.value_id, expr_arena) {
         return Ok(false);
     }
     let (target, ty) = site.variable()?;
@@ -112,8 +158,7 @@ pub(super) fn assign_variant_operator(
 
     let mut arena = NodeArena::new();
     let mut releases = Releases::default();
-    let id = without_grouping(site.value_id, expr_arena);
-    let value = lower_operator(ctx, id, expr_arena, &mut arena, &mut releases)?;
+    let value = lower_computed_variant(ctx, site.value_id, expr_arena, &mut arena, &mut releases)?;
     match conversion {
         None => {
             let mut emitter = Emitter::new(&arena);
@@ -227,9 +272,9 @@ pub(super) fn lower_string_or_variant_value(
 ) -> Result<Option<AssignedValue>, LowerErrorKind> {
     let id = without_grouping(id, expr_arena);
     let ty = operand_type(ctx, id, expr_arena);
-    if is_variant_operator(ctx, id, expr_arena) {
+    if is_computed_variant(ctx, id, expr_arena) {
         let mut releases = Releases::default();
-        let value = lower_operator(ctx, id, expr_arena, arena, &mut releases)?;
+        let value = lower_computed_variant(ctx, id, expr_arena, arena, &mut releases)?;
         releases.variants.extend(value.owned);
         return Ok(Some(AssignedValue {
             node: value.node,
@@ -459,8 +504,8 @@ fn evaluate_side<'a>(
     arena: &mut NodeArena,
     releases: &mut Releases,
 ) -> Result<Operand<'a>, LowerErrorKind> {
-    if is_variant_operator(ctx, id, expr_arena) {
-        return lower_operator(ctx, id, expr_arena, arena, releases).map(Operand::Ready);
+    if is_computed_variant(ctx, id, expr_arena) {
+        return lower_computed_variant(ctx, id, expr_arena, arena, releases).map(Operand::Ready);
     }
     if let ExprNode::Literal { lit: lit @ (AstLit::Empty | AstLit::Null) } = expr_arena.get(id) {
         return Ok(ready(lower_constant(ctx, lit, false, arena)?));
@@ -647,11 +692,10 @@ pub(super) fn lower_string_element_value(
 ) -> Result<Releases, LowerErrorKind> {
     let id = unparenthesized(id, expr_arena);
     let only_strings = |strings| Releases { strings, variants: Vec::new() };
-    if is_variant_operator(ctx, id, expr_arena) {
+    if is_computed_variant(ctx, id, expr_arena) {
         let mut arena = NodeArena::new();
         let mut releases = Releases::default();
-        let id = without_grouping(id, expr_arena);
-        let value = lower_operator(ctx, id, expr_arena, &mut arena, &mut releases)?;
+        let value = lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?;
         releases.variants.extend(value.owned);
         let mut node =
             NodeArena::node(CONVERSION, STRING, value.node.0, u32::from(VARIANT), 0, 0);

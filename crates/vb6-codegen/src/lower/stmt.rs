@@ -208,11 +208,11 @@ pub(super) fn lower_stmt(
         // (parses to a bare `NameRef`). Passing the node itself as the arg list
         // yields no arguments (it is not an ArgList).
         ExprNode::NameRef { .. } if resolves_to_proc(ctx, node_id) => {
-            lower_call(ctx, node_id, node_id, false, expr_arena, out)
+            lower_call(ctx, node_id, node_id, false, expr_arena, out).map(|_| ())
         }
         // `Module.Foo` with no arguments.
         ExprNode::MemberAccess { .. } if resolves_to_proc(ctx, node_id) => {
-            lower_call(ctx, node_id, node_id, false, expr_arena, out)
+            lower_call(ctx, node_id, node_id, false, expr_arena, out).map(|_| ())
         }
         // A class-member `Sub`/`Function` called as a bare statement with NO
         // arguments and no parens: `o.Ping` (result discarded) — the parser
@@ -517,7 +517,7 @@ fn lower_call_stmt(
         return lower_class_method_call(ctx, base, callee_ref, args_ref, ClassCallMode::STATEMENT, expr_arena, out)
             .map(|_| ());
     }
-    lower_call(ctx, callee_ref, args_ref, false, expr_arena, out)
+    lower_call(ctx, callee_ref, args_ref, false, expr_arena, out).map(|_| ())
 }
 
 /// A bare `Call` expression used as a statement: an intra-module `Sub`/
@@ -531,7 +531,7 @@ fn lower_call_expr_stmt(
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
     if resolves_to_proc(ctx, func) {
-        return lower_call(ctx, func, args, false, expr_arena, out);
+        return lower_call(ctx, func, args, false, expr_arena, out).map(|_| ());
     }
     match class_member_access_base(ctx, expr_arena, func) {
         Some(base) => {

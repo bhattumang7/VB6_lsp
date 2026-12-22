@@ -179,8 +179,8 @@ fn lower_user_function_operand(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerErrorKind> {
-    // A string, object or array result used inside an expression is a
-    // temporary to be released afterwards, which is not implemented.
+    // A string, object, array or `Variant` result used here is a temporary to
+    // be released afterwards, which is not implemented.
     let result = ctx
         .module
         .resolutions
@@ -189,7 +189,10 @@ fn lower_user_function_operand(
         .map(|(proc, _)| ResultKind::of(ctx.module, proc))
         .transpose()?
         .flatten();
-    if matches!(result, Some(ResultKind::String | ResultKind::Object | ResultKind::Array)) {
+    if matches!(
+        result,
+        Some(ResultKind::String | ResultKind::Object | ResultKind::Array | ResultKind::Variant)
+    ) {
         return Err(LowerErrorKind::UnsupportedType);
     }
     let mut bytes = Code::new();
@@ -991,6 +994,11 @@ pub(super) fn lower_class_field_get(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let field = resolve_class_field(ctx, base, access_id)?;
+    // A `String` read that is not handed on to a `String` variable has to be
+    // released after the statement, which is not implemented.
+    if field.is_string && ctx.string_receiver.get() != Some(access_id) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     let get_slot = field.get_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
     let type_tag = field.type_tag.ok_or(LowerErrorKind::UnsupportedType)?;
     // `0x3e` (String steal-load) and `0x51` (Object plain-pointer read) have

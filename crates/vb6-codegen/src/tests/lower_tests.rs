@@ -236,12 +236,13 @@ fn lower_property_get(prop_ty: VbaType, target_var: BoundVar, use_set: bool) -> 
     };
     let body = block_node(&mut ea, vec![stmt]);
 
+    let target_ty = target_var.vba_type.clone();
     let module = BoundModule {
         procs: vec![make_proc(vec![udt_var(0, 100), target_var], vec![], body)],
         class_field_info: class_100(vec![property_slot("P", prop_ty.clone(), AccessorKind::Get)]),
         class_member_slots: HashMap::from([(get_access.0, resolved_member(Some(0x1c), None, true))]),
         resolutions: resolutions_of(&[(o, local(0)), (x, local(1))]),
-        types: types_of(&[(get_access, prop_ty)]),
+        types: types_of(&[(get_access, prop_ty), (x, target_ty)]),
         ..BoundModule::default()
     };
     lower_classes_ok(&module, &ea)

@@ -94,3 +94,24 @@ fn a_sub_is_called_the_same_way_with_the_call_keyword() {
         Ok(call_with(VbaType::Integer, "Integer"))
     );
 }
+
+#[test]
+fn a_method_result_of_another_type_is_converted() {
+    let code = |ret: VbaType, target: &str| {
+        let call = format!("Dim r As {target}\nr = c.M(v)");
+        lower_call(VbaType::Long, "Long", Some(ret), &call)
+    };
+    assert_eq!(
+        code(VbaType::Long, "Double"),
+        Ok(bytes(
+            "04 68 ff 6c 74 ff 04 78 ff 24 00 00 0d 1c 00 01 00 6c 68 ff ec 74 6c ff 14"
+        ))
+    );
+    assert_eq!(
+        code(VbaType::Double, "Long"),
+        Ok(bytes(
+            "04 68 ff 6c 74 ff 04 78 ff 24 00 00 0d 1c 00 01 00 6f 68 ff e8 71 70 ff 14"
+        ))
+    );
+    assert_eq!(code(VbaType::String, "Long"), Err(LowerErrorKind::UnsupportedType));
+}

@@ -41,11 +41,3 @@ fn a_call_whose_argument_needs_a_temporary_is_refused() {
         assert_eq!(lower(&source(body)).result.err(), Some(LowerErrorKind::UnsupportedNode), "{body}");
     }
 }
-
-/// A `Variant` a procedure returns is passed back through a temporary, which is
-/// not implemented.
-#[test]
-fn a_returned_variant_is_refused() {
-    let source = "Function F() As Variant\nEnd Function\nSub S()\nDim w As Variant\nw = F()\nEnd Sub\n";
-    assert_eq!(lower(source).result.err(), Some(LowerErrorKind::UnsupportedNode));
-}

@@ -9,6 +9,10 @@ use super::expr::*;
 /// operands. The constant-table entry names the callee; arg-bytes is the total pushed-argument byte size (a ByRef argument
 /// pushes a 4-byte pointer). The opcode follows the callee's result;
 /// `is_value` says the result is used, so is not to be discarded.
+///
+/// A `Variant` result is written to a temporary whose address is pushed after
+/// the arguments. A used one is returned for the caller to read and release; a
+/// discarded one is released here.
 pub(super) fn lower_call(
     ctx: &LowerCtx,
     callee_id: NodeId,
@@ -16,7 +20,7 @@ pub(super) fn lower_call(
     is_value: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerErrorKind> {
+) -> Result<Option<i16>, LowerErrorKind> {
     let (proc, callee) = ctx
         .module
         .resolutions
@@ -41,14 +45,11 @@ pub(super) fn lower_call(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let result = ResultKind::of(ctx.module, proc)?;
-    // A result passed back through a pointer needs a temporary for it, and a
-    // discarded string, object or array has to be released: neither is
+    // A discarded string, object or array has to be released, which is not
     // implemented.
-    if result.is_some_and(|kind| {
-        kind.by_reference()
-            || (!is_value
-                && matches!(kind, ResultKind::String | ResultKind::Object | ResultKind::Array))
-    }) {
+    if !is_value
+        && matches!(result, Some(ResultKind::String | ResultKind::Object | ResultKind::Array))
+    {
         return Err(LowerErrorKind::UnsupportedType);
     }
     let has_owned_arg = args
@@ -58,7 +59,8 @@ pub(super) fn lower_call(
         if result.is_some() {
             return Err(LowerErrorKind::UnsupportedNode);
         }
-        return lower_call_owned_string_arg(ctx, proc, callee, &args, expr_arena, out);
+        lower_call_owned_string_arg(ctx, proc, callee, &args, expr_arena, out)?;
+        return Ok(None);
     }
     // Build each argument's push bytes (matched to its parameter by position),
     // then emit them right-to-left — VB6 pushes arguments in reverse order.
@@ -72,12 +74,22 @@ pub(super) fn lower_call(
     for buf in pushes.iter().rev() {
         out.append(buf);
     }
+    // Taken after whatever the arguments needed.
+    let result_temp = result.filter(|kind| kind.by_reference()).map(|_| ctx.take_temp(10, true));
+    if let Some(temp) = result_temp {
+        Slot::Frame(temp).emit_address(ctx, out);
+        arg_bytes += 4;
+    }
     // A discarded result is not taken from the call: it is called like a Sub.
     let opcode = result
         .filter(|_| is_value)
         .map_or(&[0x0a][..], ResultKind::call_opcode);
     emit_call_op(opcode, callee, arg_bytes, out);
-    Ok(())
+    if let (false, Some(temp)) = (is_value, result_temp) {
+        emit_variant_temp_free(out, &[temp]);
+        return Ok(None);
+    }
+    Ok(result_temp)
 }
 
 /// The argument node ids of an `ArgList` node (empty for any other node).
@@ -172,6 +184,13 @@ fn build_call_arg(
     let param = proc.params.get(i);
     let by_ref = param.map(|p| !p.flags.by_val).unwrap_or(false);
     if by_ref {
+        // A variable of another type is passed through a converted copy or
+        // wrapper, as is a fixed-length string: neither is implemented.
+        if param.map(|p| &p.vba_type) != ctx.module.types.get(&arg.0)
+            || super::file_io::fixed_length(ctx, arg).is_some()
+        {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
         // ByRef: push the argument variable's address.
         let off = arg_var_offset(ctx, arg).ok_or(LowerErrorKind::UnsupportedNode)?;
         let mut buf = Code::new();
