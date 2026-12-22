@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::Path;
 
+use encoding_rs::Encoding;
 use vb6_build::object_file_name;
 use vb6_compile::{
     compile_project, procedure_stub, CompileError, ModuleSource, ProcedureKind, ProjectFacts, ProjectSource,
@@ -29,14 +30,27 @@ const USER_RESOURCE: u32 = 2;
 /// The first of the two locales in the project tables, whatever the system's is.
 const ENGLISH_US: u32 = 0x409;
 
-fn add_resource(object: &mut ObjectBuilder, entry: &ResourceEntry) -> Result<(), ObjectError> {
-    let kind = match &entry.resource_type {
-        ResourceType::Named(name) => ResourceId::Name(name.as_bytes()),
-        other => ResourceId::Number(other.to_id().unwrap_or_default()),
+/// Names go to the object file in the code page it is written with.
+fn add_resource(
+    object: &mut ObjectBuilder,
+    entry: &ResourceEntry,
+    code_page: &'static Encoding,
+) -> Result<(), ObjectError> {
+    let type_name = match &entry.resource_type {
+        ResourceType::Named(name) => Some(code_page.encode(name).0),
+        _ => None,
     };
-    let name = match &entry.name {
-        vb6_formats::res::ResourceId::Id(id) => ResourceId::Number(*id),
-        vb6_formats::res::ResourceId::Name(name) => ResourceId::Name(name.as_bytes()),
+    let kind = match &type_name {
+        Some(name) => ResourceId::Name(name),
+        None => ResourceId::Number(entry.resource_type.to_id().unwrap_or_default()),
+    };
+    let encoded = match &entry.name {
+        vb6_formats::res::ResourceId::Id(_) => None,
+        vb6_formats::res::ResourceId::Name(name) => Some(code_page.encode(name).0),
+    };
+    let name = match (&entry.name, &encoded) {
+        (vb6_formats::res::ResourceId::Id(id), _) => ResourceId::Number(*id),
+        (_, encoded) => ResourceId::Name(encoded.as_deref().unwrap_or_default()),
     };
     let language = ResourceId::Number(entry.language_id);
     let section = object.add_resource(SectionFlags(USER_RESOURCE), kind, name, language)?;
@@ -155,14 +169,14 @@ pub(super) fn make(
         source,
         |object, root| {
             for entry in &resources {
-                add_resource(object, entry)?;
+                add_resource(object, entry, code_page)?;
             }
             let program = ProgramInput { project_info: Some(root), ..program };
             place_program(object, &program).map_err(|error| match error {
                 ProgramError::Object(error) => error,
                 ProgramError::Icon(_) => unreachable!("the icon was read before"),
             })?;
-            add_resource(object, &version)
+            add_resource(object, &version, code_page)
         },
         &encode(&object_name)?,
         input.timestamp,
