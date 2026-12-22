@@ -125,8 +125,8 @@ pub(super) fn computed_float(
         0x7e => {
             let value = unparenthesized(id, expr_arena);
             match ctx.module.builtins.get(&value.0) {
-                // Whether the result of a library function counts as computed
-                // is not implemented.
+                // A library function's result is computed, like any call's.
+                Some(BuiltinCall::RuntimeNumeric { .. }) => true,
                 Some(_) => return Err(LowerErrorKind::UnsupportedNode),
                 None => match expr_arena.get(value) {
                     // A class's public variable is read through a call too.

@@ -383,6 +383,9 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
         return Ok(false);
     }
     let (target, _) = site.variable()?;
+    if super::variant_operators::assign_number_to_variant(site, target, out)? {
+        return Ok(true);
+    }
     let temp_off = ctx.take_temp(10, false);
     emit_variant_temp_init(ctx, site.value_id, temp_off, site.expr_arena, out)?;
     emit_variant_move(ctx, target, out);

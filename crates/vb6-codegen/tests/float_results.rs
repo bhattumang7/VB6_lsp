@@ -119,3 +119,17 @@ fn the_result_of_a_function_is_a_computed_value() {
         bytes("0a 00 00 00 00 ea 73 78 ff 0a 00 00 00 00 ea 6e 78 ff c8 70 76 ff 14")
     );
 }
+
+#[test]
+fn a_library_function_result_is_brought_to_the_precision_of_the_comparison() {
+    let declarations = "Dim s As String, d As Double, f As Single, b As Boolean";
+    for (body, code) in [
+        ("b = Val(s) > d", "6c 78 ff 0a 00 00 04 00 ed 6f 70 ff dc 70 6a ff 14"),
+        ("b = d > Val(s)", "6f 70 ff 6c 78 ff 0a 00 00 04 00 ed dc 70 6a ff 14"),
+        ("b = f > Val(s)", "6e 6c ff 6c 78 ff 0a 00 00 04 00 ea dc 70 6a ff 14"),
+        ("b = Val(s) > f", "6c 78 ff 0a 00 00 04 00 ea 6e 6c ff dc 70 6a ff 14"),
+        ("f = CSng(Val(s))", "6c 78 ff 0a 00 00 04 00 fc 40 73 6c ff 14"),
+    ] {
+        check(&format!("{declarations}\n{body}"), code);
+    }
+}

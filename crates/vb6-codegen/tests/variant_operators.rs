@@ -156,10 +156,29 @@ fn a_moved_result_leaves_its_temporary_to_the_next_statement() {
 #[test]
 fn operands_that_are_not_implemented_are_refused() {
     refused("Dim o As Object\nx = v + o", LowerErrorKind::UnsupportedNode);
-    // A part made of constants alone is computed at compile time.
-    refused("Dim i As Integer\nx = v + (i + (1.5 + 2.5))", LowerErrorKind::UnsupportedNode);
-    refused("x = v + (\"a\" & \"b\")", LowerErrorKind::UnsupportedNode);
+    // `Len` of a constant is not implemented.
     refused("x = v + Len(\"a\")", LowerErrorKind::UnsupportedNode);
+}
+
+#[test]
+fn a_whole_constant_computed_now_is_one_constant() {
+    for (body, code) in [
+        ("x = v + -1", "04 6c ff 28 3c ff ff ff fb 94 2c ff fc f6 4c ff 14"),
+        ("x = v + (1 + 2)", "04 6c ff 28 3c ff 03 00 fb 94 2c ff fc f6 4c ff 14"),
+        ("x = v = (1 + 2)", "04 6c ff 28 3c ff 03 00 5d fb 2f 2c ff fc f6 4c ff 14"),
+        ("x = v & (1 = 2)", "04 6c ff fc 66 3c ff fb ef 2c ff fc f6 4c ff 14"),
+    ] {
+        check(body, code);
+    }
+}
+
+#[test]
+fn a_floating_constant_part_is_computed_at_run_time() {
+    check(
+        "Dim i As Integer\nx = v + (i + (1.5 + 2.5))",
+        "04 6c ff 6b 4a ff eb fa 00 00 00 00 00 00 f8 3f fa 00 00 00 00 00 00 04 40 ab ab fd 6b \
+         38 ff fb 94 28 ff fc f6 4c ff 14",
+    );
 }
 
 #[test]
@@ -244,5 +263,88 @@ fn two_constants_with_a_variant_result_are_operated_on_at_run_time() {
     check(
         "Dim s As String\ns = True & \"x\"",
         "63 38 ff 3a 28 ff 00 00 fb ef 18 ff 60 31 48 ff 35 18 ff 14",
+    );
+}
+
+#[test]
+fn a_named_constant_is_the_constant_of_its_type() {
+    for (declaration, body, code) in [
+        ("Const K As Long = 7", "x = v + K", "04 6c ff fe c1 4c ff 07 00 00 00 fb 94 3c ff fc f6 5c ff 14"),
+        ("Const K As Byte = 7", "x = v = K", "04 6c ff fe 3d 4c ff 07 00 5d fb 2f 3c ff fc f6 5c ff 14"),
+        (
+            "Const K As Double = 1.5",
+            "x = v + K",
+            "04 6c ff fe c4 4c ff 00 00 00 00 00 00 f8 3f fb 94 3c ff fc f6 5c ff 14",
+        ),
+        (
+            "Const K As String = \"a\"",
+            "x = v & K",
+            "04 6c ff 3a 4c ff 00 00 fb ef 3c ff fc f6 5c ff 14",
+        ),
+    ] {
+        check_source(&format!("{declaration}\nSub S()\nDim v, x\n{body}\nEnd Sub\n"), code);
+    }
+}
+
+#[test]
+fn a_join_of_two_constant_strings_is_made_at_run_time_and_owned() {
+    check(
+        "x = v & (\"a\" & \"b\")",
+        "04 6c ff 1b 00 00 1b 01 00 2a 46 3c ff fb ef 2c ff fc f6 4c ff 35 3c ff 14",
+    );
+}
+
+#[test]
+fn record_fields_and_function_results_are_converted_like_other_numbers() {
+    check_source(
+        "Type T\na As Long\nEnd Type\nSub S()\nDim t As T, v, x\nx = v + t.a\nEnd Sub\n",
+        "04 68 ff 6c 78 ff fd 69 48 ff fb 94 38 ff fc f6 58 ff 14",
+    );
+    let function = "Function F() As Double\nEnd Function";
+    for call in ["F()", "F"] {
+        let source = format!("Sub S()\nDim v, x\nx = v + {call}\nEnd Sub\n{function}\n");
+        let lowered = lower(&source);
+        assert_eq!(
+            lowered.module().procs[0].code.to_vec(),
+            bytes("04 6c ff 0a 00 00 00 00 fd 6b 4c ff fb 94 3c ff fc f6 5c ff 14"),
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn conversions_and_comparisons_of_variables_make_computed_numbers() {
+    for (body, code) in [
+        ("x = v + CLng(i)", "04 6c ff 6b 4a ff e7 fd 69 34 ff fb 94 24 ff fc f6 4c ff 14"),
+        ("x = v + Len(s)", "04 6c ff 6c 44 ff 4a fd 69 34 ff fb 94 24 ff fc f6 4c ff 14"),
+        (
+            "x = v + (s = \"a\")",
+            "04 6c ff 6c 44 ff 1b 00 00 fb 30 fd f8 34 ff fb 94 24 ff fc f6 4c ff 14",
+        ),
+    ] {
+        check(&format!("Dim i As Integer, s As String\n{body}"), code);
+    }
+}
+
+#[test]
+fn a_number_assigned_to_a_variant_is_converted_and_moved() {
+    for (body, code) in [
+        ("x = 100000", "fe c1 3c ff a0 86 01 00 fc f6 4c ff 14"),
+        ("x = 1.5", "fe c4 3c ff 00 00 00 00 00 00 f8 3f fc f6 4c ff 14"),
+        ("x = -1.5", "fa 00 00 00 00 00 00 f8 3f b9 fd 6b 3c ff fc f6 4c ff 14"),
+        ("x = 1 + 2", "28 3c ff 03 00 fc f6 4c ff 14"),
+        ("Dim i As Integer\nx = i", "6b 4a ff 44 38 ff fc f6 4c ff 14"),
+        ("Dim i As Integer\nx = i + 1", "6b 4a ff f4 01 a9 44 38 ff fc f6 4c ff 14"),
+        ("Dim d As Double\nx = d", "6f 44 ff fd 6b 34 ff fc f6 4c ff 14"),
+    ] {
+        check(body, code);
+    }
+}
+
+#[test]
+fn floating_constants_are_compared_at_run_time() {
+    check(
+        "Dim b As Boolean\nb = 1.5 > 2.5",
+        "fa 00 00 00 00 00 00 f8 3f fa 00 00 00 00 00 00 04 40 dc 70 4a ff 14",
     );
 }
