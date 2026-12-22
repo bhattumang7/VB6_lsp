@@ -8,6 +8,10 @@ members = [
     "crates/vb6-typelib",
     "crates/vb6-formats",
     "crates/vb6-project",
+    "crates/vb6-object",
+    "crates/vb6-build",
+    "crates/vb6-image",
+    "crates/vb6-make",
     "tools/oracle-diff",
 ]
 # `cargo test` covers the language server and every library; the oracle comparison tool needs
@@ -22,6 +26,10 @@ default-members = [
     "crates/vb6-typelib",
     "crates/vb6-formats",
     "crates/vb6-project",
+    "crates/vb6-object",
+    "crates/vb6-build",
+    "crates/vb6-image",
+    "crates/vb6-make",
 ]
 resolver = "2"
 

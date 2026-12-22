@@ -1,0 +1,9 @@
+[package]
+name = "vb6-make"
+version = "0.1.0"
+edition = "2021"
+description = "Building a VB6 project into a program"
+authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
+
+[dependencies]
+vb6-formats = { path = "../vb6-formats" }

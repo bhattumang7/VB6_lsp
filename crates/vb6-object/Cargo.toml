@@ -1,0 +1,8 @@
+[package]
+name = "vb6-object"
+version = "0.1.0"
+edition = "2021"
+description = "Object file writer: sections, fixups, symbols, imports and resources"
+authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
+
+[dependencies]

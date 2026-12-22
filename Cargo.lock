@@ -1289,6 +1289,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vb6-build"
+version = "0.1.0"
+
+[[package]]
 name = "vb6-codegen"
 version = "0.1.0"
 dependencies = [
@@ -1330,6 +1334,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vb6-image"
+version = "0.1.0"
+dependencies = [
+ "vb6-object",
+]
+
+[[package]]
 name = "vb6-lsp"
 version = "0.1.0"
 dependencies = [
@@ -1351,6 +1362,17 @@ dependencies = [
  "vb6-project",
  "vb6-typelib",
 ]
+
+[[package]]
+name = "vb6-make"
+version = "0.1.0"
+dependencies = [
+ "vb6-formats",
+]
+
+[[package]]
+name = "vb6-object"
+version = "0.1.0"
 
 [[package]]
 name = "vb6-project"

@@ -1,0 +1,8 @@
+[package]
+name = "vb6-build"
+version = "0.1.0"
+edition = "2021"
+description = "Command lines and launching of the external build tools"
+authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
+
+[dependencies]

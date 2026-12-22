@@ -1,0 +1,9 @@
+[package]
+name = "vb6-image"
+version = "0.1.0"
+edition = "2021"
+description = "Program image records of a VB6 project"
+authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
+
+[dependencies]
+vb6-object = { path = "../vb6-object" }
