@@ -5,7 +5,7 @@ use crate::constants::{Code, Constant};
 use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
-use super::assign::{emit_concat_operands, variable_slot};
+use super::assign::{emit_concat_operands, string_call, variable_slot};
 use super::decl::*;
 use super::expr::*;
 use super::intrinsics::emit_temp_release_list;
@@ -182,6 +182,11 @@ fn lower_string(
         // Two adjacent constants are joined at compile time.
         if !supported || (is_constant(ctx, ops[0], expr_arena) && is_constant(ctx, ops[1], expr_arena)) {
             unimplemented!("concatenation with a constant pair, Variant, object or call operand as a file statement string");
+        }
+        // The temporaries of a file statement are counted before it is lowered,
+        // which does not include those of returned strings.
+        if ops.iter().any(|&op| string_call(ctx, op, expr_arena).is_some()) {
+            return Err(LowerErrorKind::UnsupportedNode);
         }
         temps.extend(emit_concat_operands(ctx, &ops, expr_arena, &mut out)?);
         temps.push(alloc_concat_temp(ctx, &mut out));

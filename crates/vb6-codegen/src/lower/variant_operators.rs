@@ -9,7 +9,7 @@ use vb6_sema::sema::operator_types;
 
 use super::assign::{emit_variant_move, variable_slot, AssignSite, Slot};
 use super::coerce::conversion_tag;
-use super::assign::emit_concat_operands;
+use super::assign::{emit_concat_operands, emit_string_call, string_call};
 use super::decl::{alloc_concat_temp, flatten_concat};
 use super::stmt::lower_expr_to_bytes;
 use super::stmt::lower_converted;
@@ -483,6 +483,11 @@ pub(super) fn lower_string_element_value(
     out: &mut Code,
 ) -> Result<Vec<i16>, LowerErrorKind> {
     let id = unparenthesized(id, expr_arena);
+    // A returned string is computed: kept in a temporary and copied.
+    if let Some(call) = string_call(ctx, id, expr_arena) {
+        emit_string_call(ctx, call, expr_arena, out)?;
+        return Ok(vec![alloc_concat_temp(ctx, out)]);
+    }
     let ty = operand_type(ctx, id, expr_arena).ok_or(LowerErrorKind::Unresolved)?;
     let refused = Err(LowerErrorKind::UnsupportedNode);
     let simple = |id: NodeId| is_simple(ctx, id, expr_arena) && fixed_length(ctx, id).is_none();
@@ -498,7 +503,9 @@ pub(super) fn lower_string_element_value(
         flatten_concat(id, expr_arena, &mut operands);
         let joinable = operands.iter().all(|&part| {
             let part_type = ctx.module.types.get(&part.0);
-            (part_type == Some(&VbaType::String) && simple(part)) || number(part)
+            string_call(ctx, part, expr_arena).is_some()
+                || (part_type == Some(&VbaType::String) && simple(part))
+                || number(part)
         });
         if ty != VbaType::String || !joinable {
             return refused;

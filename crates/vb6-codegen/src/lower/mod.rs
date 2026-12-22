@@ -745,6 +745,11 @@ fn layout_user_defined_local<'m>(
     else {
         return Err(LowerErrorKind::Unresolved);
     };
+    // The layout of a record with a fixed-length string or an array inside is
+    // not implemented.
+    if decl.members.iter().any(|m| m.fixed_string_len.is_some() || m.array_dims.is_some()) {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
     let field_ctxs: Vec<usize> = decl
         .members
         .iter()

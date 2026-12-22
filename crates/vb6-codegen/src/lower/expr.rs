@@ -733,8 +733,8 @@ pub(super) struct UdtFieldRef {
     pub field_size: i16,
     /// The field's node type tag (`vba_type_to_node_tag`), e.g. `8` for Long.
     pub type_tag: u16,
-    /// The tag a value is converted to before it is stored in the field.
-    pub conv_tag: u16,
+    /// The field's declared type.
+    pub vba_type: VbaType,
 }
 
 /// Resolve `base.member` to its combined frame offset and a `SymbolContext`
@@ -781,8 +781,6 @@ pub(super) fn resolve_udt_field(
     }
     let type_tag = vba_type_to_node_tag(&decl.members[field_index].vba_type)
         .ok_or(LowerErrorKind::UnsupportedType)?;
-    let conv_tag = conversion_tag(&decl.members[field_index].vba_type)
-        .ok_or(LowerErrorKind::UnsupportedType)?;
 
     let udt = ctx.local_udt(local_idx).ok_or(LowerErrorKind::UnsupportedNode)?;
     let offset = udt.field_offset(field_index);
@@ -810,7 +808,8 @@ pub(super) fn resolve_udt_field(
         binding: Some((4, 0)),
     };
 
-    Ok(UdtFieldRef { sym, offset, field_size, type_tag, conv_tag })
+    let vba_type = decl.members[field_index].vba_type.clone();
+    Ok(UdtFieldRef { sym, offset, field_size, type_tag, vba_type })
 }
 
 /// Lower `t.X` (read position): a `0x60` reference node whose `word[7]`

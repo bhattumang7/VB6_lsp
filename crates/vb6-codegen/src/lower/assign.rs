@@ -6,7 +6,7 @@ use super::expr::*;
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
-    lower_string_or_variant_value, lower_variant_element_value, Transfer,
+    lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Transfer,
 };
 use super::intrinsics::*;
 use super::stmt::*;
@@ -22,34 +22,36 @@ pub(super) fn lower_assign(
     if let ExprNode::Call { func, args } = expr_arena.get(target_id) {
         return lower_array_store(ctx, *func, *args, value_id, expr_arena, out);
     }
-    // Member store: `t.X = v` (UDT field) or `o.F = v` (class field) — target
-    // is a `MemberAccess`. Both go through the real resolver/value-emitter or
-    // vtable-dispatch chain, not the scalar bypass store this function
-    // otherwise builds — neither has a frame slot of its own to feed
-    // `emit_var_store`.
-    // `Module.name` is a variable like any other.
-    let member_target = match expr_arena.get(target_id) {
-        ExprNode::MemberAccess { .. } => !ctx.names_module_variable(target_id),
-        _ => false,
-    };
-    if let (true, ExprNode::MemberAccess { base, bang, .. }) =
-        (member_target, expr_arena.get(target_id))
-    {
-        let (base, bang) = (*base, *bang);
-        if member_access_base_is_class(ctx.module, base) {
-            return lower_class_field_store(ctx, base, target_id, bang, value_id, expr_arena, out);
+    // `o.F = v` stores into a class member. `t.X = v` stores into the field of a
+    // record, which is a variable like any other; so is `Module.name`.
+    let mut field = None;
+    if let ExprNode::MemberAccess { base, member, bang, .. } = expr_arena.get(target_id) {
+        if !ctx.names_module_variable(target_id) {
+            if member_access_base_is_class(ctx.module, *base) {
+                return lower_class_field_store(
+                    ctx, *base, target_id, *bang, value_id, expr_arena, out,
+                );
+            }
+            if *bang {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
+            let found = resolve_udt_field(ctx, target_id, *base, *member)?;
+            field = Some((Slot::Frame(found.offset), found.vba_type));
         }
-        return lower_udt_field_store(ctx, target_id, value_id, expr_arena, out);
     }
     // Resolve the target first so its type can be used to coerce integer literals
     // in the value expression (e.g. `r = 1` where r is Long → Long literal).
-    let resolution = ctx
-        .module
-        .resolutions
-        .get(&target_id.0)
-        .ok_or(LowerErrorKind::Unresolved)?;
-    refuse_fixed_string_target(ctx, target_id)?;
-    let site = AssignSite { ctx, target_id, value_id, resolution, expr_arena };
+    let resolution = ctx.module.resolutions.get(&target_id.0);
+    if field.is_none() {
+        if resolution.is_none() {
+            return Err(LowerErrorKind::Unresolved);
+        }
+        refuse_fixed_string_target(ctx, target_id)?;
+    }
+    if let Some((slot, ty @ (VbaType::String | VbaType::Variant))) = &field {
+        return lower_record_text_store(ctx, *slot, ty, value_id, expr_arena, out);
+    }
+    let site = AssignSite { ctx, target_id, value_id, resolution, field, expr_arena };
 
     // Each special-case shape is tried in order; the first that recognizes the
     // statement lowers it completely.
@@ -61,12 +63,68 @@ pub(super) fn lower_assign(
     lower_plain_assign(&site, out)
 }
 
+/// `t.X = v` for a `String` or `Variant` field. Unlike a plain variable, a field
+/// does not take over a computed string: the string is kept in a temporary,
+/// copied into the field, and released. A computed `Variant` is moved in and
+/// its temporary released, as for an array element.
+fn lower_record_text_store(
+    ctx: &LowerCtx,
+    target: Slot,
+    ty: &VbaType,
+    value_id: NodeId,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    if *ty == VbaType::String {
+        // Another record's field is copied as a variable is.
+        let temps = if is_record_field(ctx, value_id, expr_arena) {
+            out.append(&lower_expr_to_bytes(ctx, value_id, expr_arena)?);
+            Vec::new()
+        } else {
+            lower_string_element_value(ctx, value_id, expr_arena, out)?
+        };
+        let arena = NodeArena::new();
+        let mut emitter = Emitter::new(&arena);
+        let copy = store_ctx_of(ty, false)?;
+        target.store_with(ctx, copy, false, &mut emitter);
+        out.append(&emitter.into_code());
+        emit_temp_release_list(&temps, out);
+        return Ok(());
+    }
+    let mut arena = NodeArena::new();
+    let value = lower_string_or_variant_value(ctx, value_id, expr_arena, &mut arena)?
+        .ok_or(LowerErrorKind::UnsupportedNode)?;
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(value.node, 2);
+    out.append(&emitter.into_code());
+    match value.transfer {
+        Transfer::Copy => emit_variant_copy(ctx, target, out),
+        Transfer::Move(releases) => {
+            emit_variant_move(ctx, target, out);
+            if !releases.is_empty() {
+                emit_variant_temp_free(out, &releases);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether `id` reads a `String` field of a record.
+fn is_record_field(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let id = unparenthesized(id, expr_arena);
+    matches!(expr_arena.get(id), ExprNode::MemberAccess { base, bang: false, .. }
+        if !ctx.names_module_variable(id) && !member_access_base_is_class(ctx.module, *base))
+        && ctx.module.types.get(&id.0) == Some(&VbaType::String)
+}
+
 /// One scalar assignment statement: its target (already resolved) and value.
 pub(super) struct AssignSite<'a> {
     pub(super) ctx: &'a LowerCtx<'a>,
     target_id: NodeId,
     pub(super) value_id: NodeId,
-    resolution: &'a NameResolution,
+    resolution: Option<&'a NameResolution>,
+    /// Where a record field target lives, and its type.
+    field: Option<(Slot, VbaType)>,
     pub(super) expr_arena: &'a ExprArena,
 }
 
@@ -102,14 +160,19 @@ impl AssignSite<'_> {
     /// The target's local index when it resolves to a local.
     fn local_idx(&self) -> Option<usize> {
         match self.resolution {
-            NameResolution::Local { local_idx, .. } => Some(*local_idx),
+            Some(NameResolution::Local { local_idx, .. }) if self.field.is_none() => {
+                Some(*local_idx)
+            }
             _ => None,
         }
     }
 
     /// The variable the assignment names: where it lives and its type.
     pub(super) fn variable(&self) -> Result<(Slot, &VbaType), LowerErrorKind> {
-        variable_slot(self.ctx, self.resolution)
+        match &self.field {
+            Some((slot, ty)) => Ok((*slot, ty)),
+            None => variable_slot(self.ctx, self.resolution.ok_or(LowerErrorKind::Unresolved)?),
+        }
     }
 }
 
@@ -639,6 +702,40 @@ fn assign_concat_chain(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
     Ok(true)
 }
 
+/// The callee and argument list of a call of a procedure that returns a
+/// `String`. A name without parentheses is a call with no arguments.
+pub(super) fn string_call(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Option<(NodeId, NodeId)> {
+    let (func, args) = match expr_arena.get(id) {
+        ExprNode::Call { func, args } => (*func, *args),
+        ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. } => (id, id),
+        _ => return None,
+    };
+    let resolution = ctx.module.resolutions.get(&func.0)?;
+    let (proc, _) = ctx.procedure(resolution)?;
+    (proc.ret_type == VbaType::String).then_some((func, args))
+}
+
+/// Push the `String` a procedure returns.
+pub(super) fn emit_string_call(
+    ctx: &LowerCtx,
+    (func, args): (NodeId, NodeId),
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    let temps_before = ctx.temps_taken();
+    lower_call(ctx, func, args, true, expr_arena, out)?;
+    // Where the arguments need temporaries of their own, their order in the
+    // frame and their release are not implemented.
+    if ctx.temps_taken() > temps_before {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    Ok(())
+}
+
 /// Emit a concatenation chain's operands and `&` steps, returning the hidden
 /// temps to release. Every operand that materializes a fresh BSTR (a converted
 /// numeric or a fixed-length string) is store-kept (0x23) to a temp for later
@@ -653,7 +750,10 @@ pub(super) fn emit_concat_operands(
     // among others) is made in temporaries of its own.
     let mut joined: Option<VbaType> = None;
     for op in ops {
-        let ty = ctx.module.types.get(&op.0).ok_or(LowerErrorKind::Unresolved)?;
+        let ty = match string_call(ctx, *op, expr_arena) {
+            Some(_) => &VbaType::String,
+            None => ctx.module.types.get(&op.0).ok_or(LowerErrorKind::Unresolved)?,
+        };
         joined = Some(match joined {
             None => ty.clone(),
             Some(left) => match operator_types(BinOpKind::Cat, &left, ty) {
@@ -664,8 +764,18 @@ pub(super) fn emit_concat_operands(
     }
     let mut temps: Vec<i16> = Vec::new();
     for (i, &op) in ops.iter().enumerate() {
-        emit_concat_operand(ctx, op, expr_arena, out)?;
-        if concat_operand_is_fresh(ctx.module, ctx.proc, op) {
+        // A returned string is a new one, kept like a converted number.
+        let fresh = match string_call(ctx, op, expr_arena) {
+            Some(call) => {
+                emit_string_call(ctx, call, expr_arena, out)?;
+                true
+            }
+            None => {
+                emit_concat_operand(ctx, op, expr_arena, out)?;
+                concat_operand_is_fresh(ctx.module, ctx.proc, op)
+            }
+        };
+        if fresh {
             temps.push(alloc_concat_temp(ctx, out));
         }
         if i >= 1 {
@@ -683,13 +793,7 @@ pub(super) fn emit_concat_operands(
 fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerErrorKind> {
     let ctx = site.ctx;
     let (value_id, expr_arena) = (site.value_id, site.expr_arena);
-    let coerce_tag = match site.resolution {
-        NameResolution::Local { local_idx, .. } => conversion_tag(ctx.local_type(*local_idx)),
-        NameResolution::Param { param_idx, .. } => conversion_tag(ctx.param_type(*param_idx)),
-        other => ctx
-            .module_variable(other)
-            .and_then(|(var, _)| conversion_tag(&var.vba_type)),
-    };
+    let coerce_tag = site.variable().ok().and_then(|(_, ty)| conversion_tag(ty));
 
     let mut arena = NodeArena::new();
     let mut value_root = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
@@ -941,56 +1045,5 @@ fn lower_set_from_class_get(
     out.append(&emitter.into_code());
     out.push(0x19);
     out.extend_from_slice(&(dest_off as u16).to_le_bytes());
-    Ok(())
-}
-
-/// Lower `t.X = v` (a UDT field assignment): build a real bound `0x2c`
-/// assignment-statement node — LHS a `0x60` field reference (offset baked
-/// into `word[7]`), RHS the coerced value — and emit it through the
-/// resolver/value-emitter chain (`Emitter::emit_expr`'s `0x2c` case), which a
-/// plain scalar assignment bypasses via the direct-store opcodes.
-fn lower_udt_field_store(
-    ctx: &LowerCtx,
-    access_id: NodeId,
-    value_id: NodeId,
-    expr_arena: &ExprArena,
-    out: &mut Code,
-) -> Result<(), LowerErrorKind> {
-    let ExprNode::MemberAccess { base, member, bang, .. } = expr_arena.get(access_id) else {
-        return Err(LowerErrorKind::UnsupportedNode);
-    };
-    let (base, member) = (*base, *member);
-    if *bang {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    let field = resolve_udt_field(ctx, access_id, base, member)?;
-
-    let mut arena = NodeArena::new();
-    // LHS: the 0x60 member-reference node (offset in word[7]).
-    let size_desc = arena.alloc(NodeArena::node(4, 0, field.field_size as u32, 0, 0, 0));
-    let mut lhs_n = NodeArena::node(0x60, field.type_tag, 0, 0, 0, field.offset as u32);
-    lhs_n.w[5] = size_desc.0;
-    let lhs = arena.alloc(lhs_n);
-    arena.set_member_symbol(lhs, field.sym);
-
-    // RHS: the value in its own natural type, then an explicit conversion
-    // node inserted when it differs from the field's type (same two-step
-    // pattern as every other store path — `coerce_assign_value` handles the
-    // literal-retype-in-place vs. explicit-conversion distinction; skipping
-    // it here was a bug: an Integer literal into a Double field must emit
-    // `eb` (Int->Double) before the store, not fold the literal in place).
-    let rhs = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
-    let rhs = coerce_assign_value(ctx, value_id, rhs, field.conv_tag, &mut arena)?;
-
-    // 0x2c assignment node: w4 = LHS, w5 = RHS. Type 2 marks a statement, whose
-    // value is not used.
-    let mut asn = NodeArena::node(0x2c, 2, 0, 0, 0, 0);
-    asn.w[4] = lhs.0;
-    asn.w[5] = rhs.0;
-    let node = arena.alloc(asn);
-
-    let mut emitter = Emitter::new(&arena);
-    emitter.emit_expr(node, 0);
-    out.append(&emitter.into_code());
     Ok(())
 }

@@ -227,10 +227,19 @@ fn results_needing_a_temporary_are_refused() {
         ("String", "F"),
         ("Object", "F"),
         ("Long()", "F"),
-        ("String", "Dim n As String\nn = F() & n"),
     ];
     for (name, body) in refused {
         let lowered = caller(name, body);
         assert_eq!(lowered.result, Err(LowerErrorKind::UnsupportedType), "{name} {body}");
     }
+}
+
+/// A returned `String` that is joined is kept in a temporary, then released.
+#[test]
+fn a_returned_string_is_joined_from_a_temporary() {
+    let lowered = caller("String", "Dim n As String\nn = F() & n");
+    assert_eq!(
+        lowered.module().procs[0].code,
+        bytes("0b 00 00 00 00 23 74 ff 6c 78 ff 2a 31 78 ff 2f 74 ff 14")
+    );
 }
