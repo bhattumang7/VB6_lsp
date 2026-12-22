@@ -3186,7 +3186,7 @@ fn class_member_type(member: &ClassMemberSlot, member_name: &str) -> Option<VbaT
             Some(vba_type.clone())
         }
         ClassMemberSlot::Method { name, ret_type, .. } if name.eq_ignore_ascii_case(member_name) => {
-            Some(ret_type.clone())
+            Some(ret_type.clone().unwrap_or(VbaType::Variant))
         }
         _ => None,
     }
@@ -3276,7 +3276,7 @@ fn assign_member_slots(
                 return false;
             }
             out.method_slot = Some(slot);
-            out.method_ret_type = Some(ret_type.clone());
+            out.method_ret_type = ret_type.clone();
             out.method_params = params.clone();
             true
         }

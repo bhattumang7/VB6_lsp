@@ -121,7 +121,7 @@ fn bind_class(src: &str) -> (String, ExternalClass) {
             },
             ProcKind::Sub | ProcKind::Function => ClassMemberSlot::Method {
                 name,
-                ret_type: proc.ret_type.clone(),
+                ret_type: (proc.kind == ProcKind::Function).then(|| proc.ret_type.clone()),
                 params: proc.params.iter().map(|p| (p.vba_type.clone(), p.flags.by_val)).collect(),
             },
         };

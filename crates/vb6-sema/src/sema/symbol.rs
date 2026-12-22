@@ -154,7 +154,8 @@ pub enum ClassMemberSlot {
         /// Return type (`Variant` for a `Sub`, matching `BoundProc::ret_type`'s
         /// convention for an untyped Function — a `Sub` is never used as a
         /// value so this is only consulted when calling a `Function`).
-        ret_type: VbaType,
+        /// `None` for a `Sub`.
+        ret_type: Option<VbaType>,
         /// Each parameter's declared type and `ByVal`-ness (`true` = ByVal,
         /// `false` = ByRef/default). Optional/ParamArray/array parameters are
         /// out of scope, matching the intra-module call path's own

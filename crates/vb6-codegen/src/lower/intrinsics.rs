@@ -432,6 +432,11 @@ fn resolve_class_call(
     {
         return Err(LowerErrorKind::UnsupportedNode);
     }
+    // A `Function` writes its result through a pointer even when the result is
+    // discarded: the temporary for that and its release are not implemented.
+    if !is_value && ret_type.is_some() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     Ok(ClassCallPlan { obj_offset, class_sym, method_slot, params, args, ret_type })
 }
 

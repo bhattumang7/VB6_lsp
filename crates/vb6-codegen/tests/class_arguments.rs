@@ -1,18 +1,24 @@
-//! A plain variable passed `ByVal` to a class method.
+//! Calls of class methods: a plain variable passed `ByVal`, and calls whose
+//! result would be discarded.
 
 use std::collections::HashMap;
 
-use vb6_codegen::lower_module_with_classes;
+use vb6_codegen::{lower_module_with_classes, LowerErrorKind};
 use vb6_sema::frontend::ast::ExprArena;
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{bind_with_classes, ClassMemberSlot, ExternalClass, VbaType};
 
-/// The code of a procedure that calls `c.M` with a variable of `ty`, `M`
-/// taking it `ByVal`.
-fn call_with(ty: VbaType, type_name: &str) -> Vec<u8> {
+/// The code of a procedure running `call` after declaring `c` and `v`, where
+/// `c.M` takes `ty` `ByVal` and returns `ret_type`.
+fn lower_call(
+    ty: VbaType,
+    type_name: &str,
+    ret_type: Option<VbaType>,
+    call: &str,
+) -> Result<Vec<u8>, LowerErrorKind> {
     let source = format!(
-        "Sub S()\nDim c As New Class1\nDim v As {type_name}\nc.M v\nEnd Sub\n"
+        "Sub S()\nDim c As New Class1\nDim v As {type_name}\n{call}\nEnd Sub\n"
     );
     let mut ctx = ScannerContext::new(1, 1, 0x0409);
     ctx.intern_keywords();
@@ -25,15 +31,20 @@ fn call_with(ty: VbaType, type_name: &str) -> Vec<u8> {
     drop(parser);
     let method = ClassMemberSlot::Method {
         name: "M".to_string(),
-        ret_type: VbaType::Variant,
+        ret_type,
         params: vec![(ty, true)],
     };
     let classes: HashMap<String, ExternalClass> =
         [("class1".to_string(), ExternalClass { members: vec![method] })].into();
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &classes);
-    let mut lowered =
-        lower_module_with_classes(&module, &arena, 0x0008, &classes).expect("lowers");
-    lowered.procs.remove(0).code
+    lower_module_with_classes(&module, &arena, 0x0008, &classes)
+        .map(|mut lowered| lowered.procs.remove(0).code)
+        .map_err(|error| error.kind)
+}
+
+/// The code of a procedure that calls the `Sub` `c.M` with a variable of `ty`.
+fn call_with(ty: VbaType, type_name: &str) -> Vec<u8> {
+    lower_call(ty, type_name, None, "c.M v").expect("lowers")
 }
 
 fn bytes(text: &str) -> Vec<u8> {
@@ -50,5 +61,36 @@ fn object_value_is_staged() {
     assert_eq!(
         call_with(VbaType::Object, "Object"),
         bytes("6c 74 ff fd 9c 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 14")
+    );
+}
+
+#[test]
+fn a_function_called_as_a_statement_is_refused() {
+    for ret_type in [
+        VbaType::Byte,
+        VbaType::Integer,
+        VbaType::Long,
+        VbaType::Single,
+        VbaType::Double,
+        VbaType::Currency,
+        VbaType::Variant,
+        VbaType::String,
+        VbaType::Object,
+    ] {
+        for call in ["c.M v", "Call c.M(v)"] {
+            assert_eq!(
+                lower_call(VbaType::Integer, "Integer", Some(ret_type.clone()), call),
+                Err(LowerErrorKind::UnsupportedNode),
+                "{call} returning {ret_type:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_sub_is_called_the_same_way_with_the_call_keyword() {
+    assert_eq!(
+        lower_call(VbaType::Integer, "Integer", None, "Call c.M(v)"),
+        Ok(call_with(VbaType::Integer, "Integer"))
     );
 }
