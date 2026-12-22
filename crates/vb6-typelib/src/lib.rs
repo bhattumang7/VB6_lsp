@@ -12,6 +12,7 @@ pub mod locate;
 pub mod msft;
 pub mod names;
 pub mod pe;
+pub mod write;
 mod stdole_table;
 
 #[cfg(windows)]
