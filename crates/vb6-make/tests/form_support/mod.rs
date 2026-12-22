@@ -37,6 +37,8 @@ pub fn environment() -> Environment {
         },
         client_areas: Vec::new(),
         list_windows: Vec::new(),
+        window_border: (1, 1),
+        picture_sizes: Vec::new(),
     }
 }
 

@@ -24,7 +24,7 @@ use vb6_formats::frm::FrmFile;
 use vb6_formats::frx::FrxError;
 
 pub use scale::{
-    Axis, ClientArea, Environment, InstalledFont, ListWindow, Scale, ScrollBarMetrics,
+    Axis, ClientArea, Environment, InstalledFont, ListWindow, PictureSize, Scale, ScrollBarMetrics,
 };
 pub use value::Companions;
 
@@ -70,6 +70,10 @@ pub enum FormError {
     MissingListWindow {
         control: String,
     },
+    /// The environment does not give the size of this control's picture.
+    MissingPictureSize {
+        control: String,
+    },
     MissingCompanion(String),
     Companion(FrxError),
     /// Text with a character the code page does not have.
@@ -110,6 +114,9 @@ impl fmt::Display for FormError {
             }
             FormError::MissingListWindow { control } => {
                 write!(f, "the window height of {control} is not given")
+            }
+            FormError::MissingPictureSize { control } => {
+                write!(f, "the picture size of {control} is not given")
             }
             FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
             FormError::Companion(e) => write!(f, "companion file: {e}"),

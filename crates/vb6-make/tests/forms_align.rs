@@ -106,13 +106,52 @@ fn the_client_area_of_the_form_has_to_be_given() {
     );
 }
 
+/// Two controls of one side at these places, the first created first.
+fn pair(align: u8, a: [i32; 4], b: [i32; 4]) -> Vec<[i16; 4]> {
+    let lines = [picture("A", 0, align, a), picture("B", 1, align, b)].join("\n");
+    places(&encode_in(&form(&lines), 300, 200), &["A", "B"])
+}
+
 #[test]
-#[should_panic(expected = "order aligned controls that share an edge")]
-fn controls_at_the_same_edge_are_not_ordered_yet() {
-    let lines = [
-        picture("A", 0, 1, [0, 0, 900, 240]),
-        picture("B", 1, 1, [0, 0, 900, 360]),
-    ]
-    .join("\n");
-    encode_in(&form(&lines), 300, 200);
+fn at_the_same_edge_the_control_created_later_comes_first() {
+    assert_eq!(
+        pair(1, [0, 0, 900, 240], [0, 0, 900, 360]),
+        [[0, 360, 4500, 240], [0, 0, 4500, 360]]
+    );
+    // Both end at 2400 twips.
+    assert_eq!(
+        pair(3, [300, 0, 750, 900], [300, 0, 600, 900]),
+        [[600, 0, 750, 2400], [0, 0, 600, 2400]]
+    );
+    assert_eq!(
+        pair(4, [3000, 0, 750, 900], [3150, 0, 600, 900]),
+        [[3150, 0, 750, 2400], [3900, 0, 600, 2400]]
+    );
+}
+
+#[test]
+fn at_the_bottom_the_upper_edge_decides_a_tie() {
+    // The same upper edge: the later one takes the lower place although it ends higher.
+    assert_eq!(
+        pair(2, [0, 1200, 900, 480], [0, 1200, 900, 240]),
+        [[0, 1680, 4500, 480], [0, 2160, 4500, 240]]
+    );
+    // The same lower edge alone: the earlier one keeps the lower place.
+    assert_eq!(
+        pair(2, [0, 1200, 900, 480], [0, 1440, 900, 240]),
+        [[0, 1920, 4500, 480], [0, 1680, 4500, 240]]
+    );
+}
+
+#[test]
+fn an_mdi_form_moves_its_aligned_controls_too() {
+    let lines = picture("P", 0, 1, [30, 600, 900, 240]);
+    let source = format!(
+        "VERSION 5.00\nBegin VB.MDIForm F\n ClientLeft = 60\n ClientTop = 345\n \
+         ClientWidth = 4680\n ClientHeight = 3090\n{lines}\nEnd\n"
+    );
+    assert_eq!(
+        places(&encode_in(&source, 300, 200), &["P"]),
+        [[0, 0, 4500, 240]]
+    );
 }

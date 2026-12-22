@@ -120,6 +120,132 @@ pub fn settle(
     Ok(())
 }
 
+/// The width and height in pixels that the data of a bitmap, GIF or JPEG gives.
+fn picture_pixels(data: &[u8]) -> Option<(i32, i32)> {
+    let byte = |at: usize| data.get(at).copied();
+    let little = |at: usize| Some(i32::from(u16::from_le_bytes([byte(at)?, byte(at + 1)?])));
+    let big = |at: usize| Some(i32::from(u16::from_be_bytes([byte(at)?, byte(at + 1)?])));
+    let long = |at: usize| {
+        let bytes = data.get(at..at + 4)?.try_into().ok()?;
+        Some(i32::from_le_bytes(bytes))
+    };
+
+    if data.starts_with(b"BM") {
+        // The oldest header has 16-bit sizes; a negative height only says that the
+        // rows are stored from the top.
+        return if long(14)? == 12 {
+            Some((little(18)?, little(20)?))
+        } else {
+            Some((long(18)?, long(22)?.wrapping_abs()))
+        };
+    }
+    if data.starts_with(b"GIF8") {
+        return Some((little(6)?, little(8)?));
+    }
+    if data.starts_with(&[0xFF, 0xD8]) {
+        let mut at = 2;
+        loop {
+            if byte(at)? != 0xFF {
+                return None;
+            }
+            match byte(at + 1)? {
+                // A fill byte.
+                0xFF => at += 1,
+                // Markers without a length.
+                0x01 | 0xD0..=0xD8 => at += 2,
+                // A start of frame: length, precision, height, width.
+                0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF => {
+                    return Some((big(at + 7)?, big(at + 5)?));
+                }
+                0xD9 | 0xDA => return None,
+                _ => at += 2 + usize::try_from(big(at + 2)?).ok()?,
+            }
+        }
+    }
+    None
+}
+
+/// A picture box with `AutoSize`, and an image without `Stretch`, take the size of
+/// their picture and border once the form is loaded.
+pub fn fit_picture(
+    twips: &mut [i32; 4],
+    class: &Class,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    let line = |name| value::find(block, name, context.companions);
+    let flag = |name| {
+        line(name)
+            .map(|v| v.boolean())
+            .transpose()
+            .map(|b| b.unwrap_or(false))
+    };
+    let (is_box, fits) = match class.name {
+        "PictureBox" => (true, flag("AutoSize")?),
+        "Image" => (false, !flag("Stretch")?),
+        _ => return Ok(()),
+    };
+    if !fits {
+        return Ok(());
+    }
+    let Some(picture) = line("Picture")
+        .map(|v| v.picture_data())
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(());
+    };
+    let index = line("Index").map(|v| v.short()).transpose()?;
+    let (mut width, mut height) = match picture_pixels(&picture) {
+        Some(size) => size,
+        None => context
+            .environment
+            .picture_sizes
+            .iter()
+            .find(|p| p.control.eq_ignore_ascii_case(&block.name) && p.index == index)
+            .map(|p| (p.width, p.height))
+            .ok_or_else(|| FormError::MissingPictureSize {
+                control: block.name.clone(),
+            })?,
+    };
+
+    // A picture box has a border unless told otherwise, an image has none; files of
+    // version 1 and 2 start out flat.
+    let bordered = match line("BorderStyle") {
+        Some(v) => v.integer()? != 0,
+        None => is_box,
+    };
+    if bordered {
+        let raised = match line("Appearance") {
+            Some(v) => v.integer()? != 0,
+            None => !context.old_format,
+        };
+        let thickness = if raised { 4 } else { 2 };
+        let (across, down) = if is_box {
+            context.environment.window_border
+        } else {
+            (1, 1)
+        };
+        width += thickness * across;
+        height += thickness * down;
+    }
+
+    let x = context.environment.twips_per_pixel_x;
+    let y = context.environment.twips_per_pixel_y;
+    let [left, top, old_width, old_height] = *twips;
+    if (width, height) == (pixels(old_width, x), pixels(old_height, y)) {
+        return Ok(());
+    }
+    let window = [pixels(left, x), pixels(top, y), width, height];
+    if is_box {
+        follow(twips, window, context.environment);
+    } else {
+        // An image has no window: all four numbers become whole pixels.
+        *twips = [window[0] * x, window[1] * y, width * x, height * y];
+    }
+    Ok(())
+}
+
 /// The side of its form a control is aligned to, in the order they are served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Side {
@@ -134,6 +260,22 @@ pub struct Aligned<'a> {
     pub block: &'a BeginBlock,
     pub window: [i32; 4],
     side: Side,
+}
+
+impl Aligned<'_> {
+    /// Whether this control is served before `other`, which was created earlier and is
+    /// aligned to the same side. At the same edge the later one comes first; at the
+    /// bottom that edge is the upper one, whatever the lower ones are.
+    fn precedes(&self, other: &Self) -> bool {
+        let [left, top, width, height] = self.window;
+        let [other_left, other_top, other_width, other_height] = other.window;
+        match self.side {
+            Side::Top => top <= other_top,
+            Side::Bottom => top + height > other_top + other_height || top == other_top,
+            Side::Left => left <= other_left,
+            Side::Right => left + width >= other_left + other_width,
+        }
+    }
 }
 
 /// The control of `block` with its window at `twips`, if it is aligned.
@@ -194,30 +336,19 @@ pub fn align<'a>(
             control: root.name.clone(),
         })?;
 
-    let order = |a: &Aligned<'_>| {
-        let [left, top, width, height] = a.window;
-        match a.side {
-            Side::Top => top,
-            Side::Bottom => -(top + height),
-            Side::Left => left,
-            Side::Right => -(left + width),
-        }
-    };
-    controls.sort_by_key(|a| (a.side, order(a)));
-    let tied = controls.iter().enumerate().any(|(i, a)| {
-        controls[i + 1..].iter().any(|b| {
-            a.side == b.side
-                && (order(a) == order(b) || a.side == Side::Bottom && a.window[1] == b.window[1])
-        })
-    });
-    if tied {
-        unimplemented!(
-            "order aligned controls that share an edge, which follows the stacking of their windows"
-        );
+    // The windows are served in the order they are stacked, which is the order the
+    // controls are created in, and each is put ahead of the first one it precedes.
+    let mut ordered: Vec<Aligned<'a>> = Vec::with_capacity(controls.len());
+    for a in controls.drain(..) {
+        let at = ordered
+            .iter()
+            .position(|b| a.side < b.side || a.side == b.side && a.precedes(b))
+            .unwrap_or(ordered.len());
+        ordered.insert(at, a);
     }
 
     let (mut left, mut top, mut right, mut bottom) = (0, 0, area.width, area.height);
-    Ok(controls
+    Ok(ordered
         .into_iter()
         .map(|a| {
             let [_, _, width, height] = a.window;

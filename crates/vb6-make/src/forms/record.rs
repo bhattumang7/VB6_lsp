@@ -390,6 +390,7 @@ pub fn place(
         size("Height", Axis::Vertical)?,
     ];
     window::settle(&mut twips, class, block, context)?;
+    window::fit_picture(&mut twips, class, block, context)?;
     Ok(twips)
 }
 

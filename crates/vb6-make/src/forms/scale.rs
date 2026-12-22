@@ -18,6 +18,21 @@ pub struct Environment {
     /// The windows of the simple combo boxes, the lists with `IntegralHeight` and the
     /// file lists, whose stored height the system settles.
     pub list_windows: Vec<ListWindow>,
+    /// The width and height in pixels of a thin window border.
+    pub window_border: (i32, i32),
+    /// The sizes of the pictures that give a picture box or an image its size and
+    /// whose format does not fix it: icons, cursors and metafiles.
+    pub picture_sizes: Vec<PictureSize>,
+}
+
+/// The size on screen of the picture of one control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PictureSize {
+    pub control: String,
+    /// The place in a control array.
+    pub index: Option<i16>,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// What the system makes of the window of one list or combo box.

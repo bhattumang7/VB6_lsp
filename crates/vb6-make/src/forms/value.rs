@@ -141,18 +141,27 @@ impl<'a> Value<'a> {
 
     /// The picture record the value points at; `None` for an empty one.
     pub fn picture(&self) -> Result<Option<Vec<u8>>, FormError> {
+        let Some(data) = self.picture_data()? else {
+            return Ok(None);
+        };
+        let record = PictureRecord {
+            clsid: None,
+            data: &data,
+        };
+        let mut out = Vec::new();
+        record.write(&mut out);
+        Ok(Some(out))
+    }
+
+    /// The image the value points at, unframed; `None` for an empty one.
+    pub fn picture_data(&self) -> Result<Option<Vec<u8>>, FormError> {
         let reference = frx::parse_frx_reference(self.text).ok_or_else(|| self.bad())?;
         self.companion(&reference, |r| {
             let record = PictureRecord::read(r)?;
             if record.clsid.is_some() {
                 unimplemented!("store a picture framed with its class id");
             }
-            if record.data.is_empty() {
-                return Ok(None);
-            }
-            let mut out = Vec::new();
-            record.write(&mut out);
-            Ok(Some(out))
+            Ok((!record.data.is_empty()).then(|| record.data.to_vec()))
         })
     }
 
