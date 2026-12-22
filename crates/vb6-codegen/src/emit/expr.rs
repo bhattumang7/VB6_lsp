@@ -67,6 +67,9 @@ impl<'a> Emitter<'a> {
             0x78 => self.emit_coerce_node(n),
             // Synthetic string literal: push a pooled string constant by index.
             0x79 => self.emit_opcode_constant(0x3bf, self.arena.constant(n.w[4])),
+            // Synthetic load of another module's variable: constant word[4],
+            // type context word[5].
+            0x7a => self.emit_import_load(n.w[5] as usize, self.arena.constant(n.w[4])),
             // Synthetic Static-local load: read from the procedure's static block.
             0x7b => self.emit_static_load(n),
             // Synthetic explicit type-conversion intrinsic.

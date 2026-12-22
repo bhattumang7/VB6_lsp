@@ -373,6 +373,16 @@ pub struct DeclTypeNames {
     pub type_members: Vec<Vec<Option<TypeName>>>,
 }
 
+/// How a module's `Option Compare` has strings compared. The values are those
+/// of the matching `vbCompareMethod` constants.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CompareMode {
+    #[default]
+    Binary = 0,
+    Text = 1,
+    Database = 2,
+}
+
 /// The fully-bound representation of one VBA module.
 #[derive(Debug, Default, Clone)]
 pub struct BoundModule {
@@ -397,6 +407,8 @@ pub struct BoundModule {
     /// defined", which requires cross-module knowledge) are added by the session
     /// after cross-module resolution.
     pub diagnostics: Diagnostics,
+    /// The module's `Option Compare`.
+    pub option_compare: CompareMode,
     /// True if the module declares `Option Explicit` (drives the project-level
     /// undeclared-variable check).
     pub option_explicit: bool,
