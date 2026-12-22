@@ -6,7 +6,7 @@ mod common;
 use common::{at, session_with};
 use vb6_sema::sema::MemberStatus;
 use vb6_engine::session::{
-    Instancing, Library, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
+    Instancing, Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
     LibraryTypeKind, ProjectKind, SessionConfig,
 };
 
@@ -199,7 +199,7 @@ fn default_values_are_written_as_vb_source() {
          Optional g As Long = 2 * 3, Optional h As Variant = Null)\nEnd Sub\n",
     );
     let lib = export(&[("clsA.cls", &cls)], ProjectKind::OleDll, project("P"));
-    let defaults: Vec<Option<String>> = lib.types[0].members[0].params.iter().map(|p| p.default.clone()).collect();
+    let defaults: Vec<Option<LibraryDefault>> = lib.types[0].members[0].params.iter().map(|p| p.default.clone()).collect();
     assert_eq!(
         defaults,
         vec![
@@ -443,7 +443,7 @@ fn date_defaults_cover_day_zero_times_alone_and_dates_before_1900() {
          Optional e As Date = #2/29/2000 12:00:01 AM#)\nEnd Sub\n",
     );
     let lib = export(&[("clsA.cls", &cls)], ProjectKind::OleDll, project("P"));
-    let defaults: Vec<Option<String>> = lib.types[0].members[0].params.iter().map(|p| p.default.clone()).collect();
+    let defaults: Vec<Option<LibraryDefault>> = lib.types[0].members[0].params.iter().map(|p| p.default.clone()).collect();
     assert_eq!(
         defaults,
         vec![

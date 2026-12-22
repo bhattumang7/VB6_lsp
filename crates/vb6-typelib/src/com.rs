@@ -6,7 +6,8 @@ use super::names::*;
 use super::registry::registered_value;
 use super::{TypeLibraryError, TypeLibraryRequest};
 use vb6_engine::session::{
-    Library, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType, LibraryTypeKind,
+    Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
+    LibraryTypeKind, StoredDefault,
 };
 use windows::core::{BSTR, GUID, HSTRING};
 use windows::Win32::System::Com::{
@@ -349,7 +350,7 @@ impl Reader {
             let optional = flags & PARAMFLAG_FOPT != 0;
             let default = if flags & PARAMFLAG_FHASDEFAULT != 0 {
                 let ex = elem.Anonymous.paramdesc.pparamdescex;
-                if ex.is_null() { None } else { default_text(&(*ex).varDefaultValue) }
+                if ex.is_null() { None } else { default_value(&(*ex).varDefaultValue) }
             } else {
                 None
             };
@@ -441,16 +442,22 @@ unsafe fn integer_of(v: &windows::Win32::System::Variant::VARIANT) -> Option<i64
     })
 }
 
-/// A parameter's default value as VB source text.
-unsafe fn default_text(v: &windows::Win32::System::Variant::VARIANT) -> Option<String> {
+/// A parameter's default value.
+unsafe fn default_value(v: &windows::Win32::System::Variant::VARIANT) -> Option<LibraryDefault> {
     let inner = &*v.Anonymous.Anonymous;
     let data = &inner.Anonymous;
+    let stored = |value| Some(LibraryDefault::Stored(value));
     Some(match inner.vt.0 {
         VT_BSTR => format!("\"{}\"", data.bstrVal.to_string().replace('"', "\"\"")),
         VT_BOOL => (if data.boolVal.0 != 0 { "True" } else { "False" }).to_string(),
         VT_R4 => data.fltVal.to_string(),
         VT_R8 => data.dblVal.to_string(),
+        VT_CY => return stored(StoredDefault::Currency(data.cyVal.int64)),
+        VT_DATE => return stored(StoredDefault::Date(data.date.to_bits())),
+        VT_DISPATCH if data.pdispVal.is_none() => return stored(StoredDefault::Nothing {}),
+        VT_UNKNOWN if data.punkVal.is_none() => return stored(StoredDefault::Nothing {}),
         VT_EMPTY | VT_NULL => return None,
         _ => integer_of(v)?.to_string(),
-    })
+    }
+    .into())
 }

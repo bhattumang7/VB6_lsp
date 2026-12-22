@@ -140,6 +140,40 @@ pub enum LibraryMemberKind {
     Event,
 }
 
+/// The default value of an optional parameter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LibraryDefault {
+    /// As VB source text.
+    Text(String),
+    /// A value of a type library that is kept as it is stored.
+    Stored(StoredDefault),
+}
+
+impl From<&str> for LibraryDefault {
+    fn from(text: &str) -> Self {
+        Self::Text(text.to_string())
+    }
+}
+
+impl From<String> for LibraryDefault {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+/// A stored value that is not spelled as source text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredDefault {
+    /// A `Currency`, in ten-thousandths.
+    Currency(i64),
+    /// The bits of a `Date`'s day number.
+    Date(u64),
+    /// The empty object reference.
+    Nothing {},
+}
+
 /// A parameter of a library member.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LibraryParam {
@@ -153,9 +187,9 @@ pub struct LibraryParam {
     pub by_ref: bool,
     #[serde(default)]
     pub optional: bool,
-    /// The default value of an optional parameter, as VB source text.
+    /// The default value of an optional parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default: Option<String>,
+    pub default: Option<LibraryDefault>,
     /// A `ParamArray`.
     #[serde(default)]
     pub param_array: bool,

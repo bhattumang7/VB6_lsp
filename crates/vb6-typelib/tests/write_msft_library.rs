@@ -8,7 +8,9 @@ mod support;
 
 use project::*;
 use support::{listing, WINDOWS_1252};
-use vb6_engine::session::{LibraryMember, LibraryMemberKind, LibraryParam, LibraryTypeKind};
+use vb6_engine::session::{
+    LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryTypeKind, StoredDefault,
+};
 use vb6_typelib::imports::{self, ImportRequest, ImportResolver, SearchImports};
 use vb6_typelib::write::*;
 
@@ -94,6 +96,31 @@ fn declared(name: &str, ty: ProjectType, with_events: bool) -> VariableDeclarati
     }
 }
 
+fn defaults_procedure() -> ProcedureDeclaration {
+    let whole = |vt: u16, n: i64| Some(Value::Integer(vt, n));
+    procedure(
+        "Defaults",
+        ProcedureKind::Sub,
+        vec![
+            optional("a", 3, whole(3, 5)),
+            optional("b", 3, whole(3, 100_000_000)),
+            optional("c", 2, whole(2, -2)),
+            optional("d", 8, Some(Value::String("hi".into()))),
+            optional("e", 8, Some(Value::String("hi".into()))),
+            optional("f", 5, Some(Value::Double(1.5))),
+            optional("g", 4, Some(Value::Single(2.5))),
+            optional("h", 11, whole(11, -1)),
+            optional("i", 17, whole(17, 200)),
+            optional("j", 6, Some(Value::Double(1.25))),
+            optional("k", 7, Some(Value::Double(2.0))),
+            optional("l", 12, whole(2, 7)),
+            optional("m", 9, whole(9, 0)),
+            optional("n", 12, None),
+            optional("o", 12, None),
+        ],
+    )
+}
+
 fn shape() -> Class {
     let whole = |vt: u16, n: i64| Some(Value::Integer(vt, n));
     let variables = vec![
@@ -145,27 +172,7 @@ fn shape() -> Class {
             vec![by_val("key", simple(8)), by_ref("new", simple(12))],
         ),
         hidden,
-        procedure(
-            "Defaults",
-            ProcedureKind::Sub,
-            vec![
-                optional("a", 3, whole(3, 5)),
-                optional("b", 3, whole(3, 100_000_000)),
-                optional("c", 2, whole(2, -2)),
-                optional("d", 8, Some(Value::String("hi".into()))),
-                optional("e", 8, Some(Value::String("hi".into()))),
-                optional("f", 5, Some(Value::Double(1.5))),
-                optional("g", 4, Some(Value::Single(2.5))),
-                optional("h", 11, whole(11, -1)),
-                optional("i", 17, whole(17, 200)),
-                optional("j", 6, Some(Value::Double(1.25))),
-                optional("k", 7, Some(Value::Double(2.0))),
-                optional("l", 12, whole(2, 7)),
-                optional("m", 9, whole(9, 0)),
-                optional("n", 12, None),
-                optional("o", 12, None),
-            ],
-        ),
+        defaults_procedure(),
         procedure(
             "Many",
             ProcedureKind::Sub,
@@ -505,28 +512,7 @@ fn the_reader_of_referenced_libraries_describes_all_of_it() {
                 0x6803_0000,
                 vec![by_value("key", "String"), reference("", "Variant")]
             ),
-            sub(
-                "Defaults",
-                0x6003_0004,
-                vec![
-                    omissible("a", "Long", Some("5")),
-                    omissible("b", "Long", Some("100000000")),
-                    omissible("c", "Integer", Some("-2")),
-                    omissible("d", "String", Some("\"hi\"")),
-                    omissible("e", "String", Some("\"hi\"")),
-                    omissible("f", "Double", Some("1.5")),
-                    omissible("g", "Single", Some("2.5")),
-                    omissible("h", "Boolean", Some("True")),
-                    omissible("i", "Byte", Some("200")),
-                    // The reader spells no `Currency`, `Date` or object default.
-                    omissible("j", "Currency", None),
-                    omissible("k", "Date", None),
-                    omissible("l", "Variant", Some("7")),
-                    omissible("m", "Object", None),
-                    omissible("n", "Variant", None),
-                    omissible("o", "Variant", None),
-                ]
-            ),
+            sub("Defaults", 0x6003_0004, default_params()),
             sub(
                 "Many",
                 0x6003_0005,
@@ -631,9 +617,75 @@ fn reference(name: &str, type_name: &str) -> LibraryParam {
 fn omissible(name: &str, type_name: &str, default: Option<&str>) -> LibraryParam {
     LibraryParam {
         optional: true,
-        default: default.map(str::to_string),
+        default: default.map(Into::into),
         ..by_value(name, type_name)
     }
+}
+
+fn stored(name: &str, type_name: &str, value: StoredDefault) -> LibraryParam {
+    LibraryParam {
+        default: Some(LibraryDefault::Stored(value)),
+        ..omissible(name, type_name, None)
+    }
+}
+
+/// The parameters of `Defaults`.
+fn default_params() -> Vec<LibraryParam> {
+    vec![
+        omissible("a", "Long", Some("5")),
+        omissible("b", "Long", Some("100000000")),
+        omissible("c", "Integer", Some("-2")),
+        omissible("d", "String", Some("\"hi\"")),
+        omissible("e", "String", Some("\"hi\"")),
+        omissible("f", "Double", Some("1.5")),
+        omissible("g", "Single", Some("2.5")),
+        omissible("h", "Boolean", Some("True")),
+        omissible("i", "Byte", Some("200")),
+        stored("j", "Currency", StoredDefault::Currency(12_500)),
+        stored("k", "Date", StoredDefault::Date(2.0f64.to_bits())),
+        omissible("l", "Variant", Some("7")),
+        stored("m", "Object", StoredDefault::Nothing {}),
+        omissible("n", "Variant", None),
+        omissible("o", "Variant", None),
+    ]
+}
+
+#[cfg(windows)]
+#[test]
+fn the_system_reader_keeps_the_same_default_values() {
+    let dir = std::env::temp_dir().join(format!("vb6lsp-defaults-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("defaults.tlb");
+    // The system reader opens every library a type refers to, so this one refers to no other.
+    let mut only = class("IOnly");
+    only.procedures = member_signatures(&[], &[defaults_procedure()], &[])
+        .unwrap()
+        .procedures;
+    let mut next = 0;
+    let calls = build_library(&project(vec![only]), &mut || {
+        next += 1;
+        guid((0x900 + next) << 96)
+    });
+    let bytes = write_msft(&calls.unwrap().unwrap(), WINDOWS_1252).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    let library = vb6_typelib::load_library(&vb6_typelib::TypeLibraryRequest {
+        guid: "{00000000-0000-0000-0000-000000000011}".into(),
+        major: 2,
+        minor: 1,
+        lcid: 0,
+        paths: vec![file],
+        description: String::new(),
+    })
+    .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let params: Vec<&Vec<LibraryParam>> = library
+        .types
+        .iter()
+        .flat_map(|t| &t.members)
+        .filter(|m| m.name == "Defaults")
+        .map(|m| &m.params)
+        .collect();
+    assert_eq!(params, [&default_params()]);
 }
 
 fn member_of(

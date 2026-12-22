@@ -267,6 +267,12 @@ pub struct CompatibilitySettings {
     pub mode: CompatibilityMode,
     /// Path to compatible executable
     pub compatible_exe: Option<PathBuf>,
+    /// The `CompatibleMode` setting as written; `None` when the file does not have it
+    pub mode_setting: Option<String>,
+    /// The `CompatibleEXE32` setting as written, which may be empty
+    pub compatible_exe_setting: Option<String>,
+    /// The `VersionCompatible32` setting as written
+    pub version_compatible_setting: Option<String>,
     /// Upgrade ActiveX controls
     pub upgrade_controls: bool,
     /// Remove unused control info
@@ -279,9 +285,9 @@ pub struct CompatibilitySettings {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CompatibilityMode {
     /// No compatibility - new GUIDs each compile
+    #[default]
     NoCompatibility,
     /// Project compatibility - maintain type library ID
-    #[default]
     Project,
     /// Binary compatibility - maintain class IDs
     Binary,
@@ -397,6 +403,7 @@ impl VbpFile {
             vbp.apply_property(key, value, vbp_dir, line_number);
         }
 
+        vbp.compatibility.resolve_mode();
         Ok(vbp)
     }
 
@@ -565,21 +572,22 @@ impl VbpFile {
     /// Handle compatibility-settings properties. Returns `true` if recognized.
     fn apply_compatibility_property(&mut self, key: &str, value: &str) -> bool {
         let c = &mut self.compatibility;
+        let is = |name: &str| key.eq_ignore_ascii_case(name);
+        if is("CompatibleMode") {
+            c.mode_setting = Some(unquote(value));
+            return true;
+        }
+        if is("VersionCompatible32") {
+            c.version_compatible_setting = Some(unquote(value));
+            return true;
+        }
+        if is("CompatibleEXE32") {
+            let path = unquote(value);
+            c.compatible_exe = (!path.is_empty()).then(|| PathBuf::from(&path));
+            c.compatible_exe_setting = Some(path);
+            return true;
+        }
         match key {
-            "CompatibleMode" => {
-                let mode_val = unquote(value);
-                c.mode = match mode_val.parse::<i32>().unwrap_or(1) {
-                    0 => CompatibilityMode::NoCompatibility,
-                    2 => CompatibilityMode::Binary,
-                    _ => CompatibilityMode::Project,
-                };
-            }
-            "CompatibleEXE32" => {
-                let path = unquote(value);
-                if !path.is_empty() {
-                    c.compatible_exe = Some(PathBuf::from(path));
-                }
-            }
             // NoControlUpgrade=1 means DON'T upgrade
             "NoControlUpgrade" => c.upgrade_controls = !parse_bool(value),
             "RemoveUnusedControlInfo" => c.remove_unused_control_info = parse_bool(value),
@@ -736,6 +744,49 @@ fn parse_object(value: &str, line: usize) -> Option<ObjectReference> {
         .or_else(|| parts.get(3).map(|p| p.trim().to_string()))
         .unwrap_or_default();
     Some(ObjectReference { guid, version, filename, line })
+}
+
+impl CompatibilitySettings {
+    /// `CompatibleMode` 1 is project and 2 binary compatibility; any other number is none.
+    /// A file without it asks for binary compatibility when it names a compatible file and has
+    /// a `VersionCompatible32` other than zero, and for none otherwise.
+    fn resolve_mode(&mut self) {
+        let number = match (&self.mode_setting, &self.version_compatible_setting) {
+            (Some(mode), _) => leading_number(mode),
+            (None, Some(version))
+                if self.compatible_exe_setting.is_some() && leading_number(version) != 0 =>
+            {
+                2
+            }
+            _ => 0,
+        };
+        self.mode = match number {
+            1 => CompatibilityMode::Project,
+            2 => CompatibilityMode::Binary,
+            _ => CompatibilityMode::NoCompatibility,
+        };
+    }
+}
+
+/// The number at the start of a setting: blanks, a sign, then digits; 0 without digits.
+fn leading_number(text: &str) -> i32 {
+    let text = text.trim_start_matches([' ', '\t', '\n', '\r', '\x0b', '\x0c']);
+    let (negative, digits) = match text.as_bytes().first() {
+        Some(b'-') => (true, &text[1..]),
+        Some(b'+') => (false, &text[1..]),
+        _ => (false, text),
+    };
+    let value = digits
+        .bytes()
+        .take_while(u8::is_ascii_digit)
+        .fold(0i32, |value, digit| {
+            value.wrapping_mul(10).wrapping_add(i32::from(digit - b'0'))
+        });
+    if negative {
+        value.wrapping_neg()
+    } else {
+        value
+    }
 }
 
 /// Remove surrounding quotes from a string

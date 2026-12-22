@@ -8,7 +8,8 @@ use super::imports::{guid_key, ImportRequest, ImportResolver, ImportedType};
 use super::names::*;
 use msft_typelib::{ConstValue, FuncRecord, ResolvedHreftype, TypeDescription, TypeInfoEntry, TypeKind, TypeLib};
 use vb6_engine::session::{
-    Library, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType, LibraryTypeKind,
+    Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
+    LibraryTypeKind, StoredDefault,
 };
 
 const FUNCFLAG_FRESTRICTED: u32 = 0x1;
@@ -303,7 +304,7 @@ impl Reader<'_, '_> {
             let (type_name, by_ref) = self.param_type(p.datatype());
             let optional = flags & PARAMFLAG_FOPT != 0;
             let default = if flags & PARAMFLAG_FHASDEFAULT != 0 {
-                f.default_value_offset(i).and_then(|o| default_constant(self.lib, o)).and_then(|v| default_text(&v))
+                f.default_value_offset(i).and_then(|o| default_constant(self.lib, o)).and_then(|v| default_value(&v))
             } else {
                 None
             };
@@ -426,6 +427,8 @@ pub(crate) fn default_constant<'v>(lib: &'v TypeLib<'_>, offs_value: i32) -> Opt
         match vt {
             4 => return Some(ConstValue::R4(f32::from_bits(bits))),
             5 => return Some(ConstValue::R8(f64::from_bits(bits as u64))),
+            // The only object value there is: `Nothing`.
+            VT_DISPATCH | VT_UNKNOWN => return Some(ConstValue::Raw { vt, bits: bits as i32 }),
             _ if !INLINE_VTS.contains(&vt) => return None,
             _ => {}
         }
@@ -453,8 +456,9 @@ fn integer_of(value: &ConstValue<'_>) -> Option<i64> {
     })
 }
 
-/// A parameter's default value as VB source text.
-fn default_text(value: &ConstValue<'_>) -> Option<String> {
+/// A parameter's default value.
+fn default_value(value: &ConstValue<'_>) -> Option<LibraryDefault> {
+    let stored = |value| Some(LibraryDefault::Stored(value));
     Some(match value {
         ConstValue::Bstr(bytes) => {
             let (text, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
@@ -464,9 +468,13 @@ fn default_text(value: &ConstValue<'_>) -> Option<String> {
         ConstValue::Bool(b) => (if *b { "True" } else { "False" }).to_string(),
         ConstValue::R4(n) => n.to_string(),
         ConstValue::R8(n) => n.to_string(),
+        ConstValue::Cy(n) => return stored(StoredDefault::Currency(*n)),
+        ConstValue::Date(days) => return stored(StoredDefault::Date(days.to_bits())),
+        ConstValue::Raw { vt: VT_DISPATCH | VT_UNKNOWN, bits: 0 } => return stored(StoredDefault::Nothing {}),
         ConstValue::Empty | ConstValue::Null => return None,
         other => integer_of(other)?.to_string(),
-    })
+    }
+    .into())
 }
 
 /// The type `index` of `data`'s library as another library sees it: an alias stands for what it

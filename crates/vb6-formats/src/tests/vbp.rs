@@ -83,7 +83,10 @@ CondComp="DEBUG=1"
 
     let vbp = VbpFile::parse_content(Path::new("C:\\Projects\\Test.vbp"), content).unwrap();
 
-    assert_eq!(vbp.compilation.compilation_type, CompilationType::NativeCode);
+    assert_eq!(
+        vbp.compilation.compilation_type,
+        CompilationType::NativeCode
+    );
     assert_eq!(
         vbp.compilation.optimization_type,
         OptimizationType::FavorSmallCode
@@ -168,6 +171,90 @@ ServerSupportFiles=-1
     assert!(!vbp.compatibility.upgrade_controls); // NoControlUpgrade=1 means don't upgrade
     assert!(vbp.compatibility.remove_unused_control_info);
     assert!(vbp.compatibility.server_support_files);
+}
+
+/// Mode, compatible file and the three settings as written.
+fn compatibility(lines: &str) -> (CompatibilityMode, Option<PathBuf>, [Option<String>; 3]) {
+    let content = format!("Type=OleDll\n{lines}");
+    let c = VbpFile::parse_content(Path::new("C:\\Projects\\Test.vbp"), &content)
+        .unwrap()
+        .compatibility;
+    (
+        c.mode,
+        c.compatible_exe,
+        [
+            c.mode_setting,
+            c.compatible_exe_setting,
+            c.version_compatible_setting,
+        ],
+    )
+}
+
+fn text(value: &str) -> Option<String> {
+    Some(value.to_string())
+}
+
+#[test]
+fn test_compatible_mode_numbers() {
+    use CompatibilityMode::{Binary, NoCompatibility, Project};
+    for (written, mode) in [
+        ("\"0\"", NoCompatibility),
+        ("\"1\"", Project),
+        ("\"2\"", Binary),
+        ("2", Binary),
+        ("\" +1x\"", Project),
+        ("\"3\"", NoCompatibility),
+        ("\"-1\"", NoCompatibility),
+        ("\"Binary\"", NoCompatibility),
+        ("", NoCompatibility),
+    ] {
+        let expected = (mode, None, [text(written.trim_matches('"')), None, None]);
+        assert_eq!(
+            compatibility(&format!("CompatibleMode={written}")),
+            expected,
+            "{written}"
+        );
+    }
+}
+
+#[test]
+fn test_compatibility_without_a_mode() {
+    use CompatibilityMode::{Binary, NoCompatibility};
+    let file = Some(PathBuf::from("a.dll"));
+    assert_eq!(
+        compatibility(""),
+        (NoCompatibility, None, [None, None, None])
+    );
+    assert_eq!(
+        compatibility("CompatibleEXE32=\"a.dll\""),
+        (NoCompatibility, file.clone(), [None, text("a.dll"), None])
+    );
+    assert_eq!(
+        compatibility("VersionCompatible32=\"1\""),
+        (NoCompatibility, None, [None, None, text("1")])
+    );
+    assert_eq!(
+        compatibility("CompatibleEXE32=\"a.dll\"\nVersionCompatible32=\"0\""),
+        (
+            NoCompatibility,
+            file.clone(),
+            [None, text("a.dll"), text("0")]
+        )
+    );
+    assert_eq!(
+        compatibility("VersionCompatible32=\"1\"\nCompatibleEXE32=\"a.dll\""),
+        (Binary, file.clone(), [None, text("a.dll"), text("1")])
+    );
+    // An empty path still counts as naming one.
+    assert_eq!(
+        compatibility("CompatibleEXE32=\"\"\nVersionCompatible32=\"1\""),
+        (Binary, None, [None, text(""), text("1")])
+    );
+    // A mode, when present, is what counts.
+    assert_eq!(
+        compatibility("compatiblemode=\"0\"\ncompatibleexe32=\"a.dll\"\nversioncompatible32=\"1\""),
+        (NoCompatibility, file, [text("0"), text("a.dll"), text("1")])
+    );
 }
 
 #[test]

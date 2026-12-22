@@ -227,3 +227,72 @@ pub fn on_type(calls: &[LibraryCall], ty: usize) -> Vec<TypeCall> {
         })
         .collect()
 }
+
+#[allow(dead_code)]
+fn put(out: &mut Vec<u8>, values: &[u32]) {
+    values.iter().for_each(|v| out.extend(v.to_le_bytes()));
+}
+
+#[allow(dead_code)]
+/// A PE image with one section, `.rsrc`, holding the resources (type name, data), each
+/// numbered 1 in the neutral language.
+pub fn image(resources: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    const RVA: u32 = 0x1000;
+    const RAW: usize = 0x200;
+    let count = resources.len();
+    // Directories: the root, then for each type its names and languages, then its data entry.
+    let root_size = 16 + 8 * count;
+    let per_type = 24 + 24 + 16;
+    let names_at = root_size + per_type * count;
+    let mut names = Vec::new();
+    let mut name_offsets = Vec::new();
+    for (name, _) in resources {
+        name_offsets.push(names_at + names.len());
+        names.extend((name.encode_utf16().count() as u16).to_le_bytes());
+        name.encode_utf16().for_each(|c| names.extend(c.to_le_bytes()));
+    }
+    let mut data_at = (names_at + names.len() + 3) & !3;
+    let directory = |out: &mut Vec<u8>, named: u16, numbered: u16| {
+        put(out, &[0, 0, 0]);
+        out.extend(named.to_le_bytes());
+        out.extend(numbered.to_le_bytes());
+    };
+    let mut section = Vec::new();
+    directory(&mut section, count as u16, 0);
+    for (index, offset) in name_offsets.iter().enumerate() {
+        put(&mut section, &[*offset as u32 | 0x8000_0000, (root_size + per_type * index) as u32 | 0x8000_0000]);
+    }
+    let mut blobs = Vec::new();
+    for (index, (_, data)) in resources.iter().enumerate() {
+        let at = root_size + per_type * index;
+        directory(&mut section, 0, 1);
+        put(&mut section, &[1, (at + 24) as u32 | 0x8000_0000]);
+        directory(&mut section, 0, 1);
+        put(&mut section, &[0, (at + 48) as u32]);
+        put(&mut section, &[RVA + data_at as u32, data.len() as u32, 0, 0]);
+        blobs.push((data_at, data));
+        data_at = (data_at + data.len() + 3) & !3;
+    }
+    section.extend(names);
+    for (at, data) in blobs {
+        section.resize(at, 0);
+        section.extend(data.iter());
+    }
+
+    let mut file = vec![0; RAW];
+    file[..2].copy_from_slice(b"MZ");
+    file[0x3C] = 0x40;
+    file[0x40..0x44].copy_from_slice(b"PE\0\0");
+    file[0x46] = 1; // one section
+    file[0x54] = 224; // size of the optional header
+    let optional = 0x58;
+    file[optional..optional + 2].copy_from_slice(&0x10bu16.to_le_bytes());
+    file[optional + 112..optional + 116].copy_from_slice(&RVA.to_le_bytes());
+    let header = optional + 224;
+    file[header..header + 5].copy_from_slice(b".rsrc");
+    for (at, value) in [(8, section.len()), (12, RVA as usize), (16, section.len()), (20, RAW)] {
+        file[header + at..header + at + 4].copy_from_slice(&(value as u32).to_le_bytes());
+    }
+    file.extend(section);
+    file
+}

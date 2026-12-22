@@ -355,7 +355,7 @@ impl Exporter<'_> {
                     // ByRef is the default; a ParamArray is always by reference.
                     by_ref: !f.by_val,
                     optional: f.optional,
-                    default: default.map(|d| self.expr_text(d)),
+                    default: default.map(|d| self.expr_text(d).into()),
                     param_array: f.param_array,
                 })
             })

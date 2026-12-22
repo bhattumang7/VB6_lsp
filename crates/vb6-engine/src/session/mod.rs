@@ -43,8 +43,8 @@ pub use external::ExternalTarget;
 pub use folding::FoldRange;
 pub use forms::{form_controls, form_controls_from_bytes, FormControl};
 pub use library::{
-    Instancing, Library, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
-    LibraryTypeKind, ProjectKind, SessionConfig,
+    Instancing, Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
+    LibraryTypeKind, ProjectKind, SessionConfig, StoredDefault,
 };
 pub use line_index::{LineIndex, Position, Range};
 pub use module_index::{ExternalRef, ModuleIndex};

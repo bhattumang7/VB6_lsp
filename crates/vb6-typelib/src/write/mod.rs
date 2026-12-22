@@ -13,6 +13,7 @@ mod member_compat;
 mod members;
 mod msft;
 mod project;
+mod project_build;
 mod signatures;
 
 pub use build::{build_library, BuildError};
@@ -23,4 +24,5 @@ pub use earlier::*;
 pub use member_compat::*;
 pub use msft::{write_msft, MsftError};
 pub use project::*;
+pub use project_build::*;
 pub use signatures::*;
