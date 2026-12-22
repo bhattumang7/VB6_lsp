@@ -1,4 +1,4 @@
-//! The product's command line, as far as building goes.
+//! The command line, as far as building goes.
 
 use crate::settings::Edition;
 

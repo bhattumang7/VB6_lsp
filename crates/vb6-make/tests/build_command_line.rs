@@ -1,4 +1,4 @@
-//! The arguments of the product's command line.
+//! The arguments of the command line.
 
 use vb6_make::build::{parse_command_line, ArgumentError, CommandLine, CommandLineError, Mode};
 use vb6_make::settings::Edition;

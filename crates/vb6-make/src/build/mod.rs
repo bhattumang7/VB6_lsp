@@ -29,14 +29,14 @@ pub struct BuildInput {
     pub environment: BuildEnvironment,
     /// The conditional compilation constants named on the command line.
     pub conditional_constants: Option<String>,
-    /// The product's default application icon, as the content of an icon file.
+    /// The default application icon, as the content of an icon file.
     pub default_icon: Vec<u8>,
     pub language: Language,
     /// The code page of the project's files and of every name in the program.
     pub code_page: &'static Encoding,
     pub code_page_id: u16,
     pub lcid: u32,
-    /// The language of the product's development environment, which the version
+    /// The language of the development environment, which the version
     /// resource is written in.
     pub environment_language: u16,
     /// The identifier made for this build, if one could be made.
@@ -54,16 +54,19 @@ pub fn build(input: &BuildInput) -> Result<PathBuf, BuildError> {
     project.check_parts(&settings, input.environment.edition)?;
     let modules = project.modules(input, &settings)?;
 
-    let startup = project::startup(&modules)?;
-    let facts = SourceFacts { has_sub_main: startup.is_some(), ..SourceFacts::default() };
+    // A failed look for `Sub Main` is reported after the other reasons to refuse.
+    let lookup = match settings.startup {
+        Startup::Nothing => Ok(None),
+        Startup::SubMain | Startup::Form(_) => project::startup(&project.file.name, &modules),
+    };
+    let has_sub_main = !matches!(lookup, Ok(None));
+    let facts = SourceFacts { has_sub_main, ..SourceFacts::default() };
     let options = build_options(&project.file, &input.project_path, &settings, &facts, &input.environment)
         .map_err(|error| BuildError::Write { path: input.project_path.clone(), error })?
         .map_err(BuildError::Rejected)?;
-    // A program that starts with a form names no `Sub Main`.
-    let sub_main = match settings.startup {
-        Startup::SubMain => startup,
-        Startup::Form(_) | Startup::Nothing => None,
-    };
+    // A project here has no forms, so a startup setting naming one names
+    // nothing and the program starts with `Sub Main`.
+    let sub_main = lookup?;
     let title = application_title(&input.project_path, &settings);
     let image = program::make(input, &project, &settings, &options, &title, &modules, sub_main)?;
     fs::write(&options.output, image)

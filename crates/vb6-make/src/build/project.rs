@@ -170,29 +170,78 @@ impl Project {
     }
 }
 
-/// The module and spelling of the `Sub Main` a program can start with.
-pub(super) fn startup(modules: &[Module]) -> Result<Option<String>, BuildError> {
-    let mut found = None;
-    for module in modules {
-        for procedure in &module.declarations.procs {
-            let name = module.context.sym_name(procedure.sym_id as usize);
-            let kind = match procedure.kind {
-                ProcKind::Sub => ProcedureKind::Sub,
-                ProcKind::Function => ProcedureKind::Function,
-                ProcKind::PropGet => ProcedureKind::PropertyGet,
-                ProcKind::PropLet => ProcedureKind::PropertyLet,
-                ProcKind::PropSet => ProcedureKind::PropertySet,
-            };
-            if !is_startup_procedure(name, kind, procedure.params.len()) {
-                continue;
+/// What one standard module declares under the name `Main`.
+enum Named {
+    /// A variable or a constant, with its spelling.
+    Value(String),
+    /// A `Sub` or a `Function`, with its spelling.
+    Procedure { spelling: String, starts: bool, declared: bool },
+}
+
+fn is_main_name(name: &str) -> bool {
+    is_startup_procedure(name, ProcedureKind::Sub, 0)
+}
+
+/// What a module declares as `Main`, whether it is `Public` or `Private`.
+fn named_main(module: &Module) -> Result<Option<Named>, BuildError> {
+    let spelled = |sym: u32| module.context.sym_name(sym as usize);
+    let mut values = module.declarations.module_vars.iter().map(|v| spelled(v.sym_id));
+    if let Some(value) = values.find(|name| is_main_name(name)) {
+        return Ok(Some(Named::Value(value.to_owned())));
+    }
+    let mut procedure = None;
+    let mut property = false;
+    for found in module.declarations.procs.iter().filter(|p| is_main_name(spelled(p.sym_id))) {
+        let spelling = spelled(found.sym_id).to_owned();
+        match found.kind {
+            ProcKind::Sub | ProcKind::Function => {
+                if procedure.is_some() {
+                    return Err(BuildError::AmbiguousName(spelling));
+                }
+                procedure = Some(Named::Procedure {
+                    spelling,
+                    starts: found.kind == ProcKind::Sub && found.params.is_empty(),
+                    // A `Declare` statement has no body.
+                    declared: found.body == u32::MAX,
+                });
             }
-            if !procedure.is_public || found.is_some() {
-                refuse(Unsupported::SubMain, module.name.clone())?;
-            }
-            found = Some(module.name.clone());
+            ProcKind::PropGet | ProcKind::PropLet | ProcKind::PropSet => property = true,
         }
     }
-    Ok(found)
+    if procedure.is_none() && property {
+        return Err(BuildError::InvalidUseOfProperty);
+    }
+    Ok(procedure)
+}
+
+/// The module whose `Sub Main` a program starts with, or `None` if it has none.
+///
+/// `Main` must not name a module or the project. Every standard module is then
+/// looked through, in order: only one of them may declare the name, and it
+/// starts the program if that is a `Sub` without parameters.
+pub(super) fn startup(project_name: &str, modules: &[Module]) -> Result<Option<String>, BuildError> {
+    if is_main_name(project_name) || modules.iter().any(|m| is_main_name(&m.name)) {
+        return Err(BuildError::MainNameTaken);
+    }
+    let mut found: Option<(Named, &str)> = None;
+    for module in modules {
+        let Some(named) = named_main(module)? else {
+            continue;
+        };
+        if found.is_some() {
+            let (Named::Value(spelling) | Named::Procedure { spelling, .. }) = named;
+            return Err(BuildError::AmbiguousName(spelling));
+        }
+        found = Some((named, &module.name));
+    }
+    match found {
+        Some((Named::Value(_), _)) => Err(BuildError::MainNameTaken),
+        Some((Named::Procedure { declared: true, starts: true, .. }, module)) => {
+            Err(BuildError::Unsupported { part: Unsupported::DeclaredSubMain, name: module.into() })
+        }
+        Some((Named::Procedure { starts: true, .. }, module)) => Ok(Some(module.to_owned())),
+        Some((Named::Procedure { .. }, _)) | None => Ok(None),
+    }
 }
 
 #[cfg(test)]

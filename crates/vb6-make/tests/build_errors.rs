@@ -63,8 +63,6 @@ fn parts_not_built_yet_are_named() {
     }
     let native = refused("native", &PCODE.replace("CompilationType=-1", "CompilationType=0"), MAIN);
     assert!(matches!(native, BuildError::Unsupported { part: Unsupported::NativeCode, .. }));
-    let private = refused("private", PCODE, "Private Sub Main()\nEnd Sub\n");
-    assert!(matches!(private, BuildError::Unsupported { part: Unsupported::SubMain, ref name } if name == "Module1"));
 }
 
 #[test]

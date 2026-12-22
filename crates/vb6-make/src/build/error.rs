@@ -30,8 +30,8 @@ pub enum Unsupported {
     LinkSwitches,
     /// Writing the project file back with the next revision number.
     AutoIncrement,
-    /// A startup `Sub Main` that is private, or more than one of them.
-    SubMain,
+    /// A `Declare` statement named `Main` for the program to start with.
+    DeclaredSubMain,
 }
 
 #[derive(Debug)]
@@ -41,6 +41,12 @@ pub enum BuildError {
     Unsupported { part: Unsupported, name: String },
     Read { path: PathBuf, error: io::Error },
     ProjectFile(ProjectFileError),
+    /// `Main` names a module, the project, a variable or a constant.
+    MainNameTaken,
+    /// `Main` is a property.
+    InvalidUseOfProperty,
+    /// The name is declared more than once.
+    AmbiguousName(String),
     /// The project's own conditional compilation arguments cannot be read.
     ConditionalConstants,
     /// A module has errors: their codes and the offsets they are at.
@@ -59,8 +65,14 @@ pub enum BuildError {
 impl BuildError {
     /// The text the command line build reports, for the failures whose text is known.
     pub fn message(&self) -> Option<String> {
-        let BuildError::Rejected(rejection) = self else {
-            return None;
+        let rejection = match self {
+            BuildError::Rejected(rejection) => rejection,
+            BuildError::MainNameTaken => {
+                return Some("Main can't be module, type, project, or form name".into())
+            }
+            BuildError::InvalidUseOfProperty => return Some("Invalid use of property".into()),
+            BuildError::AmbiguousName(name) => return Some(format!("Ambiguous name detected: {name}")),
+            _ => return None,
         };
         let with_path = |text: &str, path: &PathBuf| format!("{text}: '{}'", path.display());
         Some(match rejection {
@@ -90,6 +102,10 @@ impl fmt::Display for BuildError {
         }
         match self {
             BuildError::Rejected(_) => f.write_str("no licensed edition"),
+            // These have a message.
+            BuildError::MainNameTaken
+            | BuildError::InvalidUseOfProperty
+            | BuildError::AmbiguousName(_) => Ok(()),
             BuildError::Unsupported { part, name } => write!(f, "not supported yet: {part:?} {name}"),
             BuildError::Read { path, error } => write!(f, "cannot read {}: {error}", path.display()),
             BuildError::ProjectFile(error) => write!(f, "{error:?}"),
