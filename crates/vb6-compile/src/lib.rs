@@ -5,6 +5,7 @@ mod class_method;
 mod class_object;
 mod compile;
 mod constants;
+mod declare;
 mod literals;
 mod local_order;
 mod module_data;

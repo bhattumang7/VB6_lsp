@@ -24,12 +24,6 @@ fn module() -> String {
 }
 
 #[test]
-fn a_declare_statement() {
-    let source = parse("Module1", "Declare Sub Beep Lib \"kernel32\" ()\n");
-    assert_eq!(unsupported(refused(&source, |_| {})), Unsupported::Declare { module: module() });
-}
-
-#[test]
 fn a_module_that_states_binary_comparison_compiles_like_one_that_does_not() {
     let stated = parse("Module1", "Option Compare Binary\nSub S()\nEnd Sub\n");
     let silent = parse("Module1", "Sub S()\nEnd Sub\n");

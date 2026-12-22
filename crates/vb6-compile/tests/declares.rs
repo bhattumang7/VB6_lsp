@@ -1,0 +1,166 @@
+//! The records of `Declare` statements.
+
+mod common;
+
+use common::*;
+use vb6_compile::{CompileError, Unsupported};
+
+fn compiled(modules: &[(&'static str, &str)]) -> Result<Object, CompileError> {
+    let sources: Vec<Source> = modules.iter().map(|(name, text)| parse(name, text)).collect();
+    compile(project(sources.iter().map(Source::module).collect())).map(|bytes| read(&bytes))
+}
+
+fn refusal(modules: &[(&'static str, &str)]) -> Unsupported {
+    match compiled(modules) {
+        Err(CompileError::Unsupported(part)) => part,
+        Err(other) => panic!("{other:?}"),
+        Ok(_) => panic!("compiled"),
+    }
+}
+
+/// The relocations of the code section that start inside `range`.
+fn pointers(object: &Object, range: std::ops::Range<u32>) -> Vec<(u32, &str)> {
+    let mut all = relocations(object.section(".text"));
+    all.retain(|(at, _)| range.contains(at));
+    all
+}
+
+fn spelling(name: &str) -> Unsupported {
+    Unsupported::DeclareSpelling { name: name.to_owned() }
+}
+
+#[test]
+fn imports_by_name_and_ordinal_have_records_without_being_called() {
+    let object = compiled(&[(
+        "Module1",
+        "Declare Sub Beep Lib \"kernel32\" ()\n\
+         Declare Function Tick Lib \"kernel32\" Alias \"#5\" () As Long\n\
+         Declare Sub Other Lib \"kernel32\" Alias \"Beep\" ()\n\
+         Sub S()\nEnd Sub\n",
+    )])
+    .unwrap();
+    let text = object.section(".text");
+
+    // The external table: the latest record first. `Other` imports what `Beep` does.
+    assert_eq!(text.data[0x18..0x28], hex("07 00 00 00 00 00 00 00  07 00 00 00 00 00 00 00"));
+    assert_eq!(pointers(&object, 0x18..0x28), [(0x1C, ".text+0x164"), (0x24, ".text+0x130")]);
+    // Four slots, three of them `Declare` statements.
+    assert_eq!(text.data[0x48..0x4A], hex("04 00"));
+    let expected = joined(&[
+        // The library and the function name, each a length, the bytes and a zero.
+        (0x00, hex("09 00 00 00 | 6b 65 72 6e 65 6c 33 32 00 00 00 00")),
+        (0x10, hex("05 00 00 00 | 42 65 65 70 00 00 00 00")),
+        // Library, name, ordinal, flags (bound to the stub), cache, then the stub.
+        (0x1C, hex("00 00 00 00  00 00 00 00  00 00 04 00  00 00 00 00  00 00 00 00")),
+        (0x30, vec![0; 4]),
+        (0x34, hex("a1 00 00 00 00 0b c0 74 02 ff e0 68 00 00 00 00")),
+        (0x44, hex("b8 00 00 00 00 ff d0 ff e0 00 00 00")),
+        // Ordinal 5: no name, the flag of an import by ordinal.
+        (0x50, hex("00 00 00 00  00 00 00 00  05 00 06 00  00 00 00 00  00 00 00 00")),
+        (0x64, vec![0; 4]),
+        (0x68, hex("a1 00 00 00 00 0b c0 74 02 ff e0 68 00 00 00 00")),
+        (0x78, hex("b8 00 00 00 00 ff d0 ff e0 00 00 00")),
+    ]);
+    assert_eq!(text.data[0x114..0x198], expected[..]);
+    assert_eq!(
+        pointers(&object, 0x114..0x198),
+        [
+            (0x130, ".text+0x118"),
+            (0x134, ".text+0x128"),
+            (0x13C, ".bss+0x2c4"),
+            (0x149, ".bss+0x2cc"),
+            (0x154, ".text+0x130"),
+            (0x159, ".text+0x0"),
+            (0x164, ".text+0x118"),
+            (0x170, ".bss+0x2d0"),
+            (0x17D, ".bss+0x2d8"),
+            (0x188, ".text+0x164"),
+            (0x18D, ".text+0x0"),
+        ]
+    );
+    // The count of external records.
+    assert_eq!(text.data[0x3DC..0x3E0], hex("02 00 00 00"));
+}
+
+#[test]
+fn modules_share_the_records_of_equal_imports() {
+    let one = compiled(&[("Module1", "Private Declare Sub Beep Lib \"kernel32\" ()\n")]).unwrap();
+    let two = compiled(&[
+        ("Module1", "Private Declare Sub Beep Lib \"kernel32\" ()\n"),
+        ("Module2", "Private Declare Sub Beep Lib \"kernel32\" Alias \"Beep\" ()\n"),
+    ])
+    .unwrap();
+    let stubs = |object: &Object| {
+        let data = &object.section(".text").data;
+        data.windows(5).filter(|part| *part == hex("a1 00 00 00 00")).count()
+    };
+    assert_eq!((stubs(&one), stubs(&two)), (1, 1));
+}
+
+#[test]
+fn an_alias_is_kept_as_written_whatever_the_declared_name() {
+    let object = compiled(&[(
+        "Module1",
+        "Declare Sub Sound Lib \"kernel32\" Alias \"beep\" ()\nSub Beep()\nEnd Sub\n",
+    )])
+    .unwrap();
+    let data = &object.section(".text").data;
+    assert!(data.windows(9).any(|part| part == hex("05 00 00 00 62 65 65 70 00")));
+}
+
+#[test]
+fn a_name_written_with_two_spellings_is_refused() {
+    let declare = |lib: &str| format!("Private Declare Sub Beep Lib \"{lib}\" ()\n");
+    let (lower, upper) = (declare("user32"), declare("User32"));
+    assert_eq!(refusal(&[("Module1", &lower), ("Module2", &upper)]), spelling("User32"));
+    // A variable, a module and the project named as the library but for letter case.
+    let variable = format!("{lower}Dim User32 As Long\n");
+    assert_eq!(refusal(&[("Module1", &variable)]), spelling("user32"));
+    assert_eq!(refusal(&[("Module1", &declare("module1"))]), spelling("module1"));
+    assert_eq!(refusal(&[("Module1", &declare("PROJECT1"))]), spelling("PROJECT1"));
+    // The declared name is what is imported only without an `Alias`.
+    let other = "Private Declare Sub Beep Lib \"kernel32\" ()\n";
+    let local = "Sub S()\n    Dim beep As Long\nEnd Sub\n";
+    assert_eq!(refusal(&[("Module1", other), ("Module2", local)]), spelling("Beep"));
+}
+
+#[test]
+fn the_highest_ordinal_and_the_lowest() {
+    for (alias, ordinal) in [("#0", "00 00"), ("#32767", "ff 7f")] {
+        let text = format!("Declare Sub S Lib \"a\" Alias \"{alias}\" ()\n");
+        let object = compiled(&[("Module1", &text)]).unwrap();
+        let data = &object.section(".text").data;
+        let header = joined(&[(0, vec![0; 8]), (8, hex(ordinal)), (10, hex("06 00"))]);
+        assert!(data.windows(12).any(|part| part == header), "{alias}");
+    }
+}
+
+#[test]
+fn an_ordinal_that_is_not_written_in_decimal_is_refused() {
+    let refused = Unsupported::DeclareOrdinal {
+        module: "Module1".to_owned(),
+        alias: "#&H10".to_owned(),
+    };
+    assert_eq!(refusal(&[("Module1", "Declare Sub S Lib \"a\" Alias \"#&H10\" ()\n")]), refused);
+}
+
+#[test]
+fn a_library_name_that_is_missing_or_too_long_is_refused() {
+    let refused = Unsupported::DeclareText { module: "Module1".to_owned() };
+    for library in [String::new(), "a".repeat(256)] {
+        let text = format!("Declare Sub S Lib \"{library}\" ()\n");
+        assert_eq!(refusal(&[("Module1", &text)]), refused);
+    }
+    let longest = format!("Declare Sub S Lib \"{}\" ()\n", "a".repeat(255));
+    assert!(compiled(&[("Module1", &longest)]).is_ok());
+}
+
+#[test]
+fn a_call_of_a_declared_function_is_refused_by_the_code_generator() {
+    let error = compiled(&[(
+        "Module1",
+        "Declare Sub Beep Lib \"kernel32\" ()\nSub S()\n    Beep\nEnd Sub\n",
+    )])
+    .err();
+    assert!(matches!(error, Some(CompileError::Lower { .. })), "{error:?}");
+}

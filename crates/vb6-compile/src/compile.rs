@@ -29,6 +29,7 @@ use crate::public_variable::{
     Creation, PublicMember,
 };
 use crate::scope::{Declarations, StandardModules};
+use crate::declare::{check_spellings, declarations, import, DeclareRecords};
 use crate::variable::{ClassNames, Declared, KindError, Kinds, NamedTypes, TypedModule};
 use crate::{
     instance_layout, order_locals, procedure_stub, ClassFacts, ClassIdentity, ClassModule,
@@ -95,8 +96,12 @@ pub enum Unsupported {
     InstanceTooLarge { module: String },
     /// A class module with an attribute other than those a private class has.
     ClassAttribute { module: String, attribute: String },
-    /// A `Declare` statement.
-    Declare { module: String },
+    /// A `Declare` whose `Alias` begins with `#` and is not a plain ordinal from 0 to 32767.
+    DeclareOrdinal { module: String, alias: String },
+    /// A `Declare` with no library name, or with a name longer than is supported.
+    DeclareText { module: String },
+    /// A name a `Declare` puts in the program that is also written with other letter case.
+    DeclareSpelling { name: String },
     /// A variable of a type whose frame or data entry cannot be described.
     VariableType { module: String, vba_type: VbaType },
     /// A fixed-size array whose elements take more than the language allows.
@@ -171,7 +176,7 @@ impl From<ObjectError> for CompileError {
     }
 }
 
-fn encode(name: &str, code_page: &'static Encoding) -> Result<Vec<u8>, CompileError> {
+pub(crate) fn encode(name: &str, code_page: &'static Encoding) -> Result<Vec<u8>, CompileError> {
     let (bytes, _, lossy) = code_page.encode(name);
     if lossy {
         return Err(Unsupported::Name { name: name.to_owned() }.into());
@@ -191,6 +196,7 @@ struct Shared {
     project: ArenaId,
     literals: StringLiterals,
     data: ModuleDataRecords,
+    declares: DeclareRecords,
 }
 
 /// Refuses a class module that declares anything but variables or is not a private class. Returns whether
@@ -330,6 +336,8 @@ pub fn compile_project_with_classes(
         })
         .collect();
 
+    check_spellings(&project_name, &project.modules)?;
+
     let mut builder = ObjectBuilder::new(RUNTIME_LIBRARY);
     builder.set_code_page(code_page);
     let sections = Emitter::begin_project(&mut builder);
@@ -342,6 +350,7 @@ pub fn compile_project_with_classes(
         project: first,
         literals: StringLiterals::new(first),
         data: ModuleDataRecords::new(first),
+        declares: DeclareRecords::new(first),
     };
 
     let standard: Vec<Option<&BoundModule>> = bound.iter().map(Some).collect();
@@ -522,12 +531,8 @@ fn compile_module(
     modules: &[Laid],
     place: &Place,
 ) -> Result<(ModuleEntry, ModuleOutput), CompileError> {
-    let module = || source.name.to_owned();
     let index = usize::from(place.index);
     let bound = typed[index].bound;
-    if bound.procs.iter().any(|proc| proc.body == u32::MAX) {
-        return Err(Unsupported::Declare { module: module() }.into());
-    }
     let own = &modules[usize::from(place.index)];
     let code = &own.code;
 
@@ -596,6 +601,11 @@ fn compile_module(
         }
         None => (None, data_places(code), code.data.size),
     };
+    // A `Declare` has its records whether or not anything calls it.
+    for node in declarations(source.arena, source.top) {
+        let import = import(source, node, place.code_page)?;
+        shared.declares.intern(&mut shared.arenas, import);
+    }
     // A class's public variables are described before its data entries are recorded. Their
     // names are converted first, so that a name that cannot be leaves no records.
     let members: Vec<PublicMember> =
@@ -623,9 +633,14 @@ fn compile_module(
     let mut records = Vec::new();
     let mut outputs = Vec::new();
     let mut flagged = 0;
-    for ((flags, descriptor), (proc, lowered)) in
-        procedures.into_iter().zip(bound.procs.iter().zip(&code.procs))
-    {
+    let mut procedures = procedures.into_iter();
+    for (proc, lowered) in bound.procs.iter().zip(&code.procs) {
+        // A `Declare` takes its place among the procedures and has no code.
+        if proc.body == u32::MAX {
+            slots.push(None);
+            continue;
+        }
+        let (flags, descriptor) = procedures.next().expect("a procedure for each body");
         let section = builder.add_section(SectionFlags(DATA));
         let code_len = u16::try_from(lowered.code.len().next_multiple_of(4))
             .map_err(|_| ProcedureError::TooLarge)?;
@@ -754,12 +769,11 @@ fn procedures(
     let procs = bound.procs.iter().zip(&code.procs).zip(&code.frames);
     procs
         .enumerate()
-        .map(|(index, ((_, lowered), frame))| {
-            let module = source.name.to_owned();
-            let info = match frame {
-                ProcedureFrame::Laid(info) => info,
-                ProcedureFrame::External => return Err(Unsupported::Declare { module }.into()),
-            };
+        .filter_map(|(index, ((_, lowered), frame))| match frame {
+            ProcedureFrame::Laid(info) => Some((index, lowered, info)),
+            ProcedureFrame::External => None,
+        })
+        .map(|(index, lowered, info)| {
             Ok(Procedure {
                 code: lowered.code.clone(),
                 parameters_end: info.parameters_end,
