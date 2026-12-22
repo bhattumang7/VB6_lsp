@@ -1,0 +1,283 @@
+//! Member signatures from declarations.
+
+#[allow(dead_code)]
+mod write_support;
+
+use vb6_typelib::write::*;
+use write_support::*;
+
+const I4: ProjectType = TypeDesc::Simple(3);
+const BSTR: ProjectType = TypeDesc::Simple(8);
+const OBJECT: ProjectType = TypeDesc::Simple(9);
+const VARIANT: ProjectType = TypeDesc::Simple(12);
+
+fn ptr(ty: ProjectType) -> ProjectType {
+    TypeDesc::Pointer(Box::new(ty))
+}
+
+fn array(ty: ProjectType) -> ProjectType {
+    TypeDesc::SafeArray(Box::new(ty))
+}
+
+fn class_name() -> ProjectType {
+    TypeDesc::Named(NamedType::Class("Other".into()))
+}
+
+fn by_ref(name: &str, ty: ProjectType) -> Parameter {
+    Parameter { name: name.into(), ty, passing: Passing::ByRef, optional: false, default: None, param_array: false }
+}
+
+fn by_val(name: &str, ty: ProjectType) -> Parameter {
+    Parameter { passing: Passing::ByVal, ..by_ref(name, ty) }
+}
+
+fn optional(name: &str, ty: ProjectType, default: Option<Value>) -> Parameter {
+    Parameter { optional: true, default, ..by_ref(name, ty) }
+}
+
+fn procedure(name: &str, kind: ProcedureKind, params: Vec<Parameter>) -> ProcedureDeclaration {
+    let attributes = Attributes::default();
+    ProcedureDeclaration { name: name.into(), kind, visibility: Visibility::Public, params, attributes }
+}
+
+fn variable(name: &str, ty: ProjectType, with_events: bool) -> VariableDeclaration {
+    VariableDeclaration { name: name.into(), ty, with_events, attributes: Attributes::default() }
+}
+
+fn signature(name: &str, id: i32, invoke: InvokeKind, params: Vec<(&str, Element<NamedType>)>, slot: u16) -> Member {
+    Member {
+        kind: FunctionKind::PureVirtual,
+        vtable_offset: slot,
+        ..member(name, id, invoke, params)
+    }
+}
+
+fn result(ty: ProjectType) -> Element<NamedType> {
+    element(ptr(ty), 0xa)
+}
+
+fn procedures(declared: &[ProcedureDeclaration]) -> Vec<Member> {
+    member_signatures(&[], declared, &[]).unwrap().procedures.into_iter().map(|p| p.member).collect()
+}
+
+#[test]
+fn parameters_are_described_by_passing_and_type() {
+    let declared = procedure(
+        "F",
+        ProcedureKind::Function(class_name()),
+        vec![
+            by_ref("a", I4),
+            by_val("b", BSTR),
+            by_val("c", class_name()),
+            by_ref("d", class_name()),
+            by_ref("e", array(class_name())),
+            by_ref("f", OBJECT),
+            optional("g", I4, None),
+            optional("h", BSTR, Some(Value::String("x".into()))),
+        ],
+    );
+    let expected = signature(
+        "F",
+        0x60030000,
+        InvokeKind::Method,
+        vec![
+            ("a", element(ptr(I4), 3)),
+            ("b", element(BSTR, 1)),
+            ("c", element(ptr(class_name()), 1)),
+            ("d", element(ptr(ptr(class_name())), 3)),
+            ("e", element(ptr(array(ptr(class_name()))), 3)),
+            ("f", element(ptr(OBJECT), 3)),
+            ("g", element(ptr(I4), 0x13)),
+            ("h", Element { ty: ptr(BSTR), flags: 0x33, default: Some(Value::String("x".into())) }),
+            ("", result(ptr(class_name()))),
+        ],
+        28,
+    );
+    assert_eq!(procedures(&[declared]), vec![expected]);
+}
+
+#[test]
+fn imported_objects_are_pointers_and_other_named_types_are_not() {
+    let named = |kind| TypeDesc::Named(NamedType::Imported(imported_type(kind)));
+    let host = TypeDesc::Named(NamedType::HostObject);
+    let alias = TypeDesc::Named(NamedType::ObjectAlias(imported_type(ImportedKind::Alias { of_variant: false })));
+    let record = TypeDesc::Named(NamedType::Record("R".into()));
+    let types = [
+        (named(ImportedKind::Interface), ptr(named(ImportedKind::Interface))),
+        (named(ImportedKind::DispatchInterface), ptr(named(ImportedKind::DispatchInterface))),
+        (named(ImportedKind::Enum), named(ImportedKind::Enum)),
+        (host.clone(), ptr(host)),
+        (alias.clone(), alias),
+        (record.clone(), record),
+    ];
+    for (declared, described) in types {
+        let sub = procedure("S", ProcedureKind::Sub, vec![by_val("a", declared)]);
+        let expected = signature("S", 0x60030000, InvokeKind::Method, vec![("a", element(described, 1))], 28);
+        assert_eq!(procedures(&[sub]), vec![expected]);
+    }
+}
+
+#[test]
+fn the_optional_count_is_of_trailing_variants_without_a_default() {
+    let of_variant = TypeDesc::Named(NamedType::Imported(imported_type(ImportedKind::Alias { of_variant: true })));
+    let count = |params: Vec<Parameter>| procedures(&[procedure("S", ProcedureKind::Sub, params)])[0].optional_params;
+    let variant = |name| optional(name, VARIANT, None);
+    assert_eq!(count(vec![by_ref("a", VARIANT)]), 0);
+    assert_eq!(count(vec![variant("a"), variant("b")]), 2);
+    assert_eq!(count(vec![variant("a"), optional("b", of_variant, None)]), 2);
+    assert_eq!(count(vec![variant("a"), optional("b", I4, None), variant("c")]), 1);
+    assert_eq!(count(vec![variant("a"), optional("b", VARIANT, Some(Value::Integer(2, 1)))]), 0);
+    assert_eq!(count(vec![variant("a"), by_val("value", I4)]), 1);
+    let rest = Parameter { param_array: true, ..by_ref("r", array(VARIANT)) };
+    assert_eq!(count(vec![variant("a"), rest.clone()]), -1);
+    let sub = procedure("S", ProcedureKind::Sub, vec![rest]);
+    let expected = Member {
+        optional_params: -1,
+        ..signature("S", 0x60030000, InvokeKind::Method, vec![("r", element(ptr(array(VARIANT)), 3))], 28)
+    };
+    assert_eq!(procedures(&[sub]), vec![expected]);
+}
+
+#[test]
+fn a_param_array_must_hold_variants_and_parameters_are_limited() {
+    let rest = Parameter { param_array: true, ..by_ref("r", array(I4)) };
+    let bad = procedure("S", ProcedureKind::Sub, vec![rest]);
+    assert_eq!(member_signatures(&[], &[bad], &[]), Err(SignatureError::ParamArrayNotVariant("S".into())));
+    let many = |n: usize| procedure("T", ProcedureKind::Sub, (0..n).map(|i| by_val(&format!("p{i}"), I4)).collect());
+    assert_eq!(procedures(&[many(59)])[0].params.len(), 59);
+    assert_eq!(member_signatures(&[], &[many(60)], &[]), Err(SignatureError::TooManyParameters("T".into())));
+}
+
+#[test]
+fn properties_are_numbered_first_from_the_last_and_every_procedure_takes_a_number() {
+    let hidden = |visibility, name| ProcedureDeclaration { visibility, ..procedure(name, ProcedureKind::Sub, vec![]) };
+    let declared = [
+        procedure("A", ProcedureKind::PropertyGet(I4), vec![]),
+        hidden(Visibility::Private, "P"),
+        procedure("B", ProcedureKind::PropertySet, vec![by_ref("v", OBJECT)]),
+        procedure("a", ProcedureKind::PropertyLet, vec![by_val("v", I4)]),
+        hidden(Visibility::Friend, "Q"),
+        procedure("M", ProcedureKind::Sub, vec![]),
+    ];
+    let signatures = member_signatures(&[], &declared, &[]).unwrap();
+    let got: Vec<(bool, i32, u16)> =
+        signatures.procedures.iter().map(|p| (p.public, p.member.id, p.member.vtable_offset)).collect();
+    assert_eq!(
+        got,
+        vec![
+            (true, 0x68030001, 28),
+            (false, 0x60030002, 0),
+            (true, 0x68030000, 32),
+            (true, 0x68030001, 36),
+            (false, 0x60030003, 0),
+            (true, 0x60030004, 40),
+        ]
+    );
+    assert_eq!(
+        signatures.procedures[0].member,
+        signature("A", 0x68030001, InvokeKind::PropertyGet, vec![("", result(I4))], 28)
+    );
+    assert_eq!(
+        signatures.procedures[2].member,
+        signature("B", 0x68030000, InvokeKind::PropertySet, vec![("v", element(ptr(OBJECT), 3))], 32)
+    );
+}
+
+#[test]
+fn attributes_give_ids_flags_and_help() {
+    let with = |name: &str, kind, member_id| {
+        let mut declared = procedure(name, kind, vec![]);
+        declared.attributes.member_id = member_id;
+        declared
+    };
+    let mut item = with("Item", ProcedureKind::PropertyGet(I4), Some(0));
+    item.attributes.member_flags = 0xffff;
+    item.attributes.description = Some("The item".into());
+    item.attributes.help_context = 7;
+    let declared = [
+        item,
+        with("Item", ProcedureKind::PropertyLet, Some(5)),
+        with("Item", ProcedureKind::PropertySet, None),
+        with("NewEnum", ProcedureKind::Function(I4), Some(-4)),
+        with("M", ProcedureKind::Sub, None),
+    ];
+    let signatures = procedures(&declared);
+    assert_eq!(signatures.iter().map(|m| m.id).collect::<Vec<_>>(), vec![0, 5, 5, -4, 0x60030000]);
+    assert_eq!(
+        signatures[0],
+        Member {
+            flags: 0x167c,
+            doc_string: Some("The item".into()),
+            help_context: 7,
+            ..signature("Item", 0, InvokeKind::PropertyGet, vec![("", result(I4))], 28)
+        }
+    );
+}
+
+#[test]
+fn variables_take_slots_in_declaration_order_and_are_numbered_by_list() {
+    let mut given = variable("g", I4, false);
+    given.attributes.member_id = Some(9);
+    let declared = [
+        variable("w", class_name(), true),
+        variable("a", I4, false),
+        given,
+        variable("v", VARIANT, false),
+        variable("o", class_name(), false),
+        variable("s", BSTR, false),
+    ];
+    let sub = procedure("S", ProcedureKind::Sub, vec![]);
+    let signatures = member_signatures(&declared, &[sub], &[]).unwrap();
+    let getter = |name: &str, id, ty, slot| PublicVariable {
+        getter: signature(name, id, InvokeKind::PropertyGet, vec![("", result(ty))], slot),
+    };
+    assert_eq!(signatures.with_events_variables, vec![getter("w", 0x40030004, ptr(class_name()), 28)]);
+    assert_eq!(
+        signatures.variables,
+        vec![
+            getter("a", 0x40030000, I4, 40),
+            getter("g", 9, I4, 48),
+            getter("v", 0x40030001, VARIANT, 56),
+            getter("o", 0x40030002, ptr(class_name()), 68),
+            getter("s", 0x40030003, BSTR, 80),
+        ]
+    );
+    assert_eq!(signatures.procedures[0].member.vtable_offset, 88);
+}
+
+#[test]
+fn events_are_numbered_from_one() {
+    let event = |name: &str, params| EventDeclaration { name: name.into(), params, attributes: Attributes::default() };
+    let signatures =
+        member_signatures(&[], &[], &[event("A", vec![by_val("x", I4)]), event("B", vec![])]).unwrap();
+    let expected = |name: &str, id, params| Member {
+        kind: FunctionKind::Dispatch,
+        vtable_offset: 0,
+        ..signature(name, id, InvokeKind::Method, params, 0)
+    };
+    assert_eq!(signatures.events, vec![expected("A", 1, vec![("x", element(I4, 1))]), expected("B", 2, vec![])]);
+}
+
+#[test]
+fn a_function_is_published_without_a_name_for_its_result() {
+    let function = procedure("F", ProcedureKind::Function(I4), vec![by_val("x", I4)]);
+    let mut c = class("C");
+    c.procedures = member_signatures(&[], &[function], &[]).unwrap().procedures;
+    let calls = build_library(&project(vec![c]), &mut || guid(1)).unwrap().unwrap();
+    let names: Vec<Vec<String>> = on_type(&calls, 0)
+        .into_iter()
+        .filter_map(|call| match call {
+            TypeCall::SetFunctionNames { names, .. } => Some(names),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, vec![vec!["F".to_string(), "x".to_string()]]);
+}
+
+#[test]
+#[should_panic(expected = "given its member id")]
+fn an_event_given_its_member_id_is_not_numbered_yet() {
+    let attributes = Attributes { member_id: Some(5), ..Attributes::default() };
+    let event = EventDeclaration { name: "E".into(), params: vec![], attributes };
+    let _ = member_signatures(&[], &[], &[event]);
+}

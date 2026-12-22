@@ -34,7 +34,7 @@ fn transaction_data(transaction: Transaction) -> Guid {
 }
 
 /// Whether the module is published in the library.
-fn is_public(kind: &ModuleKind) -> bool {
+pub(super) fn is_public(kind: &ModuleKind) -> bool {
     match *kind {
         ModuleKind::Class(settings) => settings.instancing != Instancing::Private,
         ModuleKind::UserControl { public, .. }
@@ -50,7 +50,7 @@ fn is_creatable(instancing: Instancing) -> bool {
 
 /// The `TYPEFLAG_*` bits of the module's coclass. Controls, property pages and user documents
 /// are never marked as creatable.
-fn coclass_flags(kind: &ModuleKind) -> u16 {
+pub(super) fn coclass_flags(kind: &ModuleKind) -> u16 {
     let bit = |set: bool, flag: u16| if set { flag } else { 0 };
     match *kind {
         ModuleKind::Class(settings) => {

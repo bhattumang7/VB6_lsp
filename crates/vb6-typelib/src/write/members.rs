@@ -18,7 +18,7 @@ enum VariableList {
     WithEvents,
 }
 
-fn is_variant(ty: &ProjectType) -> bool {
+pub(super) fn is_variant(ty: &ProjectType) -> bool {
     match ty {
         TypeDesc::Simple(VT_VARIANT) => true,
         TypeDesc::Named(NamedType::Imported(t)) => t.kind == ImportedKind::Alias { of_variant: true },
@@ -26,7 +26,7 @@ fn is_variant(ty: &ProjectType) -> bool {
     }
 }
 
-fn is_object_type(name: &NamedType) -> bool {
+pub(super) fn is_object_type(name: &NamedType) -> bool {
     match name {
         NamedType::Class(_) | NamedType::HostObject => true,
         NamedType::Imported(t) => {
@@ -37,7 +37,7 @@ fn is_object_type(name: &NamedType) -> bool {
 }
 
 /// Whether a variable of this type can be `Set`.
-fn holds_objects(ty: &ProjectType) -> bool {
+pub(super) fn holds_objects(ty: &ProjectType) -> bool {
     match ty {
         TypeDesc::Simple(vt) => *vt == VT_DISPATCH || *vt == VT_VARIANT,
         TypeDesc::Named(name) => matches!(name, NamedType::ObjectAlias(_)) || is_variant(ty) || is_object_type(name),
@@ -182,7 +182,12 @@ impl Builder<'_> {
         for procedure in class.procedures.iter().filter(|p| p.public) {
             let mut member = procedure.member.clone();
             member.kind = FunctionKind::PureVirtual;
-            self.add_function(ty, next, &member, names_of(&member))?;
+            let mut names = names_of(&member);
+            // The result of a procedure has no name.
+            if member.params.last().is_some_and(|p| p.1.flags & PARAMFLAG_FRETVAL != 0) {
+                names.truncate(member.params.len());
+            }
+            self.add_function(ty, next, &member, names)?;
             next += 1;
         }
         if class.repeat_base_members {

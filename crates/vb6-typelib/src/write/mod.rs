@@ -6,9 +6,13 @@
 
 mod build;
 mod calls;
+mod compat;
 mod members;
 mod project;
+mod signatures;
 
 pub use build::{build_library, BuildError};
 pub use calls::*;
+pub use compat::*;
 pub use project::*;
+pub use signatures::*;
