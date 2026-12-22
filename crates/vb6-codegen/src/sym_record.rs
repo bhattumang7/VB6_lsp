@@ -1,15 +1,10 @@
-//! Compiled symbol **member record** — the byte-laid record VB6 builds for each
-//! module procedure during declaration, and that the call emitter reads back to
-//! decide a call's convention.
+//! Compiled symbol **member record**: built for each module procedure during
+//! declaration and read by the call emitter to decide a call's convention.
 //!
-//! VB6 keeps these in the module's symbol heap as fixed 0x40-byte records,
-//! addressed by byte offset (distinct from the 40-byte *expression* nodes in
-//! [`crate::node`]). The declaration compiler writes them; the call-site emitter
-//! reads `+0x3a` (convention kind), `+0x01`/`+0x3d` (by-reference mode) and
-//! `+0x30` (the member-dispatch id emitted as the call's trailing word).
-//!
-//! Only the fields the call path uses are modelled here; the record is the full
-//! 0x40 bytes so offsets match the source records exactly.
+//! The records live in the module's symbol heap, addressed by byte offset
+//! (distinct from the *expression* nodes in [`crate::node`]). They carry the
+//! convention kind, the by-reference mode and the member dispatch id emitted as
+//! a call's trailing word. Only the fields the call path uses are modelled.
 
 /// A compiled member record (0x40 bytes), byte-addressed like the source.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,9 +82,8 @@ impl MemberRecord {
     }
 }
 
-/// The callee's compiled type-info descriptor, as the call emitter sees it
-/// (`node[4]+0x14`). Its discriminator selects how the convention kind and
-/// by-reference mode are read.
+/// The callee's type information as the call emitter sees it. Its discriminator
+/// selects how the convention kind and by-reference mode are read.
 #[derive(Clone, Copy, Debug)]
 pub enum CalleeTypeInfo<'a> {
     /// Discriminator 1: a type-library item. Its kind is not implemented.

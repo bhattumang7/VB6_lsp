@@ -9,9 +9,7 @@
 //! attribute word).
 
 /// Set the node's low-6-bit form to `mask`, and - when the result is the `0x1d`
-/// form - copy `word[0]` into `+4` and stamp the follow-on opcode (`+4 = (+4 &
-/// 0xe5) | 0x25`).
-/// 0x25`).
+/// form - copy the first word into the second and stamp the follow-on opcode.
 pub fn toggle_bitfield(node: &mut [u8], mask: u8) {
     let b = ((mask ^ node[0]) & 0x3f) ^ node[0];
     node[0] = b;
@@ -31,7 +29,7 @@ fn has_secondary_flag_slot(node: &[u8]) -> bool {
 
 /// Set or clear bit `0x08` of the node's type-class nibble at `+1` (and at `+5`
 /// for a `0x1d`-form node).
-pub fn set_type_flag4(node: &mut [u8], set: bool) {
+pub fn set_class_flag(node: &mut [u8], set: bool) {
     let bit = (set as u8) << 3;
     if has_secondary_flag_slot(node) {
         node[5] = bit | (node[5] & 0xf7);
@@ -59,7 +57,7 @@ pub fn toggle_type_flag(node: &mut [u8], enable: u8) {
 /// type-library slot and are not implemented.
 pub fn process_type3_simple(type_node: &mut [u8], n_type_op: i32) -> Result<(), i32> {
     // *(u16)(node+2) &= 0xf2ff
-    let mut w = read_word2(type_node) & 0xf2ff;
+    let mut w = read_high_word(type_node) & 0xf2ff;
     match n_type_op {
         8 => {
             // pParam4 == 0xffff path only (no slot container).
@@ -87,7 +85,7 @@ pub fn process_type3_simple(type_node: &mut [u8], n_type_op: i32) -> Result<(), 
             w |= 0x80;
         }
     }
-    write_word2(type_node, w);
+    write_high_word(type_node, w);
     Ok(())
 }
 
@@ -111,11 +109,11 @@ pub fn build_inline_type_node(type_word: u16) -> u32 {
     u32::from_le_bytes([node[0], node[1], node[2], node[3]])
 }
 
-fn read_word2(node: &[u8]) -> u16 {
+fn read_high_word(node: &[u8]) -> u16 {
     u16::from_le_bytes([node[2], node[3]])
 }
 
-fn write_word2(node: &mut [u8], v: u16) {
+fn write_high_word(node: &mut [u8], v: u16) {
     node[2] = (v & 0xff) as u8;
     node[3] = (v >> 8) as u8;
 }

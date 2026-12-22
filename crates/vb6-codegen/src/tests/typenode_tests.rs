@@ -1,7 +1,7 @@
 //! Tests for the type-node flag mutators ([`crate::typenode`]).
 
 use crate::typenode::{
-    build_inline_type_node, process_type3_simple, set_type_flag4, toggle_bitfield, toggle_type_flag,
+    build_inline_type_node, process_type3_simple, set_class_flag, toggle_bitfield, toggle_type_flag,
 };
 
 #[test]
@@ -24,21 +24,21 @@ fn toggle_bitfield_non_0x1d_leaves_follow_on_untouched() {
 }
 
 #[test]
-fn set_type_flag4_sets_bit3_on_byte1_only_for_plain_node() {
+fn set_class_flag_sets_bit3_on_byte1_only_for_plain_node() {
     let mut node = [0u8; 8]; // +0 == 0, not the 0x1d form
-    set_type_flag4(&mut node, true);
+    set_class_flag(&mut node, true);
     assert_eq!(node[1], 0x08);
     assert_eq!(node[5], 0x00); // secondary slot untouched
-    set_type_flag4(&mut node, false);
+    set_class_flag(&mut node, false);
     assert_eq!(node[1], 0x00);
 }
 
 #[test]
-fn set_type_flag4_updates_secondary_slot_for_0x1d_node() {
+fn set_class_flag_updates_secondary_slot_for_0x1d_node() {
     let mut node = [0u8; 8];
     node[0] = 0x1d; // 0x1d form
     node[4] = 0x00; // low6 != 0x25 → secondary slot live
-    set_type_flag4(&mut node, true);
+    set_class_flag(&mut node, true);
     assert_eq!(node[1], 0x08);
     assert_eq!(node[5], 0x08);
 }

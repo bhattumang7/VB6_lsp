@@ -11,6 +11,11 @@ use crate::NameRecords;
 const PROJECT_MODULE: u32 = 0x1;
 /// The descriptor flag of a module whose code is compiled completely.
 const FULLY_COMPILED: u32 = 0x1_0000;
+/// The descriptor flag of a module that has the optional part of the object information.
+const OBJECT_MODULE: u32 = 0x2;
+/// The descriptor flag of an option that a class module has from the time it is added to a
+/// project, and a standard module does not.
+const CLASS_OPTION: u32 = 0x10_0000;
 /// The table's flag word: the option bit and the identifier bit, which is always set.
 const TABLE_OPTION: u16 = 4;
 const TABLE_HAS_ID: u16 = 8;
@@ -56,6 +61,12 @@ impl ModuleOption {
             ModuleOption::DatabaseCompare => 0x100,
         }
     }
+}
+
+/// The descriptor flags of a class module: one that is private to its project, is not
+/// persistable and takes no part in transactions.
+pub fn class_descriptor_flags(option: ModuleOption) -> u32 {
+    PROJECT_MODULE | OBJECT_MODULE | FULLY_COMPILED | CLASS_OPTION | option.flags()
 }
 
 /// The data a module's `Static` locals live in.

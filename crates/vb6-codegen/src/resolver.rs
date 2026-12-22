@@ -20,7 +20,7 @@ use crate::tables::{
 /// `type_desc` is an arena reference. A fixed-size descriptor (`word[0] == 4`)
 /// carries its byte size in the low half of `word[4]`; any other kind — or a
 /// null reference — has no fixed size and yields the `0xffff_ffff` sentinel.
-pub(crate) fn get_type_size3(arena: &NodeArena, type_desc: u32) -> u32 {
+pub(crate) fn fixed_type_size(arena: &NodeArena, type_desc: u32) -> u32 {
     if type_desc == 0 {
         return 0xffff_ffff;
     }
@@ -33,8 +33,8 @@ pub(crate) fn get_type_size3(arena: &NodeArena, type_desc: u32) -> u32 {
 }
 
 /// Whether a context node is an early-bound dispatch binding: its own kind
-/// (word `0`) is `4`, and the resolved member record's byte `+1` low 3 bits
-/// equal `4` — the same method/object-member test [`resolve_ident_ref`]'s own
+/// is `4`, and the resolved member record's class
+/// is `4` — the same method/object-member test [`resolve_ident_ref`]'s own
 /// method-binding gate uses (`rec1 & 7 == 4`), applied here to a *different*
 /// node's context/member. `member_off` is the module-records-heap byte offset
 /// of that member (supplied by the caller from its own resolved context, the
@@ -50,18 +50,14 @@ pub fn is_dispatch_binding(ctx_kind: i32, heap: &[u8], member_off: usize) -> boo
 ///   `0x04` usage flag and the `0x160000`-region marker).
 ///
 /// The descriptor kind encodes the storage class together with `by_ref`:
-/// small/8-byte types use `2 - by_ref` (→ kind 2 by-value, kind 1 by-reference),
-/// other types use `7 - by_ref` (→ kind 7 by-value, kind 6 by-reference). The
-/// type size only feeds that kind selection (the small-vs-other / size-8
-/// override) - it is not what reaches the emitted bytecode. The value-emitter's
-/// kind-1/2 opcode takes the descriptor's `+10` operand as its literal p-code
-/// operand word, which is a **frame-relative offset**, not a size. So `+10` here
-/// is the resolved reference's frame offset, supplied by the front end in
-/// `expr`'s `word[7]`. The `0x2000`-flag path (a by-value slot with an
-/// out-of-line size) marks `word6` bit 0 and stores the secondary size in
-/// `word8`. The type-library variant (`0x4000` flag with a `0x170000`-region
-/// node) needs the type-library attribute path and is not implemented.
-/// region node) needs the type-library attribute path and is gated.
+/// small/8-byte types use `2 - by_ref` (kind 2 by value, kind 1 by reference),
+/// other types use `7 - by_ref` (kind 7 by value, kind 6 by reference). The
+/// type size only feeds that selection; it does not reach the emitted bytes.
+/// The descriptor operand is the reference's **frame-relative offset** (the
+/// p-code operand word), taken from `expr`'s `word[7]`. A by-value slot with an
+/// out-of-line size (flag `0x2000`) also records the secondary size. The
+/// type-library variant (flag `0x4000` on a `0x170000`-region node) needs the
+/// type's library attributes and is not implemented.
 pub fn init_expr_descriptor(
     arena: &NodeArena,
     expr: NodeRef,
@@ -69,7 +65,7 @@ pub fn init_expr_descriptor(
     optional: bool,
 ) -> RefDescriptor {
     let e = *arena.get(expr);
-    let size = get_type_size3(arena, e.w[5]) as i16;
+    let size = fixed_type_size(arena, e.w[5]) as i16;
     let flags = e.w[1];
     let kind = if flags & 0x100 == 0 || size == 8 {
         2 - by_ref as i32
@@ -89,10 +85,9 @@ pub fn init_expr_descriptor(
             );
         }
     } else {
-        // By-value slot with an out-of-line size: mark word6 bit 0 and store the
-        // secondary size from word[6].
+        // By-value slot with an out-of-line size: mark it and store the secondary size.
         desc.word6 |= 1;
-        desc.word8 = get_type_size3(arena, e.w[6]) as u16;
+        desc.word8 = fixed_type_size(arena, e.w[6]) as u16;
     }
     if !optional {
         desc.flags1 |= 4;
@@ -103,12 +98,10 @@ pub fn init_expr_descriptor(
     desc
 }
 
-/// The compiler context object the resolver consults while classifying a
-/// binding. Only the fields the resolver reads are modelled.
+/// What the resolver reads about the context of a binding.
 ///
-/// * `kind` — the context discriminator (`*ctx`): 4/5/6 mark a member-access
-///   context that carries a member byte offset.
-/// * `member_offset` — `ctx[3]`: the member's byte offset into the symbol base.
+/// * `kind` — 4/5/6 mark a member-access context that carries a member offset.
+/// * `member_offset` — the member's byte offset into the symbol base.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct CompileContext {
     pub kind: i32,
@@ -181,8 +174,8 @@ pub fn resolver_inspects_operand(opcode: u8) -> bool {
 /// `type_map[(value_class + (member_byte1 & 7) * 3) * 2 + (op_byte1 & 7)]`.
 ///
 /// * `value_class` - the operand's value class (`0`/`1`/`2`), derived by
-///   [`expression_type2`] from the operand's p-code.
-/// * `member_byte1` - byte `+1` of the resolved member record.
+///   [`classify_member_type`] from the operand's p-code.
+/// * `member_byte1` - the class byte of the resolved member record.
 /// * `op_byte1` - the second byte of the operand's p-code opcode.
 ///
 /// Returned signed.
@@ -191,10 +184,9 @@ pub fn resolver_type_category(value_class: i32, member_byte1: u8, op_byte1: u8) 
     RT_RESOLVER_TYPE_MAP[idx as usize] as i8 as i32
 }
 
-/// Read the member record's masked `+0xc` value, used to locate where the
-/// record's operand p-code lives in the records heap. With record byte `+0` bit
-/// `0x40` set the raw `+0xc` dword is returned; otherwise its low bit is cleared
-/// (an all-but-low-bit value of `0xffff_fffe` is an internal error).
+/// Where the operand p-code of a member record lives. A record marked as holding
+/// it inline yields the stored word unchanged; otherwise the low bit of the word
+/// is cleared (a result of `0xffff_fffe` is an internal error).
 pub fn get_masked_value(record: &[u8]) -> u32 {
     let at_c = u32::from_le_bytes([record[0xc], record[0xd], record[0xe], record[0xf]]);
     if record[0] & 0x40 != 0 {
@@ -209,11 +201,8 @@ pub fn get_masked_value(record: &[u8]) -> u32 {
 }
 
 /// Resolve the byte offset, within the records heap, of the operand p-code for
-/// the member record at `record_off`. `None` is the null result (masked value
-/// `0xffff_ffff`).
-///
-/// With record byte `+0` bit `0x40` set the operand is inline at `record + 0xc`;
-/// otherwise it lives at the masked `+0xc` offset from the heap base.
+/// the member record at `record_off`, which is either inline in the record or
+/// elsewhere in the heap. `None` means there is no operand.
 pub fn resolve_attribute_pointer(heap: &[u8], record_off: usize) -> Option<usize> {
     let masked = get_masked_value(&heap[record_off..]);
     if masked == 0xffff_ffff {
@@ -226,19 +215,19 @@ pub fn resolve_attribute_pointer(heap: &[u8], record_off: usize) -> Option<usize
     }
 }
 
-/// A value class of `1` when the operand's byte `+1` has bit `0x40` set and bit
+/// A value class of `1` when the operand's second byte has bit `0x40` set and bit
 /// `0x20` clear, else `0`.
 pub fn method_flags_class(pcode: &[u8]) -> i32 {
     let f = pcode[1];
     (f & 0x40 != 0 && f & 0x20 == 0) as i32
 }
 
-/// The result of [`expression_type2`].
+/// The result of [`classify_member_type`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExpressionType {
     /// The type category written back for the caller.
     pub category: i32,
-    /// The function's own return value (`local_8`): `0` on every path reached
+    /// Status of the classification: `0` on every path reached
     /// here; a negative error / slot-resolution code only on the gated paths.
     pub code: i32,
 }
@@ -249,10 +238,10 @@ pub struct ExpressionType {
 /// The classifier resolves the record's operand p-code
 /// ([`resolve_attribute_pointer`] + [`current_expression_offset`]) and derives a
 /// value class (`0`/`1`/`2`) from that operand's opcode, then indexes
-/// [`resolver_type_category`] with the record's byte `+1` and the operand's second
+/// [`resolver_type_category`] with the record's class byte and the operand's second
 /// byte. Two deeper sub-paths are not implemented: the `0x1a` operand-skip
 /// reread, and the `0x1d` slot-type path (which reads slot descriptor tables).
-pub fn expression_type2(heap: &[u8], member_off: usize) -> ExpressionType {
+pub fn classify_member_type(heap: &[u8], member_off: usize) -> ExpressionType {
     let member_byte1 = heap[member_off + 1];
     let ptr0 = resolve_attribute_pointer(heap, member_off)
         .expect("expression type: null operand pointer for member record");
@@ -313,36 +302,31 @@ fn heap_dword(heap: &[u8], off: usize) -> u32 {
 
 /// Resolve a `0x60` name-reference node into its value-emitter descriptor.
 ///
-/// The resolver classifies the binding ([`expression_type2`]), resolves the
+/// The resolver classifies the binding ([`classify_member_type`]), resolves the
 /// member record's operand pointer ([`resolve_attribute_pointer`]), and dispatches
 /// on the resulting type category to build the descriptor (mostly via
 /// [`init_expr_descriptor`]) plus two trailing flag adjustments.
 ///
-/// * `node` — the `0x60` reference node; its `word[5]` is the member-access
-///   context node [`init_expr_descriptor`] reads for kind selection, and its
-///   `word[7]` is the front-end-resolved frame offset [`init_expr_descriptor`]
-///   copies into the descriptor operand.
-/// * `heap` — the module records heap (`*symbol_base`).
-/// * `member_off` - the member record's byte offset into `heap` (the
-///   [`get_expr_context`] result).
-/// * `ctx_flag_c` - the compiler context's flag byte; only bit `2` is read here,
-///   gating the attribute flag on the value cases (categories 0xd/0xe/0xf and
-///   the method-binding gate read other bits of the same byte).
-/// * `type_desc` - a type-descriptor node that is populated only when the
-///   reference node carries a member sub-expression, which
-///   `resolve_reference2` rejects, so callers pass `RawNode::default()`.
+/// * `node` — the `0x60` reference node; `word[5]` is the member-access context
+///   node and `word[7]` the reference's frame offset.
+/// * `heap` — the module records heap.
+/// * `member_off` — the member record's byte offset into `heap`.
+/// * `context_flags` — the context flags; bit `2` suppresses the attribute flag on
+///   value references.
+/// * `type_desc` — a type-descriptor node populated only when the reference node
+///   carries a member sub-expression, which `resolve_reference` rejects, so
+///   callers pass `RawNode::default()`.
 ///
-/// Not implemented (each `unimplemented!`): the method/object binding path's COM
-/// zero-slot sub-path (record byte `+0` bit `0x80` with `+1 & 7 == 4` and no
-/// resolved slot), category 4 without a resolved convention, and categories
-/// `0xd`/`0xe`/`0xf` (the binding-emit tail, which has to re-enter the value
-/// emitter in the middle of resolution).
+/// Not implemented (each `unimplemented!`): a method/object binding through a
+/// COM interface with no resolved slot, category 4 without a resolved
+/// convention, and categories `0xd`/`0xe`/`0xf`, which have to re-enter the
+/// value emitter in the middle of resolution.
 pub fn resolve_ident_ref(
     arena: &NodeArena,
     node: NodeRef,
     heap: &[u8],
     member_off: usize,
-    ctx_flag_c: u8,
+    context_flags: u8,
     binding: Option<(i32, i32)>,
     type_desc: RawNode,
 ) -> RefDescriptor {
@@ -359,9 +343,9 @@ pub fn resolve_ident_ref(
             let op = heap_dword(heap, operand_off.expect("null operand pointer"));
             let optional = value_case_optional(&n, category, op);
             let mut d = init_expr_descriptor(arena, node, true, optional);
-            // Attribute flag: set bit 0x02 when the record is flagged and the
-            // compiler context does not suppress it.
-            if heap[member_off + 1] & 0x20 != 0 && ctx_flag_c & 2 == 0 {
+            // Attribute flag: set when the record is flagged and the context does not
+            // suppress it.
+            if heap[member_off + 1] & 0x20 != 0 && context_flags & 2 == 0 {
                 d.flags1 |= 2;
             }
             d
@@ -403,17 +387,14 @@ pub fn resolve_ident_ref(
     desc
 }
 
-/// Type category of a member record. For a method / object member binding the
-/// record's own "has a resolved slot" check (`+1&0x50==0 && +0&8==0 &&
-/// +0x10&4==0` gating a `(short@+10 + 1) & 0xfff` value) determines the
-/// sub-path: zero -> the genuinely-COM path (reads compiler-context-relative
-/// structures with no visible setup, stays gated); nonzero -> the category
-/// remaps to 0xd/0xe/0xf and falls through to the binding-emit tail.
+/// Type category of a member record. A method or object member with a resolved,
+/// non-zero slot is remapped to categories 0xd/0xe/0xf; a zero slot is the
+/// purely COM path, which is not implemented.
 fn ident_category(heap: &[u8], member_off: usize) -> i32 {
     let rec0 = heap[member_off];
     let rec1 = heap[member_off + 1];
     if rec0 & 0x80 == 0 || rec1 & 7 != 4 {
-        return expression_type2(heap, member_off).category;
+        return classify_member_type(heap, member_off).category;
     }
     let flags_allow = rec1 & 0x50 == 0 && rec0 & 8 == 0 && heap[member_off + 0x10] & 4 == 0;
     let has_slot = flags_allow && {
@@ -426,7 +407,7 @@ fn ident_category(heap: &[u8], member_off: usize) -> i32 {
              the method-binding / object-reference emit subsystem; Phase 6"
         );
     }
-    match expression_type2(heap, member_off).category {
+    match classify_member_type(heap, member_off).category {
         1 => 0xd,
         2 => 0xe,
         3 => 0xf,
@@ -485,22 +466,18 @@ pub enum FillBindingDesc {
     /// The common (non-slot-table) branch: descriptor kind 4, operand `8`,
     /// and the second operand word read from the member record's `+8` word.
     Kind4 { word3: u16 },
-    /// The COM-bypass edge case (`ctx_flag_c` bit 0 set): descriptor kind 5,
+    /// The COM-bypass edge case (`context_flags` bit 0 set): descriptor kind 5,
     /// `word6` the constant sentinel `0xffff` (no live slot table consulted).
     Kind5Bypass,
 }
 
-/// Branch selection for filling a binding descriptor (the common path and the
-/// COM-bypass edge case only; the live type-library slot-table path is not
-/// implemented).
+/// Branch selection for filling a binding descriptor. The common path and the
+/// COM bypass are handled; the live type-library slot table is not implemented.
 ///
-/// `binding_flag_5` is byte `+5` of the binding-context parameter (only bit 1
-/// is read); `heap`/`member_off` are the resolved member record, same
-/// convention as [`resolve_ident_ref`]; `ctx_flag_c` is byte `+0xc` of the
-/// compiler context — the same field [`resolve_ident_ref`] threads through,
-/// but bit 0 is read here (a *different* bit of the same byte than
-/// [`resolve_ident_ref`]'s own bit-1 use).
-pub fn fill_binding_desc(binding_flag_5: u8, heap: &[u8], member_off: usize, ctx_flag_c: u8) -> FillBindingDesc {
+/// `binding_flags` holds the binding context's flags (only bit 1 is read);
+/// `heap`/`member_off` are the member record, as in [`resolve_ident_ref`];
+/// `context_flags` is the context flag byte, of which bit 0 is read here.
+pub fn fill_binding_desc(binding_flags: u8, heap: &[u8], member_off: usize, context_flags: u8) -> FillBindingDesc {
     let rec0 = heap[member_off];
     let rec_0x10 = heap[member_off + 0x10];
     let rec_0x14 = i32::from_le_bytes([
@@ -509,11 +486,11 @@ pub fn fill_binding_desc(binding_flag_5: u8, heap: &[u8], member_off: usize, ctx
         heap[member_off + 0x16],
         heap[member_off + 0x17],
     ]);
-    if binding_flag_5 & 2 == 0 && (rec0 & 7 != 2 || rec_0x10 & 1 != 0 || rec_0x14 != -2) {
+    if binding_flags & 2 == 0 && (rec0 & 7 != 2 || rec_0x10 & 1 != 0 || rec_0x14 != -2) {
         let word3 = u16::from_le_bytes([heap[member_off + 8], heap[member_off + 9]]);
         return FillBindingDesc::Kind4 { word3 };
     }
-    if ctx_flag_c & 1 != 0 {
+    if context_flags & 1 != 0 {
         return FillBindingDesc::Kind5Bypass;
     }
     unimplemented!(
@@ -528,12 +505,12 @@ pub fn fill_binding_desc(binding_flag_5: u8, heap: &[u8], member_off: usize, ctx
 ///
 /// A `0x60` node carrying a member sub-expression (`word[4] != 0`) needs the
 /// member expression simplified first, which is also not implemented.
-pub fn resolve_reference2(
+pub fn resolve_reference(
     arena: &NodeArena,
     node: NodeRef,
     heap: &[u8],
     member_off: usize,
-    ctx_flag_c: u8,
+    context_flags: u8,
     binding: Option<(i32, i32)>,
 ) -> RefDescriptor {
     let n = *arena.get(node);
@@ -545,11 +522,9 @@ pub fn resolve_reference2(
                      (word[4] != 0) needs member-expression simplification"
                 );
             }
-            // The type-descriptor scratch (`pTypeDesc`) is populated only when
-            // the node carries a member sub-expression — the `word[4] != 0`
-            // case just above, which this function already gates separately.
-            // On this path it is always the zero-initialized default.
-            resolve_ident_ref(arena, node, heap, member_off, ctx_flag_c, binding, RawNode::default())
+            // The type descriptor is populated only when the node carries a member
+            // sub-expression, rejected above, so here it is always the default.
+            resolve_ident_ref(arena, node, heap, member_off, context_flags, binding, RawNode::default())
         }
         0x69 => unimplemented!(
             "reference resolution:0x69 binary-operation setup \

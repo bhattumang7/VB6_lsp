@@ -1,15 +1,15 @@
 //! Expression / statement code generation: the runtime P-code byte stream.
 //!
 //! [`Emitter::emit_expr`] walks a bound expression/statement tree ([`NodeArena`])
-//! and writes the dense little-endian P-code byte stream the runtime interpreter
+//! and writes the dense little-endian P-code byte stream the VB6 runtime
 //! executes. Dispatch is a single `match` on the node opcode
-//! (`(short)word[0]`, [`RawNode::opcode`]); opcodes outside `1..=0x73` emit
-//! nothing. Cases that finish emission `return`; cases that share the common tail
-//! evaluate to the trailing opcode the tail emits.
+//! ([`RawNode::opcode`]); opcodes outside `1..=0x73` emit nothing. Cases that
+//! finish emission `return`; cases that share the common tail evaluate to the
+//! trailing opcode the tail emits.
 //!
 //! Opcode bytes are never hard-coded: every opcode is resolved through the
-//! runtime opcode-byte table ([`RT_OPCODE_BYTE`]) by [`Emitter::emit_value2`] /
-//! [`Emitter::emit_opcode2`], which apply the 1-or-2-byte escape encoding.
+//! runtime opcode-byte table ([`RT_OPCODE_BYTE`]) by [`Emitter::emit_opcode`] /
+//! [`Emitter::emit_opcode_with_operand`], which apply the 1-or-2-byte escape encoding.
 //!
 //! ## Synthetic load/store nodes
 //! Typed local / argument / global load and store byte sequences are driven by
@@ -115,7 +115,7 @@ enum Operand {
 
 /// A resolved call site — the input to [`Emitter::emit_call`]. The binder
 /// (symbol-table model) populates it from the resolved callee; the emitter only
-/// reads it. Fields mirror the bound call node the runtime emitter consumes:
+/// reads it.
 ///
 /// * `kind` — the callee's call-convention kind (4..8); selects the dispatch
 ///   record and the call type-code.
@@ -151,14 +151,13 @@ pub struct CallDescriptor {
 /// Drives [`Emitter::emit_expr`] over a [`NodeArena`], writing the runtime
 /// P-code byte stream.
 /// The module symbol context a member-reference (`0x60`) emission needs: the
-/// compiled records heap the resolver reads, the member's byte offset within it,
-/// the compiler-context flag byte, and the binder-resolved convention
-/// `(kind, byref)` for the category-4 path.
+/// member records heap, the member's byte offset within it, the context flags,
+/// and the binder-resolved convention `(kind, byref)` for the category-4 path.
 #[derive(Clone, Debug, Default)]
 pub struct SymbolContext {
     pub heap: Vec<u8>,
     pub member_off: usize,
-    pub ctx_flag_c: u8,
+    pub context_flags: u8,
     pub binding: Option<(i32, i32)>,
 }
 

@@ -4,7 +4,7 @@ impl<'a> Emitter<'a> {
     // ── Call sites ───────────────────────────────────────────────────────────
 
     /// Coercion type-code map: `10 -> 4`, `9 -> 1`, everything else unchanged.
-    pub(super) fn map_type_code3(t: i32) -> i32 {
+    pub(super) fn call_coercion_code(t: i32) -> i32 {
         match t {
             10 => 4,
             9 => 1,
@@ -12,8 +12,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The behaviour-flag byte (`+0x1d`) of the dispatch record selected for a
-    /// call of the given convention kind and callee symbol kind.
+    /// The behaviour flags of the dispatch record selected for a call of the given
+    /// convention kind and callee symbol kind.
     pub(super) fn call_record_flag_1d(kind: i32, symbol_kind: i32) -> u8 {
         use crate::tables::{RT_CALL_CONV_RECORDS, RT_CALL_KIND_CLASS, RT_CALL_SPECIAL_RECORD};
         if symbol_kind == 1 && kind == 4 {
@@ -39,7 +39,7 @@ impl<'a> Emitter<'a> {
         let byte5 = (flags >> 8) & 0xff;
         let rec_1d = Self::call_record_flag_1d(kind, symbol_kind);
 
-        // Early-bound dispatch (byte 1 bit 0x20): needs the dispatch-type lookup.
+        // Early-bound dispatch: needs the dispatch-type lookup.
         if symbol_kind == 1 && flags & 0x2000 != 0 {
             unimplemented!(
                 "call early-bound dispatch (flag 0x2000): needs the dispatch-type \
@@ -51,7 +51,7 @@ impl<'a> Emitter<'a> {
 
         // Sized prefix (dispatch record requests a size operand).
         if rec_1d & 0x10 != 0 {
-            self.emit_opcode2(0x265, desc.size);
+            self.emit_opcode_with_operand(0x265, desc.size);
         }
         self.emit_call_arguments(desc, byte5);
         match symbol_kind {
@@ -70,9 +70,9 @@ impl<'a> Emitter<'a> {
         if byte5 & 0x20 == 0 {
             self.emit_expr(desc.callee, 6);
         }
-        self.emit_value2(call_op as usize);
+        self.emit_opcode(call_op as usize);
         if rec_1d & 0x10 != 0 {
-            self.emit_word2(desc.size);
+            self.emit_bare_word(desc.size);
         }
         self.finish_call_by_mode(desc, rec_1d, emit_mode, context);
         0
@@ -84,9 +84,9 @@ impl<'a> Emitter<'a> {
             return;
         }
         if byte5 & 0x40 == 0 {
-            self.process_linked_list(desc.arg_list, 3);
+            self.emit_list_elements(desc.arg_list, 3);
         } else {
-            self.traverse_node_tree(desc.arg_list, 3);
+            self.emit_list_reversed(desc.arg_list, 3);
         }
     }
 
@@ -123,7 +123,7 @@ impl<'a> Emitter<'a> {
                 }
                 call_op + 0xc
             }
-            0x120000 => call_op | Self::map_type_code3(2),
+            0x120000 => call_op | Self::call_coercion_code(2),
             _ => Self::call_op_by_type_tag(desc, call_op, rec_1d),
         }
     }
@@ -131,7 +131,7 @@ impl<'a> Emitter<'a> {
     /// Merge the result-type class of the call node's type tag into the opcode.
     fn call_op_by_type_tag(desc: &CallDescriptor, call_op: i32, rec_1d: u8) -> i32 {
         let type_tag = (desc.node_word0 as i32) >> 16;
-        let m = Self::map_type_code3(RT_TYPE_OFFSET[type_tag as usize]);
+        let m = Self::call_coercion_code(RT_TYPE_OFFSET[type_tag as usize]);
         let merged = call_op | m;
         let wide_scalar = matches!(type_tag, 10..=0xc) && rec_1d & 8 != 0;
         if wide_scalar && (m == 3 || m == 4) {
@@ -151,7 +151,7 @@ impl<'a> Emitter<'a> {
             // step's trailing word is the type-pool index of node[9].
             1 => {
                 let trailing = Operand::Constant(Constant::Descriptor(desc.node9));
-                self.emit_word2(desc.member_id);
+                self.emit_bare_word(desc.member_id);
                 self.finalize_call(desc, rec_1d, trailing, context);
             }
             // Result-descriptor path: unreachable while the type-expression

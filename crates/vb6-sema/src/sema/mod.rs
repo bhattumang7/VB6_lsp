@@ -18,7 +18,7 @@ pub use project::{
 pub use symbol::{
     AccessorKind, BoundEnumDecl, BoundEnumMember, BoundModule, BoundParam, BoundProc,
     ArrayBound, BoundTypeDecl, BoundTypeMember, BoundVar, BuiltinCall, ClassMemberSlot, CompareMode, DeclTypeNames,
-    ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RtcArg, TypeName,
+    ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RuntimeArg, TypeName,
     UnaryIntrinsic,
 };
 pub use operators::{operator_types, OperatorTypes};

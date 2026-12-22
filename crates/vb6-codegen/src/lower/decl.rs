@@ -421,12 +421,12 @@ pub(super) fn arg_var_offset(ctx: &LowerCtx, arg_id: NodeId) -> Option<i16> {
 
 /// Number of hidden 16-byte temps a String-returning runtime call needs: one per
 /// boxed argument, two per omitted-Optional argument, plus the result temp.
-pub(super) fn runtime_call_temp_count(sig: &[RtcArg]) -> usize {
+pub(super) fn runtime_call_temp_count(sig: &[RuntimeArg]) -> usize {
     sig.iter()
         .map(|a| match a {
-            RtcArg::Boxed => 1,
-            RtcArg::MissingVariant => 2,
-            RtcArg::ByVal(_) => 0,
+            RuntimeArg::Boxed => 1,
+            RuntimeArg::MissingVariant => 2,
+            RuntimeArg::ByVal(_) => 0,
         })
         .sum::<usize>()
         + 1
@@ -451,19 +451,19 @@ pub(super) fn emit_variant_temp_free(out: &mut Code, offsets: &[i16]) {
 /// The temporaries of one String-returning runtime call, in the order they are
 /// created: those of the arguments, then the one receiving the result. A caller
 /// can take them before emitting unrelated operands.
-pub(super) fn reserve_rtc_temps(ctx: &LowerCtx, sig: &[RtcArg]) -> Vec<i16> {
+pub(super) fn reserve_runtime_temps(ctx: &LowerCtx, sig: &[RuntimeArg]) -> Vec<i16> {
     let mut temps = Vec::with_capacity(runtime_call_temp_count(sig));
     for mode in sig {
         match mode {
             // A boxed argument refers to its variable and owns nothing.
-            RtcArg::Boxed => temps.push(ctx.take_temp(10, false)),
+            RuntimeArg::Boxed => temps.push(ctx.take_temp(10, false)),
             // The omitted value itself owns nothing; the copy of it that is
             // passed is released.
-            RtcArg::MissingVariant => {
+            RuntimeArg::MissingVariant => {
                 temps.push(ctx.take_temp(10, false));
                 temps.push(ctx.take_temp(10, true));
             }
-            RtcArg::ByVal(_) => {}
+            RuntimeArg::ByVal(_) => {}
         }
     }
     temps.push(ctx.take_temp(10, true));
@@ -480,7 +480,7 @@ pub(super) fn is_owned_concat(module: &BoundModule, node: NodeId, expr_arena: &E
     let mut ops = Vec::new();
     flatten_concat(node, expr_arena, &mut ops);
     ops.iter()
-        .any(|&o| matches!(module.builtins.get(&o.0), Some(BuiltinCall::RtcString { .. })))
+        .any(|&o| matches!(module.builtins.get(&o.0), Some(BuiltinCall::RuntimeString { .. })))
 }
 
 /// True if `node` is `Len(<runtime-string call>)` — a `Len` whose argument is a
@@ -495,7 +495,7 @@ pub(super) fn is_owned_len(module: &BoundModule, node: NodeId, expr_arena: &Expr
     }
     if let ExprNode::Call { args, .. } = expr_arena.get(node) {
         if let Some(arg) = single_index(*args, expr_arena) {
-            return matches!(module.builtins.get(&arg.0), Some(BuiltinCall::RtcString { .. }));
+            return matches!(module.builtins.get(&arg.0), Some(BuiltinCall::RuntimeString { .. }));
         }
     }
     false
@@ -532,8 +532,8 @@ pub(super) fn is_owned_compare(module: &BoundModule, node: NodeId, expr_arena: &
             && matches!(module.types.get(&lhs.0), Some(VbaType::String))
             && matches!(module.types.get(&rhs.0), Some(VbaType::String))
         {
-            return matches!(module.builtins.get(&lhs.0), Some(BuiltinCall::RtcString { .. }))
-                || matches!(module.builtins.get(&rhs.0), Some(BuiltinCall::RtcString { .. }));
+            return matches!(module.builtins.get(&lhs.0), Some(BuiltinCall::RuntimeString { .. }))
+                || matches!(module.builtins.get(&rhs.0), Some(BuiltinCall::RuntimeString { .. }));
         }
     }
     false

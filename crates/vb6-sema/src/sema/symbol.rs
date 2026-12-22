@@ -304,10 +304,10 @@ pub enum UnaryIntrinsic {
     Fix,
 }
 
-/// How a single argument of a String-returning runtime call ([`BuiltinCall::RtcString`])
+/// How a single argument of a String-returning runtime call ([`BuiltinCall::RuntimeString`])
 /// is passed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum RtcArg {
+pub enum RuntimeArg {
     /// Pushed by value, coerced to this type (e.g. `Chr`'s `Long` argument, or the
     /// start position of `Left`/`Mid`).
     ByVal(VbaType),
@@ -334,13 +334,13 @@ pub enum BuiltinCall {
     /// A single-argument runtime-library call with a numeric result (`Asc`, `Sqr`,
     /// `Val`): emitted as a runtime call whose opcode is selected by the result
     /// type. `arg` is the argument type (for the size-based push), `ret` the result.
-    RtcNumeric { arg: VbaType, ret: VbaType },
+    RuntimeNumeric { arg: VbaType, ret: VbaType },
     /// A runtime-library call returning a String (`Chr`/`Space`/`UCase`/`Left`/
     /// `Mid`/`Str`/…). Each parameter is pushed either by value or boxed into a
-    /// hidden 16-byte temp (see [`RtcArg`]); the result is produced into a final
+    /// hidden 16-byte temp (see [`RuntimeArg`]); the result is produced into a final
     /// hidden string temp and moved to the target. `args` describes the
     /// passing mode of each parameter, in source order.
-    RtcString { args: Vec<RtcArg> },
+    RuntimeString { args: Vec<RuntimeArg> },
     /// `InStr` in its 2- or 3-argument form, returning a Long. Emitted as a
     /// dedicated opcode with four operands pushed in order — start (Long), string1,
     /// string2, compare-mode (Long) — where an omitted leading start defaults to

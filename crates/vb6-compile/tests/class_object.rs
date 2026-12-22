@@ -1,4 +1,4 @@
-use vb6_compile::ClassFacts;
+use vb6_compile::{class_descriptor_flags, ClassFacts, ModuleOption};
 use vb6_image::{ArenaId, BssSymbol, Ref};
 
 fn at(record: usize) -> Ref {
@@ -73,6 +73,17 @@ fn a_class_without_members_has_one_interface_and_itself_as_event_source() {
     assert_eq!(source.table, Vec::<u8>::new());
     assert_eq!(source.name, Some(at(5)));
     assert_eq!(source.events, vec![None, None]);
+}
+
+#[test]
+fn the_descriptor_flags_of_a_class_follow_its_compare_option() {
+    for (option, flags) in [
+        (ModuleOption::Neither, 0x0011_0003),
+        (ModuleOption::TextCompare, 0x0011_0043),
+        (ModuleOption::DatabaseCompare, 0x0011_0103),
+    ] {
+        assert_eq!(class_descriptor_flags(option), flags, "{option:?}");
+    }
 }
 
 #[test]

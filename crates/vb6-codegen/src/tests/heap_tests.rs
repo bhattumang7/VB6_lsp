@@ -75,26 +75,26 @@ fn new_allocate_carves_from_seeded_block() {
 }
 
 #[test]
-fn align_size8_two_byte_mode() {
+fn aligned_size_two_byte_mode() {
     let h = heap(0);
     // flag bit 1 clear → align to 2, minimum 8.
-    assert_eq!(h.align_size8(0), 8);
-    assert_eq!(h.align_size8(7), 8);
-    assert_eq!(h.align_size8(8), 8);
-    assert_eq!(h.align_size8(9), 10);
-    assert_eq!(h.align_size8(10), 10);
-    assert_eq!(h.align_size8(11), 12);
+    assert_eq!(h.aligned_size(0), 8);
+    assert_eq!(h.aligned_size(7), 8);
+    assert_eq!(h.aligned_size(8), 8);
+    assert_eq!(h.aligned_size(9), 10);
+    assert_eq!(h.aligned_size(10), 10);
+    assert_eq!(h.aligned_size(11), 12);
 }
 
 #[test]
-fn align_size8_eight_byte_mode() {
+fn aligned_size_eight_byte_mode() {
     let mut h = heap(0);
     h.flags = 1 | 0b10; // align-to-8 mode
-    assert_eq!(h.align_size8(0), 8);
-    assert_eq!(h.align_size8(8), 8);
-    assert_eq!(h.align_size8(9), 16);
-    assert_eq!(h.align_size8(16), 16);
-    assert_eq!(h.align_size8(17), 24);
+    assert_eq!(h.aligned_size(0), 8);
+    assert_eq!(h.aligned_size(8), 8);
+    assert_eq!(h.aligned_size(9), 16);
+    assert_eq!(h.aligned_size(16), 16);
+    assert_eq!(h.aligned_size(17), 24);
 }
 
 #[test]
@@ -368,43 +368,43 @@ fn type_descriptor_zeroes_first_0x20_only() {
 }
 
 #[test]
-fn link_list_node3_first_node_sets_head_and_tail() {
+fn append_to_list_first_node_sets_head_and_tail() {
     let mut h = heap(0x100);
     let mut tail = NIL;
-    h.link_list_node3(0x40, 0x10, &mut tail);
+    h.append_to_list(0x40, 0x10, &mut tail);
     assert_eq!(tail, 0x40);
     assert_eq!(h.read_dword(0x10), 0x40); // head pointer written
 }
 
 #[test]
-fn link_list_node3_appends_after_existing_tail() {
+fn append_to_list_appends_after_existing_tail() {
     let mut h = heap(0x100);
     let mut tail = NIL;
-    h.link_list_node3(0x40, 0x10, &mut tail); // first
-    h.link_list_node3(0x80, 0x10, &mut tail); // second
+    h.append_to_list(0x40, 0x10, &mut tail); // first
+    h.append_to_list(0x80, 0x10, &mut tail); // second
     assert_eq!(tail, 0x80);
-    // Head still points at the first node; first node's +0x14 links to second.
+    // Head still points at the first node, which links to the second.
     assert_eq!(h.read_dword(0x10), 0x40);
     assert_eq!(h.read_dword(0x40 + 0x14), 0x80);
 }
 
 #[test]
-fn allocate_structure2_zeroes_whole_record_for_nonzero_n() {
+fn allocate_type_structure_zeroes_whole_record_for_nonzero_n() {
     let mut h = seeded(0x200);
     h.mem[0..0x20].fill(0xcc);
     // Re-seed header overwritten by the fill.
     put_block(&mut h, 0, NIL, (0x200 - 8) as u16);
-    let off = h.allocate_structure2(2).unwrap(); // size 0x20, zero 0x20
+    let off = h.allocate_type_structure(2).unwrap(); // size 0x20, zero 0x20
     assert_eq!(off, 0);
     assert!(h.mem[0..0x20].iter().all(|&b| b == 0));
 }
 
 #[test]
-fn allocate_structure2_leaves_trailing_8_for_zero_n() {
+fn allocate_type_structure_leaves_trailing_8_for_zero_n() {
     let mut h = seeded(0x200);
     h.mem[0x10..0x18].fill(0xcc); // trailing 8 bytes of a 0x18 alloc
     put_block(&mut h, 0, NIL, (0x200 - 8) as u16);
-    let off = h.allocate_structure2(0).unwrap(); // size 0x18, zero only 0x10
+    let off = h.allocate_type_structure(0).unwrap(); // size 0x18, zero only 0x10
     assert_eq!(off, 0);
     assert!(h.mem[0..0x10].iter().all(|&b| b == 0));
     assert_eq!(&h.mem[0x10..0x18], &[0xcc; 8]);

@@ -27,6 +27,6 @@ pub use procedure::{
     NO_PARAMETERS_END,
 };
 pub use project_tables::{
-    ModuleEntry, ModuleOption, ModuleStatics, ProjectFacts, ProjectTables,
+    class_descriptor_flags, ModuleEntry, ModuleOption, ModuleStatics, ProjectFacts, ProjectTables,
 };
 pub use stubs::{is_startup_procedure, procedure_stub, ProcedureKind};

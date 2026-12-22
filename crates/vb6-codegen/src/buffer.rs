@@ -105,13 +105,13 @@ impl PcodeStream {
     }
 
     /// Emit two consecutive 16-bit words.
-    pub fn emit_word4(&mut self, a: u16, b: u16) {
+    pub fn emit_two_words(&mut self, a: u16, b: u16) {
         self.emit_word(a);
         self.emit_word(b);
     }
 
     /// Emit three 16-bit words (opcode + 2 operands).
-    pub fn emit_pcode3(&mut self, opcode: u16, operand1: u16, operand2: u16) {
+    pub fn emit_three_words(&mut self, opcode: u16, operand1: u16, operand2: u16) {
         self.emit_word(opcode);
         self.emit_word(operand1);
         self.emit_word(operand2);
@@ -119,7 +119,7 @@ impl PcodeStream {
 
     /// Emit a 2-byte opcode word followed by a 4-byte value (e.g. a Single
     /// literal whose 4-byte IEEE-754 encoding follows the opcode).
-    pub fn emit_opcode4(&mut self, opcode: u16, value: [u8; 4]) {
+    pub fn emit_word_with_payload(&mut self, opcode: u16, value: [u8; 4]) {
         self.emit_word(opcode);
         self.code.extend_from_slice(&value);
     }

@@ -144,7 +144,7 @@ impl ProcBinder {
     }
 
     /// Total bytes the frame cursor has moved for locals.  This is the value
-    /// that goes into the proc-level frame-size descriptor at `proc+0x74/0x76`.
+    /// recorded as the procedure's frame size.
     pub fn locals_frame_bytes(&self) -> u16 {
         self.frame.locals_frame_bytes()
     }

@@ -64,9 +64,9 @@ pub fn setup_result(bmem: &[u8], node_off: u32, p2: u32, p3: u32) -> BindHandle 
     h
 }
 
-/// The convention kind for a disc-1 (symbol) bind handle. Reads the symbol's type
-/// descriptor (`*(symbol+0x20)`) flags word at `+0x12`, sign-extends its low 3
-/// bits, and maps `1->1, 2->2, 3->6`, everything else (including `0` and the
+/// The convention kind for a symbol bind handle, from the low three bits (signed)
+/// of the symbol's type flags: `1->1, 2->2, 3->6`, everything else (including `0`
+/// and the negative values) -> `4`.
 /// negative values) -> `4`.
 pub fn map_type_to_call_conv(bmem: &[u8], symbol_off: usize) -> i32 {
     let type_desc = u32_at(bmem, symbol_off + 0x20) as usize;
@@ -118,19 +118,16 @@ pub fn setup_context(context: u32) -> BindHandle {
 
 /// Resolve a context node to its bind handle.
 ///
-/// * disc 1 - a name/type reference: dereference `pNode[3]` to the symbol and
-///   build a disc-1 handle ([`setup_result`]). The `node_type == 10` sub-case
-///   (clear + empty result) yields `None`.
+/// * disc 1 - a name/type reference: build a symbol handle ([`setup_result`]).
+///   `node_type == 10` yields `None`.
 /// * disc 2 - empty result -> `None`.
-/// * disc 3 - a disc-2 handle carrying `*(*(pNode[1]+0x24)+0x5c)`.
-/// * disc 4 - `pNode[4] != -1` is the type-library slot path (not implemented);
-///   `pNode[5] != -1` is the error path (-> `None`); otherwise the context path
-///   ([`setup_context`]).
+/// * disc 3 - a disc-2 handle taken from the referenced type.
+/// * disc 4 - the type-library slot path is not implemented; the error path
+///   yields `None`; otherwise the context path ([`setup_context`]).
 /// * disc 5/6 - the context path ([`setup_context`]).
 ///
-/// `ctx_off` is the context node's offset in `bmem`; its dwords are `pNode[0..]`.
-/// The convention readers map every context discriminator (2/3/6) to the
-/// plain-value kind 4.
+/// `ctx_off` is the context node's offset in `bmem`. The convention readers map
+/// every context discriminator (2/3/6) to the plain-value kind 4.
 pub fn resolve_expr_node(bmem: &[u8], ctx_off: u32) -> Option<BindHandle> {
     let base = ctx_off as usize;
     let disc = u32_at(bmem, base) as i32;
@@ -147,7 +144,7 @@ pub fn resolve_expr_node(bmem: &[u8], ctx_off: u32) -> Option<BindHandle> {
         }
         2 => None,
         3 => {
-            // disc 3: `*(*(pNode[1]+0x24)+0x5c)` -> disc-2 handle.
+            // disc 3: a disc-2 handle from the referenced type.
             let p1 = u32_at(bmem, base + 4) as usize;
             let a = u32_at(bmem, p1 + 0x24) as usize;
             let init = u32_at(bmem, a + 0x5c);

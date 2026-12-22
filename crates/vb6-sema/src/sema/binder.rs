@@ -91,7 +91,7 @@ use crate::sema::symbol::{
     ArrayBound,
     AccessorKind, BoundEnumDecl, BoundEnumMember, BoundModule, BoundParam, BoundProc,
     BoundTypeDecl, BoundTypeMember, BoundVar, BuiltinCall, ClassMemberSlot, CompareMode, DeclTypeNames,
-    ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RtcArg,
+    ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RuntimeArg,
     TypeName, UnaryIntrinsic,
 };
 use crate::sema::types::VbaType;
@@ -1035,7 +1035,7 @@ impl<'a> Binder<'a> {
         // return-value local at frame slot 0, typed as the return type. Injecting
         // it as local index 0 makes `F = …` / reads of `F` resolve as a normal
         // local (and the code generator allocates the return slot before the
-        // user locals, matching the compiler's frame layout).
+        // user locals).
         let mut local_names: Vec<Option<TypeName>> = Vec::new();
         let (kind, ret_type, sym_id, name_span) = {
             let p = &self.procs[proc_idx];
@@ -2175,12 +2175,12 @@ impl<'a> Binder<'a> {
                 _ => self.call_first_arg_type(id).unwrap_or(VbaType::Variant),
             };
         }
-        if let Some((a, r)) = rtc_numeric_intrinsic(&name, self.call_first_arg_type(id)) {
-            self.builtins.insert(id.0, BuiltinCall::RtcNumeric { arg: a, ret: r.clone() });
+        if let Some((a, r)) = runtime_numeric_intrinsic(&name, self.call_first_arg_type(id)) {
+            self.builtins.insert(id.0, BuiltinCall::RuntimeNumeric { arg: a, ret: r.clone() });
             return r;
         }
-        if let Some(args) = rtc_string_intrinsic(&name, arg_count) {
-            self.builtins.insert(id.0, BuiltinCall::RtcString { args });
+        if let Some(args) = runtime_string_intrinsic(&name, arg_count) {
+            self.builtins.insert(id.0, BuiltinCall::RuntimeString { args });
             return VbaType::String;
         }
         if name == "instr" && (arg_count == 2 || arg_count == 3) {
@@ -3163,12 +3163,8 @@ const IDISPATCH_PREFIX: u16 = 0x1c;
 /// object-typed field additionally a Set slot, a single property accessor or
 /// a `Sub`/`Function` one slot each; non-exposed (`Private`) members are not
 /// in the list and consume no slot. This closed form reproduces the VB6
-/// compiler's emitted `0x0d <slot>` operands byte-for-byte across every
-/// class-member fixture — scalar fields of mixed types, an object field
-/// interleaved between scalars, `Get`-only / `Let`-only / `Get`+`Let`+`Set`
-/// properties, interleaved `Sub`/`Function`/property members, a skipped
-/// `Private` field, and declaration-order permutations (access order does not
-/// affect the value). Returns `None` if no member of that name exists.
+/// compiler's `0x0d <slot>` operands. Returns `None` if no member of that name
+/// exists.
 fn resolve_class_member_slots(
     class: &ExternalClass,
     member_name: &str,
@@ -3333,7 +3329,7 @@ fn conversion_intrinsic_type(name_lower: &str) -> Option<VbaType> {
 /// returning `(argument type, result type)`. `Asc` takes a String → Integer; `Sqr`
 /// a Double → Double; `Val` a String → Double. Other runtime intrinsics (string-
 /// returning / multi-argument) are not classified here and are gated.
-fn rtc_numeric_intrinsic(name_lower: &str, arg: Option<VbaType>) -> Option<(VbaType, VbaType)> {
+fn runtime_numeric_intrinsic(name_lower: &str, arg: Option<VbaType>) -> Option<(VbaType, VbaType)> {
     match name_lower {
         "asc" => Some((VbaType::String, VbaType::Integer)),
         "sqr" => Some((arg.unwrap_or(VbaType::Double), VbaType::Double)),
@@ -3344,13 +3340,13 @@ fn rtc_numeric_intrinsic(name_lower: &str, arg: Option<VbaType>) -> Option<(VbaT
 
 /// Classify a String-returning runtime intrinsic by name and argument count,
 /// returning the passing mode of each parameter (in source order). The result is
-/// always a String. Each parameter is either pushed by value ([`RtcArg::ByVal`])
-/// or boxed into a hidden 16-byte temp ([`RtcArg::Boxed`]).
+/// always a String. Each parameter is either pushed by value ([`RuntimeArg::ByVal`])
+/// or boxed into a hidden 16-byte temp ([`RuntimeArg::Boxed`]).
 ///
 /// `Mid` with an omitted Optional length (the 2-argument form) needs the
 /// Missing-Variant marshalling form and is left unclassified (gated).
-fn rtc_string_intrinsic(name_lower: &str, arg_count: usize) -> Option<Vec<RtcArg>> {
-    use RtcArg::{ByVal, Boxed, MissingVariant};
+fn runtime_string_intrinsic(name_lower: &str, arg_count: usize) -> Option<Vec<RuntimeArg>> {
+    use RuntimeArg::{ByVal, Boxed, MissingVariant};
     Some(match name_lower {
         // Numeric count → String: the count is pushed by value as a Long.
         "chr" | "chr$" | "space" | "space$" => vec![ByVal(VbaType::Long)],

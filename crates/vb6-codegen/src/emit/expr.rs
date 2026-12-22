@@ -38,7 +38,7 @@ impl<'a> Emitter<'a> {
             Step::Done(result) => result,
             // Common tail: emit the trailing opcode, then return 0.
             Step::Tail(tail_opcode) => {
-                self.emit_value2(tail_opcode as usize);
+                self.emit_opcode(tail_opcode as usize);
                 0
             }
         }
@@ -107,7 +107,7 @@ impl<'a> Emitter<'a> {
         match n.type_tag() {
             10..=0xc if context != 1 && context != 3 => 1,
             tag @ 10..=0xc => {
-                self.emit_value2(if tag == 10 { 0x189 } else { 0x18a });
+                self.emit_opcode(if tag == 10 { 0x189 } else { 0x18a });
                 0
             }
             _ => 0,
@@ -151,11 +151,11 @@ impl<'a> Emitter<'a> {
             5 => self.op_variant_constant(n, context),
             0xb => self.op_negate(n),
             0xc => {
-                self.emit_expression_code2(false, node, context);
+                self.emit_sized_access(false, node, context);
                 DONE
             }
             0xd => {
-                self.emit_expression_code2(true, node, context);
+                self.emit_sized_access(true, node, context);
                 DONE
             }
             0xe => self.op_load_assign(n, context),
@@ -187,16 +187,16 @@ impl<'a> Emitter<'a> {
             // type coercion (opcode by flag byte bit 0x80).
             0x32 => {
                 let target = if (n.w[1] >> 8) & 0x80 == 0 { 0x40d } else { 0x40e };
-                self.emit_type_coercion4(target, node);
+                self.emit_struct_coercion(target, node);
                 DONE
             }
             // traverse the child list, emitting each element.
             0x33 => {
-                self.traverse_node_tree(node, 1);
+                self.emit_list_reversed(node, 1);
                 DONE
             }
             0x34 => {
-                self.emit_type_coercion4(0x40f, node);
+                self.emit_struct_coercion(0x40f, node);
                 DONE
             }
             // `Like` operator.
@@ -207,7 +207,7 @@ impl<'a> Emitter<'a> {
             }
             // process the forward statement list.
             0x37 => {
-                self.process_linked_list(node, context);
+                self.emit_list_elements(node, context);
                 DONE
             }
             0x38 => self.op_nested_member_size(n),
@@ -221,7 +221,7 @@ impl<'a> Emitter<'a> {
             0x44..=0x47 => self.op_conversion_dispatch(node, n, op),
             0x48..=0x4b => self.op_traverse_dispatch(n, op),
             0x4c => {
-                self.emit_type_conversion2(0x35d, node, true);
+                self.emit_list_conversion(0x35d, node, true);
                 DONE
             }
             0x4d => {
@@ -237,11 +237,11 @@ impl<'a> Emitter<'a> {
                 self.traverse_then_tail(n, tail)
             }
             0x54 => {
-                self.emit_type_coercion4(0x410, node);
+                self.emit_struct_coercion(0x410, node);
                 DONE
             }
             0x55 => {
-                self.emit_type_conversion2(0x35e, node, true);
+                self.emit_list_conversion(0x35e, node, true);
                 DONE
             }
             0x56 => self.op_conversion_or_traverse(node, n),
@@ -289,7 +289,7 @@ impl<'a> Emitter<'a> {
             // emit opcode 0x266 with the child's word[4] low half.
             0x73 => {
                 let cn = self.node_at(n.lhs());
-                self.emit_opcode2(0x266, (cn.w[4] & 0xffff) as u16);
+                self.emit_opcode_with_operand(0x266, (cn.w[4] & 0xffff) as u16);
                 DONE
             }
             // every other binary op (arithmetic, logical, comparison).
@@ -299,7 +299,7 @@ impl<'a> Emitter<'a> {
 
     /// Traverse the child list in word[5], then fall through to `tail`.
     fn traverse_then_tail(&mut self, n: &RawNode, tail: i32) -> Step {
-        self.traverse_node_tree(NodeRef(n.w[5]), 1);
+        self.emit_list_reversed(NodeRef(n.w[5]), 1);
         Step::Tail(tail)
     }
 
@@ -313,7 +313,7 @@ impl<'a> Emitter<'a> {
                 DONE
             }
             8 | 0x10 => {
-                self.emit_value2(0x3b8);
+                self.emit_opcode(0x3b8);
                 self.emit_dword(n.w[4]);
                 DONE
             }
@@ -326,17 +326,17 @@ impl<'a> Emitter<'a> {
     fn emit_small_int_literal(&mut self, n: &RawNode) {
         let v = n.w[4] as i32;
         if -0x81 < v && v < 0x80 {
-            self.emit_value2(0x41a);
+            self.emit_opcode(0x41a);
             self.stream.emit_byte(v as u8);
         } else {
-            self.emit_opcode2(0x3b5, n.w[4] as u16);
+            self.emit_opcode_with_operand(0x3b5, n.w[4] as u16);
         }
     }
 
     /// 8-byte literal — Currency (0x3bb → 0xf6) or, when tagged Date (0xc), an
     /// OLE date serial (0x3bd → 0xfa).
     fn op_wide_literal(&mut self, n: &RawNode) -> Step {
-        self.emit_value2(0x3bb);
+        self.emit_opcode(0x3bb);
         self.stream.emit_bytes(&n.literal8());
         DONE
     }
@@ -347,18 +347,18 @@ impl<'a> Emitter<'a> {
     /// constant's variant type; `w[5]` and `w[7]` are the low and high halves of
     /// its value (for a string, `w[5]` is the pooled constant).
     fn op_variant_constant(&mut self, n: &RawNode, context: u32) -> Step {
-        let temp = self.emit_get_type_size3(n.w[6]) as u16;
+        let temp = self.emit_fixed_type_size(n.w[6]) as u16;
         let (low, high) = (n.w[5], n.w[7]);
         match n.w[4] {
             // Empty and Null.
-            0 => self.emit_opcode2(0x167, temp),
-            1 => self.emit_opcode2(0x164, temp),
+            0 => self.emit_opcode_with_operand(0x167, temp),
+            1 => self.emit_opcode_with_operand(0x164, temp),
             2 => {
-                self.emit_opcode2(0x3c0, temp);
+                self.emit_opcode_with_operand(0x3c0, temp);
                 self.stream.emit_word(low as u16);
             }
             vt @ (3 | 4) => {
-                self.emit_opcode2(if vt == 3 { 0x3c1 } else { 0x3c2 }, temp);
+                self.emit_opcode_with_operand(if vt == 3 { 0x3c1 } else { 0x3c2 }, temp);
                 self.stream.emit_bytes(&low.to_le_bytes());
             }
             vt @ 5..=7 => {
@@ -367,27 +367,27 @@ impl<'a> Emitter<'a> {
                     6 => 0x3c3,
                     _ => 0x3c5,
                 };
-                self.emit_opcode2(opcode, temp);
+                self.emit_opcode_with_operand(opcode, temp);
                 self.stream.emit_bytes(&low.to_le_bytes());
                 self.stream.emit_bytes(&high.to_le_bytes());
             }
             8 => {
-                self.emit_opcode2(0x3c6, temp);
+                self.emit_opcode_with_operand(0x3c6, temp);
                 let constant = self.arena.constant(low);
                 self.stream.emit_constant(constant);
             }
             // The value of an omitted argument.
-            10 if (n.w[1] >> 8) & 0x80 != 0 => self.emit_opcode2(0x168, temp),
+            10 if (n.w[1] >> 8) & 0x80 != 0 => self.emit_opcode_with_operand(0x168, temp),
             10 => {}
-            11 => self.emit_opcode2(if low == 0 { 0x166 } else { 0x165 }, temp),
+            11 => self.emit_opcode_with_operand(if low == 0 { 0x166 } else { 0x165 }, temp),
             17 => {
-                self.emit_opcode2(0x33d, temp);
+                self.emit_opcode_with_operand(0x33d, temp);
                 self.stream.emit_word(low as u16);
             }
             _ => {}
         }
         if (n.w[1] >> 8) & 0x40 != 0 {
-            self.emit_value2(0x202);
+            self.emit_opcode(0x202);
         }
         Step::Done(self.emit_validate_type_operation(0xf, 0, context))
     }
@@ -442,7 +442,7 @@ impl<'a> Emitter<'a> {
             1 => self.emit_sized_object_assign(n, 0x2fe, context),
             // Set (assign reference): fixed opcode.
             2 => {
-                self.emit_value2(0x2fd);
+                self.emit_opcode(0x2fd);
                 self.emit_object_type(n, context)
             }
             // Set with addref: sized opcode.
@@ -459,7 +459,7 @@ impl<'a> Emitter<'a> {
             ),
             // Me assignment: fixed opcode.
             7 => {
-                self.emit_value2(0x41b);
+                self.emit_opcode(0x41b);
                 self.emit_object_type(n, context)
             }
             _ => unreachable!(),
@@ -468,8 +468,8 @@ impl<'a> Emitter<'a> {
 
     /// Sized assignment opcode followed by the object-type validation.
     fn emit_sized_object_assign(&mut self, n: &RawNode, opcode: usize, context: u32) -> u32 {
-        let size = self.emit_get_type_size3(n.w[6]);
-        self.emit_opcode2(opcode, size as u16);
+        let size = self.emit_fixed_type_size(n.w[6]);
+        self.emit_opcode_with_operand(opcode, size as u16);
         self.emit_object_type(n, context)
     }
 
@@ -488,8 +488,8 @@ impl<'a> Emitter<'a> {
             // coercion opcode 0x2c6 with the node's resolved type size.
             3 => {
                 self.emit_expr(n.lhs(), 3);
-                let size = self.emit_get_type_size3(n.w[6]);
-                self.emit_opcode2(0x2c6, size as u16);
+                let size = self.emit_fixed_type_size(n.w[6]);
+                self.emit_opcode_with_operand(0x2c6, size as u16);
                 DONE
             }
             // in-place name reference: sets the child's flag bit 0x1000 before
@@ -602,10 +602,10 @@ impl<'a> Emitter<'a> {
         self.emit_expr(n.lhs(), 2);
         self.emit_expr(n.rhs(), 2);
         if n.w[0] & 0xffff_0000 == 0x000f_0000 {
-            let size = self.emit_get_type_size3(n.w[6]);
-            self.emit_opcode2(0xce, size as u16);
+            let size = self.emit_fixed_type_size(n.w[6]);
+            self.emit_opcode_with_operand(0xce, size as u16);
         } else {
-            self.emit_value2(0xcf);
+            self.emit_opcode(0xcf);
         }
         Step::Done(self.emit_validate_type_operation(n.type_tag(), 0, context))
     }
@@ -616,13 +616,13 @@ impl<'a> Emitter<'a> {
         self.emit_expr(n.lhs(), 1);
         self.emit_expr(n.rhs(), 1);
         if type_tag == 0xf {
-            let size = self.emit_get_type_size3(n.w[6]);
-            self.emit_opcode2(0xef, size as u16);
+            let size = self.emit_fixed_type_size(n.w[6]);
+            self.emit_opcode_with_operand(0xef, size as u16);
             self.emit_validate_type_operation(0xf, 0x17, context);
             return DONE;
         }
         if type_tag == 0x10 {
-            self.emit_value2(0xf0);
+            self.emit_opcode(0xf0);
         }
         self.emit_validate_type_operation(type_tag, 0x17, context);
         DONE
@@ -698,12 +698,12 @@ impl<'a> Emitter<'a> {
         if ln.w[4] != 0 {
             unimplemented!("assignment LHS member sub-expression; Phase 6");
         }
-        crate::resolver::resolve_reference2(
+        crate::resolver::resolve_reference(
             self.arena,
             lhs,
             &sym.heap,
             sym.member_off,
-            sym.ctx_flag_c,
+            sym.context_flags,
             sym.binding,
         )
     }
@@ -748,8 +748,8 @@ impl<'a> Emitter<'a> {
             );
         }
         self.emit_expr(NodeRef(n.w[5]), 2);
-        let size = self.emit_get_type_size3(child.w[5]);
-        self.emit_opcode2(0x2c7, size as u16);
+        let size = self.emit_fixed_type_size(child.w[5]);
+        self.emit_opcode_with_operand(0x2c7, size as u16);
         DONE
     }
 
@@ -775,16 +775,16 @@ impl<'a> Emitter<'a> {
         self.emit_expr(NodeRef(inner.w[5]), 1);
         let mid = self.node_at(NodeRef(inner.w[4]));
         let piv = self.node_at(NodeRef(mid.w[4]));
-        let sz = self.emit_get_type_size3(piv.w[5]);
-        self.emit_opcode2(0x20d, sz as u16);
+        let sz = self.emit_fixed_type_size(piv.w[5]);
+        self.emit_opcode_with_operand(0x20d, sz as u16);
         Step::Done(self.emit_validate_type_operation((piv.w[0] as i32) >> 16, 0x17, 0))
     }
 
     /// Sized end-with opcode 0x20e.
     fn op_end_with_size(&mut self, n: &RawNode) -> Step {
         let inner = self.node_at(NodeRef(n.w[5]));
-        let size = self.emit_get_type_size3(inner.w[5]);
-        self.emit_opcode2(0x20e, size as u16);
+        let size = self.emit_fixed_type_size(inner.w[5]);
+        self.emit_opcode_with_operand(0x20e, size as u16);
         DONE
     }
 
@@ -792,9 +792,9 @@ impl<'a> Emitter<'a> {
     /// member-value opcode.
     fn op_inner_member_value(&mut self, n: &RawNode) -> Step {
         let inner = self.node_at(NodeRef(n.w[5]));
-        self.process_linked_list(NodeRef(inner.w[5]), 1);
+        self.emit_list_elements(NodeRef(inner.w[5]), 1);
         if inner.w[4] == 0 {
-            self.emit_value2(0x1c3);
+            self.emit_opcode(0x1c3);
             return DONE;
         }
         let mut p = self.node_at(NodeRef(inner.w[4]));
@@ -809,10 +809,10 @@ impl<'a> Emitter<'a> {
 
     /// Process the list, then the member size opcode 0x20f.
     fn op_member_size_list(&mut self, n: &RawNode) -> Step {
-        self.process_linked_list(NodeRef(n.w[5]), 1);
+        self.emit_list_elements(NodeRef(n.w[5]), 1);
         let child = self.node_at(NodeRef(n.w[4]));
-        let size = self.emit_get_type_size3(child.w[5]);
-        self.emit_opcode2(0x20f, size as u16);
+        let size = self.emit_fixed_type_size(child.w[5]);
+        self.emit_opcode_with_operand(0x20f, size as u16);
         DONE
     }
 
@@ -830,9 +830,9 @@ impl<'a> Emitter<'a> {
             cur = NodeRef(n5.w[5]);
         }
         if count < 2 {
-            self.emit_value2(opcode);
+            self.emit_opcode(opcode);
         } else {
-            self.emit_opcode2(opcode, count * 2);
+            self.emit_opcode_with_operand(opcode, count * 2);
         }
         self.emit_arg_list_sizes(cur);
         DONE
@@ -862,8 +862,8 @@ impl<'a> Emitter<'a> {
                 (cur, NodeRef(0))
             };
             let elem = self.skip_type_wrappers(elem);
-            let sz = self.emit_get_type_size3(self.arena.get(elem).w[5]);
-            self.emit_word2(sz as u16);
+            let sz = self.emit_fixed_type_size(self.arena.get(elem).w[5]);
+            self.emit_bare_word(sz as u16);
             cur = next;
         }
     }
@@ -925,10 +925,10 @@ impl<'a> Emitter<'a> {
         if !crate::resolver::is_dispatch_binding(ctx_kind, &sym.heap, sym.member_off) {
             return false;
         }
-        let size = self.emit_get_type_size3(p6n.w[5]);
+        let size = self.emit_fixed_type_size(p6n.w[5]);
         // case 0x42 -> base 0x2ff; case 0x43 -> base 0x3f6.
         let opcode = if op == 0x43 { 0x3f6 } else { 0x2ff };
-        self.emit_opcode2(opcode, size as u16);
+        self.emit_opcode_with_operand(opcode, size as u16);
         self.stream.emit_constant(Constant::Descriptor(type_value));
         true
     }
@@ -945,7 +945,7 @@ impl<'a> Emitter<'a> {
             0x46 => 0x15d,
             _ => 0x15e,
         };
-        self.emit_type_conversion2(target, node, true);
+        self.emit_list_conversion(target, node, true);
         if n.w[0] & 0xffff_0000 != 0x20000 {
             self.emit_dispatch_opcode(NodeRef(n.w[5]), 2, n.type_tag());
         }
@@ -955,14 +955,14 @@ impl<'a> Emitter<'a> {
     /// Cases 0x48..=0x4b: traverse list, emit a fixed opcode; results that are
     /// not the 0x20000 form additionally dispatch the operand (depth 1).
     fn op_traverse_dispatch(&mut self, n: &RawNode, op: i32) -> Step {
-        self.traverse_node_tree(NodeRef(n.w[5]), 1);
+        self.emit_list_reversed(NodeRef(n.w[5]), 1);
         let value = match op {
             0x48 => 0x158,
             0x49 => 0x15a,
             0x4a => 0x159,
             _ => 0x15b,
         };
-        self.emit_value2(value);
+        self.emit_opcode(value);
         if n.w[0] & 0xffff_0000 != 0x20000 {
             self.emit_dispatch_opcode(NodeRef(n.w[5]), 1, n.type_tag());
         }
@@ -992,11 +992,11 @@ impl<'a> Emitter<'a> {
         };
         let opcode = if op == 0x51 { k - 2 } else { k };
         if !typed {
-            self.traverse_node_tree(NodeRef(n.w[5]), 1);
-            self.emit_value2(opcode as usize);
+            self.emit_list_reversed(NodeRef(n.w[5]), 1);
+            self.emit_opcode(opcode as usize);
         } else {
             let inner = self.node_at(NodeRef(n.w[5]));
-            self.traverse_node_tree(NodeRef(inner.w[5]), 1);
+            self.emit_list_reversed(NodeRef(inner.w[5]), 1);
             let p = self.node_at(NodeRef(inner.w[4]));
             let typeval = Constant::Descriptor(p.w[4]);
             self.emit_opcode_constant(opcode as usize, typeval);
@@ -1009,7 +1009,7 @@ impl<'a> Emitter<'a> {
     fn op_conversion_or_traverse(&mut self, node: NodeRef, n: &RawNode) -> Step {
         if n.w[1] & 0x4000 == 0 {
             let target = ((n.w[1] & 0x8000) | 0x6f_0000) >> 0xe;
-            self.emit_type_conversion2(target as i32, node, true);
+            self.emit_list_conversion(target as i32, node, true);
             return DONE;
         }
         let value = (if n.w[1] & 0x8000 != 0 { 2 } else { 0 }) + 0x1bb;
@@ -1019,17 +1019,17 @@ impl<'a> Emitter<'a> {
     /// Traverse list, then a fixed opcode + validation (flag 0x4000 clear) or a
     /// sized opcode + object-type validation (set).
     fn op_traverse_validate(&mut self, n: &RawNode, context: u32) -> Step {
-        self.traverse_node_tree(NodeRef(n.w[5]), 1);
+        self.emit_list_reversed(NodeRef(n.w[5]), 1);
         let flags16 = n.w[1] & 0xffff;
         let type_tag = n.type_tag();
         if flags16 & 0x4000 == 0 {
             let value = if flags16 & 0x8000 != 0 { 0x3fb } else { 0x3fd };
-            self.emit_value2(value);
+            self.emit_opcode(value);
             self.emit_validate_type_operation(type_tag, 0, context);
         } else {
-            let size = self.emit_get_type_size3(n.w[6]);
+            let size = self.emit_fixed_type_size(n.w[6]);
             let opcode = (((!flags16) & 0x8000) | 0xff_0000) >> 0xe;
-            self.emit_opcode2(opcode as usize, size as u16);
+            self.emit_opcode_with_operand(opcode as usize, size as u16);
             self.emit_validate_type_operation(type_tag, 0x17, context);
         }
         DONE
@@ -1038,12 +1038,12 @@ impl<'a> Emitter<'a> {
     /// Traverse list, then a sized opcode + object-type validation (flag bit
     /// 0x40 set) or the fixed opcode 0x3ff (clear).
     fn op_traverse_sized(&mut self, n: &RawNode, context: u32) -> Step {
-        self.traverse_node_tree(NodeRef(n.w[5]), 1);
+        self.emit_list_reversed(NodeRef(n.w[5]), 1);
         if (n.w[1] >> 8) & 0x40 == 0 {
             return Step::Tail(0x3ff);
         }
-        let size = self.emit_get_type_size3(n.w[6]);
-        self.emit_opcode2(0x400, size as u16);
+        let size = self.emit_fixed_type_size(n.w[6]);
+        self.emit_opcode_with_operand(0x400, size as u16);
         self.emit_validate_type_operation(n.type_tag(), 0x17, context);
         DONE
     }
@@ -1083,12 +1083,12 @@ impl<'a> Emitter<'a> {
             "0x60 member reference needs the module symbol context \
              (Emitter::with_symbol_context)",
         );
-        crate::resolver::resolve_reference2(
+        crate::resolver::resolve_reference(
             self.arena,
             node,
             &sym.heap,
             sym.member_off,
-            sym.ctx_flag_c,
+            sym.context_flags,
             sym.binding,
         )
     }
@@ -1111,7 +1111,7 @@ impl<'a> Emitter<'a> {
             callee: NodeRef(n.w[6]),
             arg_list: NodeRef(n.w[5]),
             member_id: n.w[7] as u16,
-            size: self.emit_get_type_size3(n.w[8]) as u16,
+            size: self.emit_fixed_type_size(n.w[8]) as u16,
             node9: n.w[9],
         };
         Step::Done(self.emit_call(&desc, context))
@@ -1143,7 +1143,7 @@ impl<'a> Emitter<'a> {
         let cn = self.node_at(child);
         let (value, needs_word) =
             Self::member_ref_opcode(n.w[0] & 0xffff_0000, cn.w[0] & 0xffff_0000, context);
-        self.emit_value2(value as usize);
+        self.emit_opcode(value as usize);
         if needs_word {
             self.stream.emit_constant(Constant::Descriptor(n.w[5]));
         }
@@ -1175,24 +1175,24 @@ impl<'a> Emitter<'a> {
     /// 0x80 is set), the word[8] trailing word, and the per-type validation.
     fn op_member_call(&mut self, n: &RawNode, context: u32) -> Step {
         if n.w[5] != 0 {
-            self.process_linked_list(NodeRef(n.w[5]), 3);
+            self.emit_list_elements(NodeRef(n.w[5]), 3);
         }
         self.emit_expr(NodeRef(n.w[4]), 1);
         let class = (n.w[1] & 0x300) >> 8;
         if class == 1 || class == 2 {
-            self.emit_opcode2(0x3af + class as usize, n.w[8] as u16);
+            self.emit_opcode_with_operand(0x3af + class as usize, n.w[8] as u16);
             return DONE;
         }
         let opcode = if class == 0 { 0x3ae } else { 0x3af };
-        let size = if n.w[6] != 0 { self.emit_get_type_size3(n.w[6]) } else { 0 };
+        let size = if n.w[6] != 0 { self.emit_fixed_type_size(n.w[6]) } else { 0 };
         if (n.w[1] >> 8) & 0x80 == 0 {
-            self.emit_opcode2(opcode, size as u16);
+            self.emit_opcode_with_operand(opcode, size as u16);
         } else {
-            self.emit_opcode2(0x3f2, size as u16);
-            let s7 = self.emit_get_type_size3(n.w[7]);
-            self.emit_word2(s7 as u16);
+            self.emit_opcode_with_operand(0x3f2, size as u16);
+            let s7 = self.emit_fixed_type_size(n.w[7]);
+            self.emit_bare_word(s7 as u16);
         }
-        self.emit_word2(n.w[8] as u16);
+        self.emit_bare_word(n.w[8] as u16);
         Step::Done(self.emit_validate_type_operation((n.w[0] as i32) >> 16, 0x17, context))
     }
 
@@ -1208,7 +1208,7 @@ impl<'a> Emitter<'a> {
     fn op_store_let(&mut self, node: NodeRef, n: &RawNode, context: u32) -> Step {
         let w8 = (n.w[8] as i16) != 0;
         let opcode = Self::store_let_opcode(n.w[1] & 0xffff, self.child_region(n), w8);
-        self.emit_instruction2(node, opcode as usize, false, true);
+        self.emit_node_instruction(node, opcode as usize, false, true);
         Step::Done(self.emit_validate_type_operation(n.type_tag(), 0x17, context))
     }
 
@@ -1233,7 +1233,7 @@ impl<'a> Emitter<'a> {
         let f = n.w[1] & 0xffff;
         let opcode = Self::copy_instruction_opcode(f, self.child_region(n));
         let has_arg = f & 0x2000 != 0;
-        self.emit_instruction2(node, opcode as usize, has_arg, false);
+        self.emit_node_instruction(node, opcode as usize, has_arg, false);
         DONE
     }
 
@@ -1260,7 +1260,7 @@ impl<'a> Emitter<'a> {
     /// Instruction taking an argument, selected by flags and the child region.
     fn op_instruction(&mut self, node: NodeRef, n: &RawNode) -> Step {
         let opcode = Self::instruction_opcode(n.w[1] & 0xffff, self.child_region(n));
-        self.emit_instruction2(node, opcode as usize, true, false);
+        self.emit_node_instruction(node, opcode as usize, true, false);
         DONE
     }
 
@@ -1286,7 +1286,7 @@ impl<'a> Emitter<'a> {
         } else {
             0x3a6 + if f & 0x8000 != 0 { 4 } else { 0 }
         };
-        self.emit_instruction2(node, opcode as usize, true, false);
+        self.emit_node_instruction(node, opcode as usize, true, false);
         DONE
     }
 }

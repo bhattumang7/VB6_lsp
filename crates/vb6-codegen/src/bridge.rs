@@ -3,8 +3,8 @@
 //!
 //! vb6-sema resolves a name to a [`vb6_sema::VbaType`] and a storage kind
 //! (`NameResolution`); it does **not** compute frame offsets (those come from
-//! [`crate::bind::ProcFrame`] / [`crate::bind::ParamFrame`], which reproduce
-//! VB6's exact frame layout). This module maps a `VbaType` onto the two codegen
+//! [`crate::bind::ProcFrame`] / [`crate::bind::ParamFrame`], which follow VB6's
+//! frame layout). This module maps a `VbaType` onto the two codegen
 //! quantities the reference path needs:
 //!
 //! * the **frame type-context** ([`type_ctx`]) — drives `ProcFrame`'s slot

@@ -25,8 +25,7 @@ pub(super) fn lower_call(
         .ok_or(LowerErrorKind::UnsupportedNode)?;
     // A `Declare`d external DLL function is collected with the module's
     // procedures, but its calling convention differs and is not implemented.
-    // `body == u32::MAX` is the "no body" sentinel `collect_top_decl` uses to
-    // mark a Declare.
+    // `body == u32::MAX` is the "no body" marker of a Declare.
     if proc.body == u32::MAX || proc.params.iter().any(|p| p.flags.param_array) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
@@ -54,7 +53,7 @@ pub(super) fn lower_call(
     }
     let has_owned_arg = args
         .iter()
-        .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RtcString { .. })));
+        .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RuntimeString { .. })));
     if has_owned_arg {
         if result.is_some() {
             return Err(LowerErrorKind::UnsupportedNode);
@@ -130,8 +129,8 @@ fn emit_coerced_expr_bytes(
 }
 
 /// A runtime-string result passed as a ByVal String argument: materialize the
-/// rtc into a temp, copy that owned BSTR into a string temp (0xfd 0xfe), pass the
-/// string temp, and after the call free the string temp (0x2f) and the rtc result
+/// runtime into a temp, copy that owned BSTR into a string temp (0xfd 0xfe), pass the
+/// string temp, and after the call free the string temp (0x2f) and the runtime result
 /// temp (0x35). Only the single-argument Sub-call form is handled.
 fn lower_call_owned_string_arg(
     ctx: &LowerCtx,
@@ -148,7 +147,7 @@ fn lower_call_owned_string_arg(
     if !param.flags.by_val || !matches!(param.vba_type, VbaType::String) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let (result_temp, free) = emit_rtc_string_call(ctx, args[0], expr_arena, out)?;
+    let (result_temp, free) = emit_runtime_string_call(ctx, args[0], expr_arena, out)?;
     out.push(0x04);
     out.extend_from_slice(&result_temp.to_le_bytes());
     let copy_temp = alloc_owned_copy_temp(ctx);
@@ -769,22 +768,22 @@ pub(super) fn emit_object_temp_release_list(temps: &[i16], out: &mut Code) {
 
 /// Emit a String-returning runtime-library call, producing its result into a hidden
 /// 16-byte temp: the sequence `<args> 04<result> 0a<ref> <arg-bytes>`. Allocates the
-/// call's temps and emits; see [`emit_rtc_string_call_at`] for the pre-reserved form.
-pub(super) fn emit_rtc_string_call(
+/// call's temps and emits; see [`emit_runtime_string_call_at`] for the pre-reserved form.
+pub(super) fn emit_runtime_string_call(
     ctx: &LowerCtx,
     call_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(i16, Vec<i16>), LowerErrorKind> {
-    emit_rtc_string_call_at(ctx, call_id, None, expr_arena, out)
+    emit_runtime_string_call_at(ctx, call_id, None, expr_arena, out)
 }
 
 /// Emit a String-returning runtime call, using the temporaries already taken for
-/// it (see [`reserve_rtc_temps`]) or taking them after those the arguments
+/// it (see [`reserve_runtime_temps`]) or taking them after those the arguments
 /// themselves need. Leaves nothing on the stack. Returns
 /// `(result_temp, variant_temps_to_free)` — the owned variant temps (any
 /// Missing-variant temps and the result temp), in allocation order.
-pub(super) fn emit_rtc_string_call_at(
+pub(super) fn emit_runtime_string_call_at(
     ctx: &LowerCtx,
     call_id: NodeId,
     reserved: Option<&[i16]>,
@@ -792,7 +791,7 @@ pub(super) fn emit_rtc_string_call_at(
     out: &mut Code,
 ) -> Result<(i16, Vec<i16>), LowerErrorKind> {
     let sig = match ctx.module.builtins.get(&call_id.0) {
-        Some(BuiltinCall::RtcString { args }) => args.clone(),
+        Some(BuiltinCall::RuntimeString { args }) => args.clone(),
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let args_id = match expr_arena.get(call_id) {
@@ -805,16 +804,16 @@ pub(super) fn emit_rtc_string_call_at(
     };
     let supplied = sig
         .iter()
-        .filter(|a| !matches!(a, RtcArg::MissingVariant))
+        .filter(|a| !matches!(a, RuntimeArg::MissingVariant))
         .count();
     if arg_ids.len() != supplied {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     // Every argument is evaluated before any of them is converted for the call.
     let mut arg_values: Vec<Code> = Vec::with_capacity(arg_ids.len());
-    for (mode, &arg) in sig.iter().filter(|a| !matches!(a, RtcArg::MissingVariant)).zip(&arg_ids) {
+    for (mode, &arg) in sig.iter().filter(|a| !matches!(a, RuntimeArg::MissingVariant)).zip(&arg_ids) {
         let mut value = Code::new();
-        if let RtcArg::ByVal(ty) = mode {
+        if let RuntimeArg::ByVal(ty) = mode {
             let mut a = NodeArena::new();
             let mut root = lower_expr(ctx, arg, expr_arena, &mut a)?;
             if let Some(tag) = conversion_tag(ty) {
@@ -828,7 +827,7 @@ pub(super) fn emit_rtc_string_call_at(
     }
     let temps = match reserved {
         Some(temps) => temps.to_vec(),
-        None => reserve_rtc_temps(ctx, &sig),
+        None => reserve_runtime_temps(ctx, &sig),
     };
     let result_temp = *temps.last().ok_or(LowerErrorKind::UnsupportedNode)?;
 
@@ -840,12 +839,12 @@ pub(super) fn emit_rtc_string_call_at(
     for mode in sig.iter() {
         let mut p = Code::new();
         match mode {
-            RtcArg::ByVal(ty) => {
+            RuntimeArg::ByVal(ty) => {
                 p.append(&arg_values[arg_cursor]);
                 arg_cursor += 1;
                 arg_bytes += call_arg_bytes(ty);
             }
-            RtcArg::Boxed => {
+            RuntimeArg::Boxed => {
                 let arg = arg_ids[arg_cursor];
                 arg_cursor += 1;
                 let temp = temps[slot_k];
@@ -860,7 +859,7 @@ pub(super) fn emit_rtc_string_call_at(
                 p.extend_from_slice(&[vt, 0x40]);
                 arg_bytes += 4;
             }
-            RtcArg::MissingVariant => {
+            RuntimeArg::MissingVariant => {
                 slot_k += 1;
                 let temp = temps[slot_k];
                 slot_k += 1;
@@ -890,7 +889,7 @@ pub(super) fn emit_rtc_string_call_at(
 }
 
 /// Materialize one operand of an owned-temp concat as a BSTR address on the stack.
-/// `runtime_base` is the pre-reserved temp base for an rtc operand (`None` for a plain
+/// `runtime_base` is the pre-reserved temp base for a runtime operand (`None` for a plain
 /// operand). A runtime-string result is produced into its temp then `04<temp>` (the
 /// owned variant temps are appended to `runtime_owned`); a plain String variable is
 /// value-loaded and copied into a fresh temp (`6c<var> 46<temp>`); a string literal
@@ -904,7 +903,7 @@ pub(super) fn materialize_owned_concat_operand(
     runtime_owned: &mut Vec<i16>,
 ) -> Result<(), LowerErrorKind> {
     if let Some(temps) = reserved {
-        let (result_temp, free) = emit_rtc_string_call_at(ctx, op, Some(temps), expr_arena, out)?;
+        let (result_temp, free) = emit_runtime_string_call_at(ctx, op, Some(temps), expr_arena, out)?;
         runtime_owned.extend(free);
         out.push(0x04);
         out.extend_from_slice(&result_temp.to_le_bytes());
@@ -934,12 +933,12 @@ pub(super) fn materialize_owned_concat_operand(
 }
 
 /// Lower an owned-temp concatenation assignment `s = <chain>` where at least one
-/// operand is a runtime-string result. The compiler reserves every rtc operand's
+/// operand is a runtime-string result. The compiler reserves every runtime operand's
 /// temps first (in source order), then the materialization/concat temps. Each
 /// operand is materialized to a BSTR address (left-to-right); adjacent pairs
 /// concatenate with `0xfb 0xef <temp>` (the result address stays on the stack and
 /// chains). Finally the result is loaded (0x60), moved into the target (0x31), and
-/// all owned temps (rtc results first, then concat results) freed.
+/// all owned temps (runtime results first, then concat results) freed.
 pub(super) fn lower_owned_concat(
     ctx: &LowerCtx,
     target: Slot,
@@ -952,11 +951,11 @@ pub(super) fn lower_owned_concat(
     if ops.len() < 2 {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    // Reserve each rtc operand's temps up front, in source order.
+    // Reserve each runtime operand's temps up front, in source order.
     let runtime_temps: Vec<Option<Vec<i16>>> = ops
         .iter()
         .map(|&op| match ctx.module.builtins.get(&op.0) {
-            Some(BuiltinCall::RtcString { args }) => Some(reserve_rtc_temps(ctx, args)),
+            Some(BuiltinCall::RuntimeString { args }) => Some(reserve_runtime_temps(ctx, args)),
             _ => None,
         })
         .collect();
@@ -973,14 +972,14 @@ pub(super) fn lower_owned_concat(
     }
     out.push(0x60);
     target.emit_store(ctx, 9, out);
-    // Owned temps to free: the rtc result/Missing temps (allocation order) then the
+    // Owned temps to free: the runtime result/Missing temps (allocation order) then the
     // concat result temps (allocation order).
     runtime_owned.append(&mut concat_owned);
     emit_variant_temp_free(out, &runtime_owned);
     Ok(())
 }
 
-/// Lower `r = Len(<runtime-string call>)` into a Long target: produce the rtc result
+/// Lower `r = Len(<runtime-string call>)` into a Long target: produce the runtime result
 /// into a hidden temp, take its length with the release-aware Len opcode
 /// (`0xfb 0xeb <scratch>` then `0xfc 0x22`), store the Long, and free the result
 /// temp. The Len scratch temp is not freed.
@@ -996,7 +995,7 @@ pub(super) fn lower_owned_len(
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let arg = single_index(args_id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
-    let (result_temp, free) = emit_rtc_string_call(ctx, arg, expr_arena, out)?;
+    let (result_temp, free) = emit_runtime_string_call(ctx, arg, expr_arena, out)?;
     out.push(0x04);
     out.extend_from_slice(&result_temp.to_le_bytes());
     let scratch = ctx.take_temp(10, false);
@@ -1009,10 +1008,10 @@ pub(super) fn lower_owned_len(
 }
 
 /// Lower `r = (<a> CMP <b>)` where at least one operand is a runtime-string result.
-/// Operands are materialized to BSTR addresses (rtc temps reserved first); the
+/// Operands are materialized to BSTR addresses (runtime temps reserved first); the
 /// owned marker `0x5d` follows the non-owned operand (none if both are owned); then
 /// the compare-into-temp opcode (`0xfb <op> <temp>`) and finalize (`0x55`). The
-/// Integer result is stored; only the rtc result temps are freed.
+/// Integer result is stored; only the runtime result temps are freed.
 pub(super) fn lower_owned_compare(
     ctx: &LowerCtx,
     target: Slot,
@@ -1029,7 +1028,7 @@ pub(super) fn lower_owned_compare(
     let runtime_temps: Vec<Option<Vec<i16>>> = ops
         .iter()
         .map(|&o| match ctx.module.builtins.get(&o.0) {
-            Some(BuiltinCall::RtcString { args }) => Some(reserve_rtc_temps(ctx, args)),
+            Some(BuiltinCall::RuntimeString { args }) => Some(reserve_runtime_temps(ctx, args)),
             _ => None,
         })
         .collect();

@@ -35,16 +35,16 @@ fn emit_load_store_writes_three_bytes() {
 }
 
 #[test]
-fn emit_word4_writes_two_words_in_order() {
+fn emit_two_words_writes_two_words_in_order() {
     let mut s = PcodeStream::new();
-    s.emit_word4(0x1234, 0x5678);
+    s.emit_two_words(0x1234, 0x5678);
     assert_eq!(s.bytes(), &[0x34, 0x12, 0x78, 0x56]);
 }
 
 #[test]
-fn emit_pcode3_writes_opcode_then_two_operands() {
+fn emit_three_words_writes_opcode_then_two_operands() {
     let mut s = PcodeStream::new();
-    s.emit_pcode3(0x00e0, 0x0001, 0x0002);
+    s.emit_three_words(0x00e0, 0x0001, 0x0002);
     assert_eq!(s.bytes(), &[0xe0, 0x00, 0x01, 0x00, 0x02, 0x00]);
 }
 

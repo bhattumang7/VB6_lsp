@@ -22,19 +22,19 @@ pub struct DeclContext {
     pub kind_disc: i32,
     /// `ctx[4]` - the type mode/flags (size class).
     pub type_flags: i32,
-    /// `ctx[5]` — low 3 bits seed record `+0x3a`.
-    pub field5: i32,
+    /// Procedure-level bits stored in the record.
+    pub procedure_bits: i32,
     /// `ctx[6]` — slot (parameter/field) count.
     pub slot_count: i16,
-    /// `ctx[7]` — the member-dispatch id (written to a method bag's `+0x30`).
+    /// The member dispatch id (written to a method's record).
     pub member_id: i16,
     /// `ctx[9]` — `0x19` marks the has-parameters form; `0x18` suppresses the
     /// record `+0` `0x20` bit.
     pub flag9: i16,
     /// low 16 bits of `ctx[0xc]` — declaration flag bits.
-    pub flags_c: u16,
-    /// `*(short*)(ctx + 0x1a)` — optional-parameter / default marker.
-    pub field_1a: i16,
+    pub high_flags: u16,
+    /// Optional-argument / default marker.
+    pub optional_marker: i16,
     /// The return/element type word used to build the type node.
     pub return_type_word: u16,
 }
@@ -42,9 +42,9 @@ pub struct DeclContext {
 /// The "bad declaration" status (`0x80028ca1`).
 const EB_BAD_DECL: i32 = 0x80028ca1u32 as i32;
 
-/// Pack the size-class nibble for `mode` (`1->1, 2->2, 4->4, 8->8`, else `0`)
-/// into the high nibble of record byte `+1`.
-fn set_type_mode2(heap: &mut HeapContext, rec: u32, mode: i32) {
+/// Pack the size class for `mode` (`1->1, 2->2, 4->4, 8->8`, else `0`) into the
+/// record.
+fn set_size_class(heap: &mut HeapContext, rec: u32, mode: i32) {
     let o = (rec + 1) as usize;
     let nibble = (((((mode == 4) as u8 | ((mode == 8) as u8) << 1) << 1 | (mode == 2) as u8) << 1)
         | (mode == 1) as u8)
@@ -90,18 +90,18 @@ pub fn build_declaration_scalar(
 
     let rec = allocate_declaration_record(heap, ctx)?;
     write_common_fields(heap, rec, ctx);
-    write_flag_bits(heap, rec, ctx.flags_c, ctx.field5);
+    write_flag_bits(heap, rec, ctx.high_flags, ctx.procedure_bits);
 
     // ── Slot-count / optional-marker gates ───────────────────────────────────
     let sc = ctx.slot_count;
     if !(0..0x3d).contains(&sc) {
         return Err(EB_BAD_DECL);
     }
-    let f1a = ctx.field_1a;
-    if !(-1..0x3d).contains(&f1a) {
+    let marker = ctx.optional_marker;
+    if !(-1..0x3d).contains(&marker) {
         return Err(EB_BAD_DECL);
     }
-    write_optional_marker(heap, rec, f1a);
+    write_optional_marker(heap, rec, marker);
 
     if ctx.flag9 == 0x19 {
         unimplemented!("declaration with parameters (ctx[9] == 0x19)");
@@ -112,8 +112,8 @@ pub fn build_declaration_scalar(
         write_scalar_type_node(heap, rec, ctx);
     }
 
-    // ── Slot loop prologue ───────────────────────────────────────────────────
-    // +0x3b low 6 bits = slot count
+    // ── Slot setup ───────────────────────────────────────────────────────────
+    // Record the slot count.
     {
         let o = (rec + 0x3b) as usize;
         heap.mem[o] = ((sc as u8 ^ heap.mem[o]) & 0x3f) ^ heap.mem[o];
@@ -121,7 +121,7 @@ pub fn build_declaration_scalar(
     if sc > 0 {
         build_record_slots(heap, rec, is_record, sc, field_type_words)?;
     }
-    // Post-loop: +0x3a bit 4 = local_3c (0 on the scalar/record-scalar-fields path).
+    // After the slots: flag clear on the scalar path.
     {
         let o = (rec + 0x3a) as usize;
         heap.mem[o] &= 0xef;
@@ -135,7 +135,7 @@ pub fn build_declaration_scalar(
 fn allocate_declaration_record(heap: &mut HeapContext, ctx: &DeclContext) -> Result<u32, i32> {
     if ctx.kind_disc < 2 {
         let rec = heap.allocate_method_bag()?;
-        // record +1 low 3 bits = 1; +0 bit 0x40 for kind 1; +0x30 = member id.
+        // Record kind, inline marker for kind 1, and member id.
         let o1 = (rec + 1) as usize;
         heap.mem[o1] = (heap.mem[o1] & 0xf8) ^ 1;
         if ctx.kind_disc == 1 {
@@ -165,50 +165,50 @@ fn allocate_declaration_record(heap: &mut HeapContext, ctx: &DeclContext) -> Res
 /// mode.
 fn write_common_fields(heap: &mut HeapContext, rec: u32, ctx: &DeclContext) {
     let sig = ctx.sig;
-    // +0x18 &= 0xbfff
+    // Clear the flag.
     put_u16(heap, rec + 0x18, get_u16(heap, rec + 0x18) & 0xbfff);
-    // +8 = sig
+    // Store the signature.
     let o8 = (rec + 8) as usize;
     heap.mem[o8..o8 + 4].copy_from_slice(&sig.to_le_bytes());
-    // +0x18 = (+0x18 & 0xdfff) | ((sig < 1) << 13)
+    // Flag a signature below 1.
     let bit13 = if sig < 1 { 1u16 << 13 } else { 0 };
     put_u16(heap, rec + 0x18, (get_u16(heap, rec + 0x18) & 0xdfff) | bit13);
-    // type mode -> +1 high nibble
-    set_type_mode2(heap, rec, ctx.type_flags);
-    // +2 |= 0xfffe
+    // Store the size class.
+    set_size_class(heap, rec, ctx.type_flags);
+    // Set all but the low bit of the second word.
     put_u16(heap, rec + 2, get_u16(heap, rec + 2) | 0xfffe);
 }
 
-/// Flag-derived bits: `flags_c` bits and the low-3-bit `field5` value.
-fn write_flag_bits(heap: &mut HeapContext, rec: u32, flags_c: u16, field5: i32) {
-    if flags_c & 1 != 0 {
+/// Flag-derived bits: `high_flags` bits and the low-3-bit `procedure_bits` value.
+fn write_flag_bits(heap: &mut HeapContext, rec: u32, high_flags: u16, procedure_bits: i32) {
+    if high_flags & 1 != 0 {
         let o1 = (rec + 1) as usize;
         heap.mem[o1] |= 8;
     }
-    if flags_c & 0x80 != 0 {
+    if high_flags & 0x80 != 0 {
         let o = (rec + 0x3c) as usize;
         heap.mem[o] |= 0x40;
     }
-    // +0x3b = (+0x3b & 0xbf) | ((flags_c >> 15) << 6)
+    // Carry the high bit of the context flags into the record.
     {
         let o = (rec + 0x3b) as usize;
-        heap.mem[o] = (heap.mem[o] & 0xbf) | (((flags_c >> 15) as u8) << 6);
+        heap.mem[o] = (heap.mem[o] & 0xbf) | (((high_flags >> 15) as u8) << 6);
     }
-    // +0x3a low 3 bits = field5
+    // Procedure-level bits from the context.
     {
         let o = (rec + 0x3a) as usize;
-        heap.mem[o] = ((field5 as u8 ^ heap.mem[o]) & 7) ^ heap.mem[o];
+        heap.mem[o] = ((procedure_bits as u8 ^ heap.mem[o]) & 7) ^ heap.mem[o];
     }
 }
 
-/// +0x3c low 6 bits = `f1a` (or 0x3f when `f1a == -1`); +0x3d &= 0xf9.
-fn write_optional_marker(heap: &mut HeapContext, rec: u32, f1a: i16) {
+/// Store the optional marker (0x3f when it is `-1`) and clear the related bits.
+fn write_optional_marker(heap: &mut HeapContext, rec: u32, marker: i16) {
     let o = (rec + 0x3c) as usize;
     let b = heap.mem[o];
-    heap.mem[o] = if f1a == -1 {
+    heap.mem[o] = if marker == -1 {
         (b & 0xc0) ^ 0x3f
     } else {
-        ((f1a as u8 ^ b) & 0x3f) ^ b
+        ((marker as u8 ^ b) & 0x3f) ^ b
     };
     let o = (rec + 0x3d) as usize;
     heap.mem[o] &= 0xf9;
@@ -219,12 +219,12 @@ fn write_scalar_type_node(heap: &mut HeapContext, rec: u32, ctx: &DeclContext) {
     let node = build_inline_type_node(ctx.return_type_word);
     let o2c = (rec + 0x2c) as usize;
     heap.mem[o2c..o2c + 4].copy_from_slice(&node.to_le_bytes());
-    // +0x3a bit 3 = inline flag (the type node reports inline => 1)
+    // Mark a type node that is stored inline.
     {
         let o = (rec + 0x3a) as usize;
         heap.mem[o] = (1 << 3) | (heap.mem[o] & 0xf7);
     }
-    // +0 |= 0x20 (clearing 0x10) unless ctx[9] == 0x18
+    // Mark the record declared, unless the context says otherwise.
     if ctx.flag9 != 0x18 {
         let o = rec as usize;
         heap.mem[o] = (heap.mem[o] & 0xef) | 0x20;
@@ -258,16 +258,14 @@ fn build_record_slots(
     Ok(())
 }
 
-/// The slot-loop body for a simple scalar field/param: allocate the property
+/// The slot body for a simple scalar field or parameter: allocate the property
 /// record, link it under the parent's child list, and store the inline type node
-/// at `+0xc` - the operand the resolver reads.
+/// in it, which is the operand the resolver reads.
 ///
-/// `parent_rec` is the owning member record's offset (its child-list head sits at
-/// `parent_rec + 0x28`); `tail` is the caller's running child-list tail
-/// ([`NIL`](crate::heap::NIL) initially). `slot_flags` is the slot's descriptor
-/// flag word; only the all-clear scalar case is handled - the string (`& 0x20`),
-/// array (`& 8`), by-reference (`& 4`) and optional (`& 0x30`) sub-paths are not
-/// implemented.
+/// `parent_rec` is the owning member record's offset and `tail` the running
+/// child-list tail ([`NIL`](crate::heap::NIL) initially). Only the all-clear
+/// `slot_flags` scalar case is handled: the string (`& 0x20`), array (`& 8`),
+/// by-reference (`& 4`) and optional (`& 0x30`) sub-paths are not implemented.
 pub fn build_property_slot_scalar(
     heap: &mut HeapContext,
     slot_type_word: u16,
@@ -283,26 +281,26 @@ pub fn build_property_slot_scalar(
     }
 
     let rec = heap.allocate_property_bag()?;
-    heap.link_list_node3(rec, parent_rec + 0x28, tail);
+    heap.append_to_list(rec, parent_rec + 0x28, tail);
 
-    // +1 low 3 bits = 3
+    // Record class 3.
     let o1 = (rec + 1) as usize;
     heap.mem[o1] = (heap.mem[o1] & 0xf8) ^ 3;
 
-    // Inline type node (the base-type path reports inline ⇒ local_20 = 1).
+    // Inline type node (the base-type path reports inline).
     let node = build_inline_type_node(slot_type_word);
 
-    // +0 bit 6 = inline flag
+    // Mark the operand inline.
     let o0 = rec as usize;
     heap.mem[o0] = (1u8 << 6) | (heap.mem[o0] & 0xbf);
-    // +0xc = the inline type node
+    // The inline type node.
     let oc = (rec + 0xc) as usize;
     heap.mem[oc..oc + 4].copy_from_slice(&node.to_le_bytes());
-    // +2 |= 0xfffe
+    // Set all but the low bit of the second word.
     put_u16(heap, rec + 2, get_u16(heap, rec + 2) | 0xfffe);
-    // +0 |= 0x20 (clearing 0x10)
+    // Mark the record declared.
     heap.mem[o0] = (heap.mem[o0] & 0xef) | 0x20;
-    // +0x18 bit 2 when the type node's +1 low 3 bits are 0.
+    // Mark a type node of class 0.
     if heap.mem[(rec + 0xc) as usize + 1] & 7 == 0 {
         let o18 = (rec + 0x18) as usize;
         heap.mem[o18] |= 4;

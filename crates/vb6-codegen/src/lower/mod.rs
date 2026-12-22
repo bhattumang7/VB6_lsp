@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use vb6_sema::sema::{
-    BoundModule, BoundProc, BoundVar, BuiltinCall, ExternalClass, RtcArg, UnaryIntrinsic, VbaType,
+    BoundModule, BoundProc, BoundVar, BuiltinCall, ExternalClass, RuntimeArg, UnaryIntrinsic, VbaType,
     NameResolution, CompareMode,
 };
 use vb6_syntax::frontend::ast::{ExprArena, ExprNode, AstLit, BinOpKind, UnOpKind, DoKind, ExitKind, FileIoKind, LabelRef, OnErrorKind, ResumeTarget, Span};

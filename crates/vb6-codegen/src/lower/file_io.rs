@@ -58,7 +58,7 @@ fn emit_tree(ctx: &LowerCtx, arena: &NodeArena, root: NodeRef) -> Code {
 /// string or Variant result of a call) that must be released after the statement.
 fn creates_temp(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
     match module.builtins.get(&node.0) {
-        Some(BuiltinCall::RtcString { .. }) | Some(BuiltinCall::Convert(VbaType::String)) => return true,
+        Some(BuiltinCall::RuntimeString { .. }) | Some(BuiltinCall::Convert(VbaType::String)) => return true,
         _ => {}
     }
     match expr_arena.get(node) {

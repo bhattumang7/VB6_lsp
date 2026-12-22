@@ -1,5 +1,5 @@
-//! Emit the P-code byte stream for one proc of a VB6 module, for live
-//! cross-checking against the original compiler.
+//! Emit the P-code byte stream for one proc of a VB6 module.
+//!
 //!
 //! Usage: `emit_pcode <source.bas> [module_desc_hex] [proc_index]`
 //!

@@ -99,10 +99,10 @@ fn ref_expected(base: i32, operand: u16) -> Vec<u8> {
     opc2(ref_idx(base), operand)
 }
 
-/// Bytes of `traverse_node_tree` over `root`.
+/// Bytes of `emit_list_reversed` over `root`.
 fn traverse_bytes(a: &NodeArena, root: NodeRef) -> Vec<u8> {
     let mut e = Emitter::new(a);
-    e.traverse_node_tree(root, 2);
+    e.emit_list_reversed(root, 2);
     e.into_bytes()
 }
 
@@ -217,25 +217,25 @@ fn procedure_call_desc(
 }
 
 /// Symbol context whose member record classifies to resolver category 4
-/// (inline Long operand at +0xc, record byte+1 low3 = 3), binder-resolved.
+/// (inline Long operand, class 3), binder-resolved.
 fn member_record_symbol() -> crate::emit::SymbolContext {
     let mut heap = vec![0u8; 0x40];
-    heap[0x10] = 0x40; // +0 bit 6 → inline operand at +0xc
-    heap[0x11] = 0x03; // +1 low3 = 3
+    heap[0x10] = 0x40; // inline operand
+    heap[0x11] = 0x03; // class 3
     heap[0x10 + 0xc] = 8; // inline Long operand opcode
     crate::emit::SymbolContext {
         heap,
         member_off: 0x10,
-        ctx_flag_c: 0,
+        context_flags: 0,
         binding: Some((4, 0)), // binder-resolved (kind 4, byref 0)
     }
 }
 
-/// Bytes of `emit_binary_op_code_temp_descriptor(flags, ctx_flag_c, type_value)`.
-fn temp_descriptor_bytes(flags: u16, ctx_flag_c: u8, type_value: u32) -> Vec<u8> {
+/// Bytes of `emit_binary_op_code_temp_descriptor(flags, context_flags, type_value)`.
+fn temp_descriptor_bytes(flags: u16, context_flags: u8, type_value: u32) -> Vec<u8> {
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
-    e.emit_binary_op_code_temp_descriptor(flags, ctx_flag_c, type_value);
+    e.emit_binary_op_code_temp_descriptor(flags, context_flags, type_value);
     e.into_bytes()
 }
 
@@ -655,7 +655,7 @@ fn date_lit_assign_ctx_emits_fa_and_f64() {
 // ── Op 0x36 (Like operator) ───────────────────────────────────────────────
 //
 // case 0x36: emit LHS(call_ctx=1), RHS(call_ctx=1), then
-// emit_value2(0xd2).  RT_OPCODE_BYTE[0xd2=210]=0xfb ≥ 0xfb → extended form
+// emit_opcode(0xd2).  RT_OPCODE_BYTE[0xd2=210]=0xfb ≥ 0xfb → extended form
 // [0xfb, 0xd2].
 //
 // We use small integer literals as operands because emit_int_literal ignores
@@ -677,11 +677,11 @@ fn op_0x36_like_emits_operands_then_fb_d2() {
 // binary-operation path.  Both operands use call_ctx=1; the comparison
 // opcode depends on the node's type_tag:
 //
-//   type_tag=0x10 → emit_value2(0xf0):   RT_OPCODE_BYTE[0xf0]=0x2a  → [0x2a]
-//   type_tag=2    → emit_value2(0x18b):  RT_OPCODE_BYTE[0x18b]=0xfc → [0xfc, 0x8b]
-//   type_tag=10   → emit_value2(0x189) only when outer call_ctx is 1 or 3:
+//   type_tag=0x10 → emit_opcode(0xf0):   RT_OPCODE_BYTE[0xf0]=0x2a  → [0x2a]
+//   type_tag=2    → emit_opcode(0x18b):  RT_OPCODE_BYTE[0x18b]=0xfc → [0xfc, 0x8b]
+//   type_tag=10   → emit_opcode(0x189) only when outer call_ctx is 1 or 3:
 //                   RT_OPCODE_BYTE[0x189]=0x37 → [0x37]
-//   type_tag=0xb/0xc → emit_value2(0x18a): RT_OPCODE_BYTE[0x18a]=0x39 → [0x39]
+//   type_tag=0xb/0xc → emit_opcode(0x18a): RT_OPCODE_BYTE[0x18a]=0x39 → [0x39]
 //   other type_tag → no opcode (per-type validation emits nothing)
 //
 // Operands are integer literals (call_ctx is ignored by emit_int_literal).
@@ -694,7 +694,7 @@ fn is_op_type_tag_0x10_emits_operands_then_2a() {
 
 #[test]
 fn is_op_type_tag_2_emits_operands_then_fc_8b() {
-    // Is with type_tag=2 (String) → emit_value2(0x18b) → [0xfc, 0x8b]
+    // Is with type_tag=2 (String) → emit_opcode(0x18b) → [0xfc, 0x8b]
     assert_eq!(
         literal_pair_bytes(0x24, 2, 1, 2, 0),
         &[0xf4, 0x01, 0xf4, 0x02, 0xfc, 0x8b]
@@ -703,7 +703,7 @@ fn is_op_type_tag_2_emits_operands_then_fc_8b() {
 
 #[test]
 fn is_op_type_tag_single_outer_call_ctx_1_emits_operands_then_37() {
-    // Is with type_tag=10 (Single) and outer call_ctx=1 → emit_value2(0x189)
+    // Is with type_tag=10 (Single) and outer call_ctx=1 → emit_opcode(0x189)
     // RT_OPCODE_BYTE[0x189]=0x37 < 0xfb → single byte [0x37]
     assert_eq!(literal_pair_bytes(0x24, 10, 4, 7, 1), &[0xf4, 0x04, 0xf4, 0x07, 0x37]);
 }
@@ -717,7 +717,7 @@ fn is_op_type_tag_single_outer_call_ctx_0_emits_operands_only() {
 
 #[test]
 fn is_op_type_tag_double_outer_call_ctx_1_emits_operands_then_39() {
-    // Is with type_tag=0xb (Double) and outer call_ctx=1 → emit_value2(0x18a)
+    // Is with type_tag=0xb (Double) and outer call_ctx=1 → emit_opcode(0x18a)
     // RT_OPCODE_BYTE[0x18a]=0x39 < 0xfb → single byte [0x39]
     assert_eq!(literal_pair_bytes(0x24, 0xb, 1, 2, 1), &[0xf4, 0x01, 0xf4, 0x02, 0x39]);
 }
@@ -758,7 +758,7 @@ fn local_desc(offset: i16) -> crate::emit::RefDescriptor {
 fn emit_reference_4000_object_ntype_emits_0x3e() {
     // 0x4000 path: f_flags & 0x4000, nType == 0x10 (Object/Dispatch).
     // u_var6 = 0x23f; RT_OPCODE_BYTE[0x23f] = 0x3e (< 0xfb).
-    // emit_opcode2(0x23f, 0): emit_value2 → [0x3e], emit_word(0) → [0x00, 0x00].
+    // emit_opcode_with_operand(0x23f, 0): emit_opcode → [0x3e], emit_word(0) → [0x00, 0x00].
     use crate::tables::RT_OPCODE_BYTE;
     assert_eq!(RT_OPCODE_BYTE[0x23f], 0x3e);
     let desc = local_desc(0);
@@ -769,13 +769,13 @@ fn emit_reference_4000_object_ntype_emits_0x3e() {
 #[test]
 fn emit_reference_4000_other_ntype_emits_0x262_opcode() {
     // 0x4000 path: f_flags & 0x4000, nType == 5 (Single).
-    // u_var6 = 0x262; emit_opcode2(0x262, 0).
+    // u_var6 = 0x262; emit_opcode_with_operand(0x262, 0).
     // RT_OPCODE_BYTE[0x262] = the value at that index.
     use crate::tables::RT_OPCODE_BYTE;
     let expected_opcode = RT_OPCODE_BYTE[0x262];
     let desc = local_desc(0);
     let bytes = ref_bytes(&desc, 1, 0x4000, 5);
-    // emit_value2(0x262): if < 0xfb → [byte], else → [byte, low8].
+    // emit_opcode(0x262): if < 0xfb → [byte], else → [byte, low8].
     // Then emit_word(0) → [0x00, 0x00].
     if expected_opcode < 0xfb {
         assert_eq!(bytes, &[expected_opcode, 0x00, 0x00]);
@@ -1022,10 +1022,10 @@ fn raw4(kind: u32, flags_lo: u16, hi1: i16, hi2_or_word8: u16, word3: u32) -> cr
     n
 }
 
-fn cvt_bytes(type_desc: &mut crate::node::RawNode, expr_desc: &mut crate::node::RawNode, ctx_flag_c: u8) -> Vec<u8> {
+fn cvt_bytes(type_desc: &mut crate::node::RawNode, expr_desc: &mut crate::node::RawNode, context_flags: u8) -> Vec<u8> {
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
-    e.convert_expression_type(type_desc, expr_desc, ctx_flag_c);
+    e.convert_expression_type(type_desc, expr_desc, context_flags);
     e.into_bytes()
 }
 
@@ -1102,11 +1102,11 @@ fn convert_expression_type_kind3_bit2_set_bare_reemit() {
 
 #[test]
 fn convert_expression_type_kind5_emits_then_gates_0x408_on_triple_flag() {
-    // kind 5/7: always re-emits; 0x408 marker requires bit2 set, ctx_flag_c
+    // kind 5/7: always re-emits; 0x408 marker requires bit2 set, context_flags
     // bit1 set, AND flags bit0 set -- all three here.
     let mut type_desc = raw4(5, 0x0005, 0, 0, 0); // bits 0 and 2 both set
     let mut expr_desc = crate::node::RawNode::default();
-    let bytes = cvt_bytes(&mut type_desc, &mut expr_desc, 2); // ctx_flag_c bit1 set
+    let bytes = cvt_bytes(&mut type_desc, &mut expr_desc, 2); // context_flags bit1 set
     // Bytes = the kind-5 re-emit (opcode base 0x1e0 since kind maps... actually
     // kind 5 isn't a valid emit_reference kind base directly here; kind field
     // is passed straight through as desc.kind, which for value 5 hits
@@ -1129,7 +1129,7 @@ fn convert_expression_type_kind5_no_emit_408_when_ctx_flag_clear() {
     let mut type_desc = raw4(5, 0x0005, 0, 0, 0);
     let mut expr_desc = crate::node::RawNode::default();
     let bytes_with = cvt_bytes(&mut type_desc.clone(), &mut expr_desc, 2);
-    let bytes_without = cvt_bytes(&mut type_desc, &mut expr_desc, 0); // ctx_flag_c bit1 clear
+    let bytes_without = cvt_bytes(&mut type_desc, &mut expr_desc, 0); // context_flags bit1 clear
     assert!(bytes_without.len() < bytes_with.len());
 }
 
@@ -1166,7 +1166,7 @@ fn emit_binary_op_code_temp_descriptor_kind1_when_flags_incomplete() {
 
 #[test]
 fn emit_binary_op_code_temp_descriptor_kind5_interns_type_value() {
-    // Both flag bits set, ctx_flag_c bit0 clear -> kind-5 descriptor whose
+    // Both flag bits set, context_flags bit0 clear -> kind-5 descriptor whose
     // word6 is the interned index of `type_value` (0 for the first intern).
     // kind 5 -> base 0x2a0, n_op=6 arm: base+0xb.
     assert_eq!(temp_descriptor_bytes(0x300, 0, 0x1234), opc2(0x2a0 + 0xb, 0)); // interned index 0
@@ -1174,7 +1174,7 @@ fn emit_binary_op_code_temp_descriptor_kind5_interns_type_value() {
 
 #[test]
 fn emit_binary_op_code_temp_descriptor_kind5_bypass_uses_sentinel() {
-    // ctx_flag_c bit0 set -> word6 = the constant sentinel 0xffff, no intern.
+    // context_flags bit0 set -> word6 = the constant sentinel 0xffff, no intern.
     assert_eq!(temp_descriptor_bytes(0x300, 1, 0x1234), opc2(0x2a0 + 0xb, 0xffff));
 }
 
@@ -1216,7 +1216,7 @@ fn assign_currency_lhs_rhs_kind_0xb_emits_0xf2() {
 
 #[test]
 fn assign_currency_lhs_rhs_kind_0xf_emits_fc4f() {
-    // Currency LHS (kind=0xc) + RHS kind 0xf (Object/Variant): emit_value2(0x14f).
+    // Currency LHS (kind=0xc) + RHS kind 0xf (Object/Variant): emit_opcode(0x14f).
     // RT_OPCODE_BYTE[0x14f=335]: row 41 (line 199), col 7 = 0xfc → [0xfc, 0x4f].
     let (a, n) = assign_node(0xc, 0xf);
     assert_eq!(emit(&a, n), &[0xfc, 0x4f]);
@@ -1286,7 +1286,7 @@ fn assign_single_src_into_kind6_emits_nothing() {
 // from `emit_assign_op`'s object-destination branch (`dest_hi == 0xf0000`),
 // which sits behind `emit_expr` case `0xe`'s own object-target guard — so
 // there is currently no way to reach it through the full `emit_expr`
-// dispatch (the same front-end-unreachability as the call-finalize paths;
+// dispatch (the same unreachability from source as the call-finalize paths;
 // see tests/fixtures/UNCOVERED_PATHS.txt). Calling the pure selection
 // function directly still exercises the opcode selection exactly.
 
@@ -1374,9 +1374,9 @@ fn assignment_statement_compound_op_store_dispatches_through_case_0x2c() {
 }
 
 
-// ── traverse_node_tree ────────────────────────────────────────────────────────
+// ── emit_list_reversed ────────────────────────────────────────────────────────
 //
-// traverse_node_tree walks a singly-linked list (opcodes 0x37/0x33) and emits
+// emit_list_reversed walks a singly-linked list (opcodes 0x37/0x33) and emits
 // each child statement.  Emission order is LAST-TO-FIRST: the function recurses
 // on the sibling (word[5]) before emitting the current child (word[4]), so for a
 // list [A, B] the byte order is: B's bytes, then A's bytes.
@@ -1400,7 +1400,7 @@ fn traverse_two_element_list_emits_last_to_first() {
     // List [A=field0, B=field4]:
     //   list_A → word[4]=child_A(field=0), word[5]=list_B
     //   list_B → word[4]=child_B(field=4), word[5]=0
-    // traverse_node_tree recurses on sibling first → emits B then A.
+    // emit_list_reversed recurses on sibling first → emits B then A.
     // Expected: [0x94,0x08,0x00,0x04,0x00, 0x94,0x08,0x00,0x00,0x00]
     let mut a = NodeArena::new();
     let _null = a.alloc(NodeArena::node(0, 0, 0, 0, 0, 0)); // null sentinel
@@ -1409,7 +1409,7 @@ fn traverse_two_element_list_emits_last_to_first() {
     let list_b = a.alloc(NodeArena::node(0x37, 0, child_b.0, 0, 0, 0));
     let list_a = a.alloc(NodeArena::node(0x37, 0, child_a.0, list_b.0, 0, 0));
     let mut e = Emitter::new(&a);
-    e.traverse_node_tree(list_a, 2);
+    e.emit_list_reversed(list_a, 2);
     assert_eq!(
         e.into_bytes(),
         &[0x94, 0x08, 0x00, 0x04, 0x00, 0x94, 0x08, 0x00, 0x00, 0x00]
@@ -1424,7 +1424,7 @@ fn traverse_opcode_0x33_list_also_works() {
 
 #[test]
 fn traverse_non_list_node_emits_it_directly() {
-    // A non-list node passed to traverse_node_tree is emitted directly
+    // A non-list node passed to emit_list_reversed is emitted directly
     // (it is NOT a list node — the opcode check doesn't match 0x37/0x33).
     let (mut a, _null) = arena_with_null();
     let g = global_long_load(&mut a, 0);
@@ -1435,12 +1435,12 @@ fn traverse_non_list_node_emits_it_directly() {
 //
 // Each of these cases is fully self-contained — it only emits children and a
 // fixed opcode selected by the case. The expected bytes are [child bytes…]
-// followed by the case's tail opcode encoded exactly as emit_value2 would
+// followed by the case's tail opcode encoded exactly as emit_opcode would
 // (`v2` below mirrors that 1-or-2-byte encoding from the opcode table).
-// `emit_value2`'s own byte encoding is tested exactly elsewhere; these tests
+// `emit_opcode`'s own byte encoding is tested exactly elsewhere; these tests
 // pin which opcode index each case selects and the child-emission order.
 
-/// Predict the bytes emit_value2(n) emits: 1 byte if `< 0xfb`, else the
+/// Predict the bytes emit_opcode(n) emits: 1 byte if `< 0xfb`, else the
 /// escape byte followed by `n as u8`.
 fn v2(n: usize) -> Vec<u8> {
     use crate::tables::RT_OPCODE_BYTE;
@@ -1482,7 +1482,7 @@ fn gl0_then(n: usize) -> Vec<u8> {
 
 #[test]
 fn case_0x33_traverses_node_list() {
-    // word[4] = child, word[5] = 0 (no sibling). traverse_node_tree emits child.
+    // word[4] = child, word[5] = 0 (no sibling). emit_list_reversed emits child.
     let mut a = NodeArena::new();
     let child = global_long_load(&mut a, 0);
     let n = a.alloc(NodeArena::node(0x33, 0, child.0, 0, 0, 0));
@@ -1490,11 +1490,11 @@ fn case_0x33_traverses_node_list() {
 }
 
 #[test]
-fn case_0x37_process_linked_list_forward_order() {
+fn case_0x37_emit_list_elements_forward_order() {
     // Two-element forward list [A=field0, B=field4]:
     //   list_a → word[4]=child_a, word[5]=list_b
     //   list_b → word[4]=child_b, word[5]=0
-    // process_linked_list emits in FORWARD order: A then B (unlike traverse).
+    // emit_list_elements emits in FORWARD order: A then B (unlike traverse).
     let mut a = NodeArena::new();
     let child_a = global_long_load(&mut a, 0);
     let child_b = global_long_load(&mut a, 4);
@@ -2057,7 +2057,7 @@ fn dispatch_binding_node(a: &mut NodeArena, op: u16, ctx_kind: u32, size: u32) -
 fn dispatch_binding_sym(member_byte1: u8) -> crate::emit::SymbolContext {
     let mut heap = vec![0u8; 0x20];
     heap[0x11] = member_byte1;
-    crate::emit::SymbolContext { heap, member_off: 0x10, ctx_flag_c: 0, binding: None }
+    crate::emit::SymbolContext { heap, member_off: 0x10, context_flags: 0, binding: None }
 }
 
 #[test]
@@ -2096,8 +2096,8 @@ fn case_0x42_context_kind_not_4_falls_through_to_common_path() {
 
 #[test]
 fn case_0x42_member_byte_not_dispatch_kind_falls_through_to_common_path() {
-    // Context kind is 4, but the resolved member record's byte+1 low 3 bits
-    // are not 4 -- also falls through to the common path. (rec1 & 7 == 3)
+    // Context kind is 4, but the resolved member record's class
+    // is not 4 -- also falls through to the common path. (rec1 & 7 == 3)
     assert_eq!(
         dispatch_binding_bytes(0x42, 4, 3),
         cat(&[&v2(0x42a), &[0x00, 0x00], &v2(0x18b)])
@@ -2453,7 +2453,7 @@ fn case_0x58_byte5_clear_traverse_then_0x3ff() {
 //
 // A type descriptor is an arena record whose word[0] is the descriptor kind
 // (4 = fixed-size) and whose word[4] low half carries the resolved byte size.
-// `emit_get_type_size3` reads that size back (or the 0xffff_ffff sentinel for a
+// `emit_fixed_type_size` reads that size back (or the 0xffff_ffff sentinel for a
 // null / non-fixed descriptor). The sized cases emit `opcode + size` (LE u16).
 
 /// Allocate a fixed-size type descriptor carrying `size` bytes.
@@ -2461,7 +2461,7 @@ fn type_desc(a: &mut NodeArena, size: u16) -> NodeRef {
     a.alloc(NodeArena::node(4, 0, size as u32, 0, 0, 0))
 }
 
-/// Expected: opcode `n` (as emit_value2 would encode it) followed by `operand`
+/// Expected: opcode `n` (as emit_opcode would encode it) followed by `operand`
 /// as a little-endian u16.
 fn opc2(n: usize, operand: u16) -> Vec<u8> {
     let mut v = v2(n);
@@ -2603,7 +2603,7 @@ fn member_reference_0x60_resolves_and_emits() {
     // Size descriptor (word[0]==4, size in word[4]) — feeds kind selection only.
     let d = a.alloc(NodeArena::node(4, 0, 4, 0, 0, 0));
     // 0x60 member-reference node: type tag 8, no member sub-expr (w4=0), size
-    // descriptor in w5, front-end-resolved frame offset (0x78) in w7.
+    // descriptor in w5, resolved frame offset (0x78) in w7.
     let mut n = NodeArena::node(0x60, 8, 0, 0, 0, 0x78);
     n.w[5] = d.0;
     let node = a.alloc(n);
@@ -2614,7 +2614,7 @@ fn member_reference_0x60_resolves_and_emits() {
     let bytes = e.into_bytes();
 
     // The resolver yields a kind-1 (local, by-ref) descriptor whose operand is
-    // the node's front-end-resolved frame offset (word[7] = 0x78), not the
+    // the node's resolved frame offset (word[7] = 0x78), not the
     // word[5] type size (4) — the value emitter emits its load opcode +
     // that offset.
     assert_eq!(bytes, MEMBER_REF_0X60_BYTES);
@@ -2645,7 +2645,7 @@ fn assignment_0x2c_emits_rhs_then_resolved_store() {
     let s = a.alloc(NodeArena::node(0, 0, (0xfff8u32) << 16, 0, 0, 0));
     let rhs = a.alloc(NodeArena::node(0x74, 8, s.0, 2 /* CTX_LONG */, 0, 0));
     // LHS: a 0x60 member reference (type tag 8), size descriptor in w5, and a
-    // front-end-resolved frame offset (0x74) in w7.
+    // resolved frame offset (0x74) in w7.
     let d = a.alloc(NodeArena::node(4, 0, 4, 0, 0, 0));
     let mut lhs_n = NodeArena::node(0x60, 8, 0, 0, 0, 0x74);
     lhs_n.w[5] = d.0;
@@ -2663,8 +2663,8 @@ fn assignment_0x2c_emits_rhs_then_resolved_store() {
 }
 
 // RHS Long load (6c f8 ff) then the resolved store of the LHS member at its
-// front-end-resolved frame offset (0x74), through the
-// assignment -> resolve_reference2 -> value-emitter chain. No
+// resolved frame offset (0x74), through the
+// assignment -> resolve_reference -> value-emitter chain. No
 // trailing reload (fixture `e2e_udt_field_scalar_access`).
 const ASSIGN_0X2C_BYTES: &[u8] = &[0x6c, 0xf8, 0xff, 0x71, 0x74, 0x00];
 

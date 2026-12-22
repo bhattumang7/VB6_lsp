@@ -31,7 +31,7 @@ impl<'a> Emitter<'a> {
     /// A `0x160000`-region node additionally sets `flags1` bits `0x05`.
     pub(super) fn emit_setup_binary_operation(&mut self, node: NodeRef) -> RefDescriptor {
         let n = *self.arena.get(node);
-        self.traverse_node_tree(NodeRef(n.w[5]), 1);
+        self.emit_list_reversed(NodeRef(n.w[5]), 1);
         self.emit_expr(NodeRef(n.w[4]), 1);
 
         let flags = n.w[1];
@@ -42,7 +42,7 @@ impl<'a> Emitter<'a> {
                 desc.kind = 0xa;
                 if flags & 0x8000 != 0 && n.w[6] != 0 {
                     desc.word6 |= 1;
-                    desc.word8 = crate::resolver::get_type_size3(self.arena, n.w[6]) as u16;
+                    desc.word8 = crate::resolver::fixed_type_size(self.arena, n.w[6]) as u16;
                 }
             } else {
                 desc.kind = 9;
@@ -110,12 +110,12 @@ impl<'a> Emitter<'a> {
         } as usize;
 
         match target.operand {
-            RefOperand::None => self.emit_value2(index),
-            RefOperand::Word(word) => self.emit_opcode2(index, word),
+            RefOperand::None => self.emit_opcode(index),
+            RefOperand::Word(word) => self.emit_opcode_with_operand(index, word),
             RefOperand::Constant(constant) => self.emit_opcode_constant(index, constant),
         }
         if let Some(extra) = target.extra {
-            self.emit_word2(extra);
+            self.emit_bare_word(extra);
         }
 
         if matches!(desc.kind, 5 | 7 | 10) && n_op == 6 && desc.flags1 & 4 != 0 {
@@ -140,22 +140,22 @@ impl<'a> Emitter<'a> {
         match desc.kind {
             // Typed coercion reference: three operand words.
             8 => {
-                self.emit_opcode2(((n_op != 5) as i32 + 0x3ca) as usize, desc.word6);
-                self.emit_word2(desc.word8);
-                self.emit_word2(desc.operand);
+                self.emit_opcode_with_operand(((n_op != 5) as i32 + 0x3ca) as usize, desc.word6);
+                self.emit_bare_word(desc.word8);
+                self.emit_bare_word(desc.operand);
             }
             9 => {
                 Self::map_operator_type(n_type, &mut n_op);
-                self.emit_opcode2(((n_op == 5) as i32 + 0x18d) as usize, desc.word6);
+                self.emit_opcode_with_operand(((n_op == 5) as i32 + 0x18d) as usize, desc.word6);
             }
             0xb => {
                 Self::map_operator_type(n_type, &mut n_op);
                 let opcode = ((n_op == 5) as i32 + 0x406) as usize;
                 match desc.constant.clone() {
                     Some(constant) => self.emit_opcode_constant(opcode, constant),
-                    None => self.emit_opcode2(opcode, desc.word8),
+                    None => self.emit_opcode_with_operand(opcode, desc.word8),
                 }
-                self.emit_word2(desc.word6);
+                self.emit_bare_word(desc.word6);
             }
             _ => return false,
         }
@@ -194,7 +194,7 @@ impl<'a> Emitter<'a> {
     /// The load class of a type code: its place in every storage kind's run of
     /// load and store opcodes.
     fn ref_class(n_type: i32) -> i32 {
-        Self::map_type_code3(RT_TYPE_OFFSET[n_type as usize])
+        Self::call_coercion_code(RT_TYPE_OFFSET[n_type as usize])
     }
 
     /// Load through a type expression.
@@ -279,7 +279,7 @@ impl<'a> Emitter<'a> {
             other => return other,
         };
         if let RefOperand::Word(word) = operand {
-            self.emit_opcode2(index as usize, word);
+            self.emit_opcode_with_operand(index as usize, word);
         }
         reload
     }
@@ -315,21 +315,17 @@ impl<'a> Emitter<'a> {
         self.emit_reference(&coercion_desc, n_op, f_flags, n_type);
     }
 
-    /// Propagates coercion flags/offsets
-    /// between a type-descriptor node and an expression-result node (both a
-    /// 4-word shape: `word0`=kind 1..=0xb, `word1` low16=flags, `word1`
-    /// high16=an accumulator field, `word2` high16=another accumulator
-    /// field, `word3`=an opaque payload word), re-entering the value emitter
-    /// (`emit_reference`, n_op 6) on several arms. `ctx_flag_c` is byte
-    /// `+0xc` of the compiler context — the same field [`resolve_ident_ref`]
-    /// already threads through; only bit 1 (`&2`) is read here.
+    /// Propagates coercion flags and offsets between a type-descriptor node and an
+    /// expression-result node (both four words: kind, flags plus an accumulator,
+    /// a second accumulator, and an opaque payload), re-entering the value emitter
+    /// on several arms. Only bit 1 of `context_flags` is read here.
     #[cfg(test)]
     #[cfg(test)]
     pub(super) fn convert_expression_type(
         &mut self,
         type_desc: &mut RawNode,
         expr_desc: &mut RawNode,
-        ctx_flag_c: u8,
+        context_flags: u8,
     ) {
         match type_desc.w[0] as i32 {
             // kind 1: bit 2 clear -> accumulate into word2-high, merge flag
@@ -344,16 +340,16 @@ impl<'a> Emitter<'a> {
                     copy_wholesale(expr_desc, type_desc);
                     return;
                 }
-                self.convert_expr_type_settype4(type_desc, expr_desc, ctx_flag_c);
+                self.retype_resolved_expression(type_desc, expr_desc, context_flags);
             }
             // kind 2/4: bit 2 set -> the shared direct-emit block (kind 6's
             // "bit 2 set" arm); bit 2 clear -> the shared "settype4" block.
             2 | 4 => {
                 if flags_lo(type_desc) as u8 >> 2 & 1 != 0 {
-                    self.convert_expr_type_direct_emit(type_desc, ctx_flag_c);
+                    self.convert_expr_type_direct_emit(type_desc, context_flags);
                     return;
                 }
-                self.convert_expr_type_settype4(type_desc, expr_desc, ctx_flag_c);
+                self.retype_resolved_expression(type_desc, expr_desc, context_flags);
             }
             // kind 3: its own accumulator field (word1-high, not word2-high).
             3 => {
@@ -375,13 +371,13 @@ impl<'a> Emitter<'a> {
                 if flags_lo(type_desc) as u8 >> 2 & 1 == 0 {
                     return;
                 }
-                if ctx_flag_c & 2 == 0 {
+                if context_flags & 2 == 0 {
                     return;
                 }
                 if flags_lo(type_desc) & 1 == 0 {
                     return;
                 }
-                self.emit_value2(0x408);
+                self.emit_opcode(0x408);
             }
             // kind 6: same accumulator field as kind 1; bit 2 set falls to
             // the shared direct-emit block.
@@ -394,7 +390,7 @@ impl<'a> Emitter<'a> {
                     copy_wholesale(expr_desc, type_desc);
                     return;
                 }
-                self.convert_expr_type_direct_emit(type_desc, ctx_flag_c);
+                self.convert_expr_type_direct_emit(type_desc, context_flags);
             }
             // kinds 8/9/10/0xb: bare re-emit, no flag propagation.
             8..=0xb => {
@@ -414,7 +410,7 @@ impl<'a> Emitter<'a> {
     /// through to a bare re-emit (the switch's own `break` case).
     #[cfg(test)]
     #[cfg(test)]
-    fn convert_expr_type_settype4(&mut self, type_desc: &mut RawNode, expr_desc: &mut RawNode, _ctx_flag_c: u8) {
+    fn retype_resolved_expression(&mut self, type_desc: &mut RawNode, expr_desc: &mut RawNode, _ctx_flag_c: u8) {
         if expr_desc.w[0] as i32 == 3 || flags1_byte(expr_desc) & 8 != 0 {
             let s = hi1(expr_desc);
             type_desc.w[0] = 4;
@@ -431,14 +427,14 @@ impl<'a> Emitter<'a> {
 
     /// The shared direct-emit block (kind 2/4's bit-2-set arm and kind 6's
     /// bit-2-set arm): re-emit `type_desc`, then emit `0x408` when both
-    /// `ctx_flag_c` bit 1 and `type_desc`'s own flags-byte bit 0 are set.
+    /// `context_flags` bit 1 and `type_desc`'s own flags-byte bit 0 are set.
     #[cfg(test)]
     #[cfg(test)]
-    fn convert_expr_type_direct_emit(&mut self, type_desc: &RawNode, ctx_flag_c: u8) {
+    fn convert_expr_type_direct_emit(&mut self, type_desc: &RawNode, context_flags: u8) {
         let desc = ref_descriptor_from_node(type_desc);
         self.emit_reference(&desc, 6, 0, 0);
-        if ctx_flag_c & 2 != 0 && flags1_byte(type_desc) & 1 != 0 {
-            self.emit_value2(0x408);
+        if context_flags & 2 != 0 && flags1_byte(type_desc) & 1 != 0 {
+            self.emit_opcode(0x408);
         }
     }
 
@@ -447,7 +443,7 @@ impl<'a> Emitter<'a> {
     /// builds a kind-1 descriptor with the constant operand `8` when either
     /// of `type_desc_word4`'s bits `0x100`/`0x200` is clear, else a kind-5
     /// descriptor whose `word6` is either an interned type value (the
-    /// common case) or the constant sentinel `0xffff` (`ctx_flag_c` bit 0
+    /// common case) or the constant sentinel `0xffff` (`context_flags` bit 0
     /// set — a COM-bypass edge case, same convention as
     /// [`crate::resolver::fill_binding_desc`]'s own bypass).
     ///
@@ -459,7 +455,7 @@ impl<'a> Emitter<'a> {
     pub(super) fn emit_binary_op_code_temp_descriptor(
         &mut self,
         type_desc_word4: u16,
-        ctx_flag_c: u8,
+        context_flags: u8,
         type_value: u32,
     ) {
         if type_desc_word4 & 0x100 == 0 || type_desc_word4 & 0x200 == 0 {
@@ -470,7 +466,7 @@ impl<'a> Emitter<'a> {
             };
             self.emit_reference(&desc, 6, 0, 0);
         } else {
-            let constant = (ctx_flag_c & 1 == 0).then_some(Constant::Descriptor(type_value));
+            let constant = (context_flags & 1 == 0).then_some(Constant::Descriptor(type_value));
             let desc = RefDescriptor {
                 kind: 5,
                 word6: if constant.is_some() { 0 } else { 0xffff },
@@ -483,10 +479,10 @@ impl<'a> Emitter<'a> {
 }
 
 // ── Accessors for the 4-word type and expression nodes ──────────────────────
-// word0 = kind; word1 low16 = flags (byte `+4` = `flags1_byte`, the same
-// convention `RefDescriptor::flags1` uses); word1 high16 = the `+6`
-// accumulator field; word2 high16 = the `+0xa` accumulator field (also
-// `RefDescriptor::operand`'s convention); word3 = an opaque payload word.
+// word0 = kind; word1 low half = flags (read by `flags1_byte`, the same
+// convention `RefDescriptor::flags1` uses) and high half = one accumulator;
+// word2 high half = the other accumulator (the convention of
+// `RefDescriptor::operand`); word3 = an opaque payload word.
 
 #[cfg(test)]
 #[cfg(test)]

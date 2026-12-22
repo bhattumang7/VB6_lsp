@@ -11,8 +11,8 @@
 //!   +6  u16   pad                (always 0)
 //! ```
 //!
-//! The placement rules fix the record offsets: the resolver dereferences record
-//! `+0xc` as an offset into this same heap. The grow path and the deferred-free
+//! The placement rules fix the record offsets, which records use to refer to one
+//! another. Growing the heap and deferred freeing are not implemented.
 //! path are not implemented.
 
 /// End-of-list / null sentinel for a free-list offset.
@@ -22,14 +22,13 @@ pub const NIL: u32 = 0xffff_ffff;
 /// growth disabled).
 pub const ALLOC_FAILED: i32 = -0x7ff8_fff2;
 
-/// The module heap context. Only the fields these routines touch are modelled.
+/// The module records heap.
 ///
-/// * `mem` — the heap buffer; offset `0` is the "base" all block offsets are
+/// * `mem` — the heap buffer; offset `0` is the base all block offsets are
 ///   relative to.
-/// * `free_head` — context `+0xc`: the offset of the first free block.
-/// * `flags` — context byte `+0x18`: bit `0` selects the in-place coalescing
-///   mode (clear ⇒ the gated deferred-free path); bit `1` selects 8-byte
-///   alignment (clear => 2-byte alignment).
+/// * `free_head` — the offset of the first free block.
+/// * `flags` — bit `0` selects in-place coalescing (clear: deferred freeing, not
+///   implemented); bit `1` selects 8-byte alignment (clear: 2-byte).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeapContext {
     pub mem: Vec<u8>,
@@ -95,8 +94,8 @@ impl HeapContext {
     }
 
     /// Round a requested byte size up to the heap's alignment, with a minimum of 8.
-    /// Alignment is 8 bytes when context flag bit `1` is set, otherwise 2 bytes.
-    pub fn align_size8(&self, cb: u32) -> u32 {
+    /// Alignment is 8 bytes when flag bit `1` is set, otherwise 2 bytes.
+    pub fn aligned_size(&self, cb: u32) -> u32 {
         if (self.flags >> 1) & 1 == 0 {
             if cb < 8 {
                 8
@@ -119,7 +118,7 @@ impl HeapContext {
     /// `found + aligned`, and the predecessor (or the list head) is relinked to
     /// it. A block with less than 8 spare bytes is consumed whole and unlinked.
     pub fn find_free_block(&mut self, nsize: u32) -> u32 {
-        let aligned = self.align_size8(nsize);
+        let aligned = self.aligned_size(nsize);
         let aligned_lo = aligned & 0xffff;
 
         let mut prev = NIL;
@@ -157,14 +156,13 @@ impl HeapContext {
         found
     }
 
-    /// Return the `size`-byte region at offset `address` to the free list (the
-    /// in-place mode, context flag bit `0` set), merging it with an adjacent
-    /// predecessor and/or successor block where the two are contiguous and lie in
-    /// the same 64 KiB segment and the merged block would still fit in 64 KiB.
-    /// block would still fit in 64 KiB.
+    /// Return the `size`-byte region at offset `address` to the free list (in-place
+    /// mode), merging it with an adjacent predecessor and/or successor block where
+    /// the two are contiguous, lie in the same 64 KiB segment and the merged block
+    /// still fits in 64 KiB.
     ///
-    /// The free list is kept ordered by ascending offset. The deferred-free mode
-    /// (flag bit `0` clear) is not implemented.
+    /// The free list is kept ordered by ascending offset. The deferred-free mode is
+    /// not implemented.
     pub fn coalesce_memory(&mut self, address: u32, size: i32) {
         if self.flags & 1 == 0 {
             unimplemented!(
@@ -270,12 +268,10 @@ impl HeapContext {
         self.mem[o..o + 4].copy_from_slice(&v.to_le_bytes());
     }
 
-    /// Append the record at offset `node_value` to a
-    /// singly-linked child list. The list's head pointer lives in the heap at
-    /// `head_off` (e.g. a parent record's `+0x28` slot); each node's next pointer
-    /// is at the node's `+0x14`; `tail` is the caller's running tail offset
-    /// ([`NIL`] when the list is empty).
-    pub fn link_list_node3(&mut self, node_value: u32, head_off: u32, tail: &mut u32) {
+    /// Append the record at offset `node_value` to a singly linked child list whose
+    /// head is stored in the heap at `head_off`; `tail` is the caller's running tail
+    /// offset ([`NIL`] when the list is empty).
+    pub fn append_to_list(&mut self, node_value: u32, head_off: u32, tail: &mut u32) {
         if *tail == NIL {
             *tail = node_value;
             self.write_dword(head_off, node_value);
@@ -295,7 +291,7 @@ impl HeapContext {
     ///
     /// [`find_free_block`]: HeapContext::find_free_block
     pub fn allocate_heap_space(&mut self, size: u32) -> Result<u32, i32> {
-        let aligned = self.align_size8(size);
+        let aligned = self.aligned_size(size);
         if aligned < 0x1_0000 {
             let off = self.find_free_block(aligned);
             if off != NIL {
@@ -320,12 +316,9 @@ impl HeapContext {
     }
 
     /// Allocate a type-structure record sized for `n_elements` slots and zero its
-    /// live bytes.
-    ///
-    /// The allocation is `n*8 + 0x10` bytes for `n != 0`, else `0x18`. The zero
-    /// fill covers the leading 0x10 bytes plus 8 per element (`0x10 + 8*n`); for
-    /// `n == 0` the trailing 8 bytes are left as the carved block's contents.
-    pub fn allocate_structure2(&mut self, n_elements: u32) -> Result<u32, i32> {
+    /// live bytes. With no elements the trailing 8 bytes are left as the carved
+    /// block's contents.
+    pub fn allocate_type_structure(&mut self, n_elements: u32) -> Result<u32, i32> {
         let size = if n_elements != 0 {
             n_elements * 8 + 0x10
         } else {
@@ -336,8 +329,7 @@ impl HeapContext {
         Ok(off)
     }
 
-    /// A 0x40-byte member record with the low 3 bits of byte `+0` set to the method
-    /// tag (4).
+    /// A method's member record.
     pub fn allocate_method_bag(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x40)?;
         self.zero_record(off, 0x40);
@@ -360,8 +352,7 @@ impl HeapContext {
         Ok(off)
     }
 
-    /// A 0x28-byte member record with the low 3 bits of byte `+0` set to the
-    /// parameter tag (2) and bytes `+0x12`/`+0x13` set to `0xff`.
+    /// A parameter's member record.
     pub fn allocate_parameter_bag(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x28)?;
         self.zero_record(off, 0x28);
@@ -372,8 +363,8 @@ impl HeapContext {
         Ok(off)
     }
 
-    /// A 0x24-byte descriptor whose first 0x20 bytes are zeroed; the trailing 4
-    /// bytes (`+0x20..0x24`) are left as the carved block's existing contents.
+    /// A type descriptor; its trailing 4 bytes are left as the carved block's
+    /// existing contents.
     pub fn allocate_type_descriptor(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x24)?;
         self.zero_record(off, 0x20);

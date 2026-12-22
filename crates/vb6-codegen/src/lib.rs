@@ -1,9 +1,7 @@
 //! VB6 P-code back-end.
 //!
-//! Goal: given our parser's AST, emit the exact P-code byte stream the VB6
-//! compiler produces. This crate implements the VB6 P-code emission rules,
-//! driven by the opcode/operand tables in [`tables`].
-//!
+//! Goal: given our parser's AST, emit the P-code byte stream VB6 produces for
+//! it, driven by the opcode/operand tables in [`tables`].
 //! Fidelity rule: every opcode value, operand width, and write order matches the
 //! VB6 P-code format. A not-yet-implemented path is a `todo!()`/`unimplemented!()`
 //! describing what it must emit, never a guessed constant.

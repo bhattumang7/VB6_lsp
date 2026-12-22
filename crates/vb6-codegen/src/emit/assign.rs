@@ -273,13 +273,13 @@ impl<'a> Emitter<'a> {
                 0xc => 0x2fb,
                 _ => Self::assign_store_base(0xf) + Self::assign_source_adjust(source),
             };
-            let temp = self.emit_get_type_size3(n.w[6]) as u16;
-            self.emit_opcode2(opcode as usize, temp);
+            let temp = self.emit_fixed_type_size(n.w[6]) as u16;
+            self.emit_opcode_with_operand(opcode as usize, temp);
             return;
         }
         // A temporary `Variant` hands its string over instead of copying it.
         if n.type_tag() == 0x10 && n.w[5] == 0xf && (n.w[1] >> 8) & 7 == 2 {
-            self.emit_value2(0x2fd);
+            self.emit_opcode(0x2fd);
             return;
         }
         self.emit_conversion(n.type_tag(), n.w[5] as i32);
@@ -294,15 +294,15 @@ impl<'a> Emitter<'a> {
         if target_tag == 0xc {
             match src_tag {
                 0xa | 0xb => {
-                    self.emit_value2(0x147);
+                    self.emit_opcode(0x147);
                     return;
                 }
                 0xf => {
-                    self.emit_value2(0x14f);
+                    self.emit_opcode(0x14f);
                     return;
                 }
                 0x10 => {
-                    self.emit_value2(0x3c9);
+                    self.emit_opcode(0x3c9);
                     return;
                 }
                 _ => {}
@@ -318,11 +318,11 @@ impl<'a> Emitter<'a> {
             _ => None,
         };
         if let Some(opcode) = special {
-            self.emit_value2(opcode);
+            self.emit_opcode(opcode);
             return;
         }
         let opcode = Self::assign_store_base(target_tag) + Self::assign_source_adjust(src_tag);
-        self.emit_value2(opcode as usize);
+        self.emit_opcode(opcode as usize);
     }
 
     /// Emit a load-address (`0x04`) of a frame slot at `frame_offset`.
@@ -359,12 +359,12 @@ impl<'a> Emitter<'a> {
         use crate::tables::RT_ASSIGN_SUBDISPATCH_SEL;
         let class = (src_tag - 3) as usize;
         match RT_ASSIGN_SUBDISPATCH_SEL[class] {
-            0 => self.emit_opcode2(0x2f8, size as u16),
-            1 => self.emit_opcode2(0x2fb, size as u16),
+            0 => self.emit_opcode_with_operand(0x2f8, size as u16),
+            1 => self.emit_opcode_with_operand(0x2fb, size as u16),
             6 => {
                 let opcode =
                     Self::assign_source_adjust(src_tag) + Self::assign_store_base(dest_tag);
-                self.emit_opcode2(opcode as usize, size as u16);
+                self.emit_opcode_with_operand(opcode as usize, size as u16);
             }
             sel => unimplemented!(
                 "object/UDT store sub-dispatch case {sel} (source type tag {src_tag}): \
@@ -374,24 +374,20 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit the compound-op store (assignment flag `0x400` with a
-    /// `0x69`-typed LHS): the LHS wraps a reference-descriptor node whose
-    /// `word[4]` child carries the store's type-size descriptor at its
-    /// `word[5]`, and whose own `word[5]` carries the frame-slot node to
-    /// store into (through an optional `0x37` sequence-wrapper unwrap). The
-    /// frame-slot's `word[4]` is truncated to 16 bits as the trailing operand
-    /// word (the store opcode's only operand is 16-bit; the wider value
-    /// carried by the runtime's register in this path resolves to the same
-    /// truncated word).
+    /// `0x69`-typed LHS): the LHS wraps a reference-descriptor node, which carries
+    /// the store's type-size descriptor and the frame-slot node to store into
+    /// (possibly behind a `0x37` sequence wrapper). The frame offset, truncated to
+    /// 16 bits, is the store opcode's only operand.
     pub(super) fn emit_compound_op_store(&mut self, lhs: NodeRef) {
         let ln = *self.arena.get(lhs);
         let size_node = *self.arena.get(NodeRef(ln.w[4]));
-        let size = self.emit_get_type_size3(size_node.w[5]);
+        let size = self.emit_fixed_type_size(size_node.w[5]);
         let mut slot = *self.arena.get(NodeRef(ln.w[5]));
         if slot.w[0] & 0xffff == 0x37 {
             slot = *self.arena.get(NodeRef(slot.w[4]));
         }
-        self.emit_opcode2(0x18f, size as u16);
-        self.emit_word2(slot.w[4] as u16);
+        self.emit_opcode_with_operand(0x18f, size as u16);
+        self.emit_bare_word(slot.w[4] as u16);
     }
 
     pub(super) fn emit_assign_op(&mut self, n: &RawNode) {
@@ -409,7 +405,7 @@ impl<'a> Emitter<'a> {
         // Currency destination: direct opcodes for specific source kinds.
         if dest_hi == 0xc0000 {
             if let Some(opcode) = Self::currency_dest_opcode(src_tag) {
-                self.emit_value2(opcode);
+                self.emit_opcode(opcode);
                 return;
             }
         }
@@ -425,7 +421,7 @@ impl<'a> Emitter<'a> {
 
         // Otherwise inspect the source's type region for special stores.
         match Self::special_source_store(source.w[0] & 0xffff_0000, dest_hi, dest_tag) {
-            Some(Some(opcode)) => self.emit_value2(opcode),
+            Some(Some(opcode)) => self.emit_opcode(opcode),
             Some(None) => {}
             None => self.emit_generic_assign_store(dest_tag, src_tag),
         }
@@ -436,13 +432,13 @@ impl<'a> Emitter<'a> {
     /// type-descriptor model); any other source uses the store table with a
     /// trailing size operand.
     fn emit_assign_object_dest(&mut self, n: &RawNode, dest_tag: i32, src_tag: i32) {
-        let size = self.emit_get_type_size3(n.w[6]);
+        let size = self.emit_fixed_type_size(n.w[6]);
         if ((src_tag - 3) as u32) < 0x15 {
             self.emit_object_store_subdispatch(dest_tag, src_tag, size);
             return;
         }
         let opcode = Self::assign_source_adjust(src_tag) + Self::assign_store_base(dest_tag);
-        self.emit_opcode2(opcode as usize, size as u16);
+        self.emit_opcode_with_operand(opcode as usize, size as u16);
     }
 
     /// Direct opcode for a Currency destination fed by a specific source kind.
@@ -495,10 +491,10 @@ impl<'a> Emitter<'a> {
     fn emit_generic_assign_store(&mut self, dest_tag: i32, src_tag: i32) {
         let base = Self::assign_store_base(dest_tag);
         if RT_TYPE_OFFSET[src_tag as usize] == 10 {
-            self.emit_value2((base + 4) as usize);
+            self.emit_opcode((base + 4) as usize);
             return;
         }
-        self.emit_value2((Self::assign_source_adjust(src_tag) + base) as usize);
+        self.emit_opcode((Self::assign_source_adjust(src_tag) + base) as usize);
     }
 
     /// Emit a module-level variable store, with the operand of

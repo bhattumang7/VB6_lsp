@@ -9,7 +9,7 @@ fn size_desc(a: &mut NodeArena, size: u16) -> NodeRef {
 
 /// Build a reference expression node: region tag in word[0] high half, flag word
 /// in word[1], the size descriptor in word[5], and the secondary descriptor in
-/// word[6]. `word[7]` defaults to 0 (no front-end-resolved frame offset); use
+/// word[6]. `word[7]` defaults to 0 (no frame offset); use
 /// [`ref_node_with_offset`] when the test cares about the emitted operand.
 fn ref_node(
     a: &mut NodeArena,
@@ -21,8 +21,8 @@ fn ref_node(
     ref_node_with_offset(a, region_tag, flags1word, w5_desc, w6_desc, 0)
 }
 
-/// [`ref_node`] plus an explicit `word[7]` — the front-end-resolved frame
-/// offset `init_expr_descriptor` copies verbatim into the descriptor operand
+/// [`ref_node`] plus an explicit `word[7]`, the frame offset copied into the
+/// descriptor operand
 /// (a value deliberately distinct from the word[5] type size, so a test
 /// asserting on `operand` proves the two are not conflated).
 fn ref_node_with_offset(
@@ -227,8 +227,8 @@ fn resolver_type_category_index_math() {
 // ── Reader chain (expression type and its helpers) ──────────────────────
 
 /// Build a records heap and place a member record at `record_off` with the given
-/// `+0` flag byte, `+1` byte, and `+0xc` masked dword. Operand p-code bytes are
-/// written separately by each test.
+/// flag byte, class byte and operand word. Operand bytes are written separately
+/// by each test.
 fn heap_with_record(record_off: usize, flag0: u8, byte1: u8, masked: u32) -> Vec<u8> {
     let mut h = vec![0u8; 0x60];
     h[record_off] = flag0;
@@ -239,7 +239,7 @@ fn heap_with_record(record_off: usize, flag0: u8, byte1: u8, masked: u32) -> Vec
 
 #[test]
 fn get_masked_value_inline_and_indirect() {
-    // 0x40 set → raw +0xc dword.
+    // Inline flag set → the stored word unchanged.
     let mut r = vec![0u8; 0x10];
     r[0] = 0x40;
     r[0xc..0x10].copy_from_slice(&0x1234_5679u32.to_le_bytes());
@@ -251,7 +251,7 @@ fn get_masked_value_inline_and_indirect() {
 
 #[test]
 fn resolve_attribute_pointer_inline_vs_indirect() {
-    // Inline (0x40 set): operand at record + 0xc.
+    // Inline: the operand is inside the record.
     let h = heap_with_record(0x10, 0x40, 0, 0x0000_0002);
     assert_eq!(resolve_attribute_pointer(&h, 0x10), Some(0x1c));
     // Indirect (0x40 clear): operand at the masked heap offset.
@@ -270,76 +270,75 @@ fn method_flags_class_bit_pattern() {
 }
 
 #[test]
-fn expression_type2_uninspected_operand_class_zero() {
+fn classify_member_type_uninspected_operand_class_zero() {
     // Inline operand opcode 0x02 has class-flag 1 → not inspected → value_class 0.
     // member byte1 = 0, op byte1 = 0 → type-map index 0 → 0x0d.
     let mut h = heap_with_record(0x10, 0x40, 0, 0x0000_0002);
     h[0x1c] = 0x02; // operand opcode
     h[0x1d] = 0x00; // operand byte 1
-    assert_eq!(expression_type2(&h, 0x10), ExpressionType { category: 0x0d, code: 0 });
+    assert_eq!(classify_member_type(&h, 0x10), ExpressionType { category: 0x0d, code: 0 });
 }
 
 #[test]
-fn expression_type2_inspected_operand_class_two() {
+fn classify_member_type_inspected_operand_class_two() {
     // Inline operand opcode 0x00 has class-flag 0, not 0x1a/0x1d/0x1e/0x1f →
     // value_class 2. member byte1 = 1, op byte1 = 0 → index (2 + 3)*2 = 10 → 0x12.
     let mut h = heap_with_record(0x10, 0x40, 1, 0x0000_0000);
     h[0x1c] = 0x00;
     h[0x1d] = 0x00;
-    assert_eq!(expression_type2(&h, 0x10).category, 0x12);
+    assert_eq!(classify_member_type(&h, 0x10).category, 0x12);
 }
 
 #[test]
-fn expression_type2_method_flag_class_one() {
-    // 0x1d operand with byte1 bit 0x40 set (0x20 clear) → method_flags_class = 1.
-    // The +4 byte is a 0x25-class marker so the current-expression skip is
-    // suppressed. member byte1 = 0, op byte1 (0x40) & 7 = 0 → index 2 → 0x0e.
+fn classify_member_type_method_flag_class_one() {
+    // A `0x1d` operand with bit `0x40` of its second byte set (`0x20` clear) is a
+    // method-flags class of 1; the marker suppresses the current-expression skip,
+    // giving category 0x0e.
     let mut h = heap_with_record(0x10, 0x40, 0, 0x0000_401d);
     h[0x1c] = 0x1d;
     h[0x1d] = 0x40;
     h[0x20] = 0x25; // suppress the +4 skip
-    assert_eq!(expression_type2(&h, 0x10).category, 0x0e);
+    assert_eq!(classify_member_type(&h, 0x10).category, 0x0e);
 }
 
 #[test]
-fn expression_type2_applies_current_expression_skip() {
+fn classify_member_type_applies_current_expression_skip() {
     // 0x1d operand whose +4 opcode is not 0x25 → skip +4 to a class-flag-1 opcode
     // (value_class 0). member byte1 = 0, op byte1 at 0x21 = 0 → index 0 → 0x0d.
     let mut h = heap_with_record(0x10, 0x40, 0, 0x0000_001d);
     h[0x1c] = 0x1d;
     h[0x20] = 0x05; // +4 opcode (not 0x25) → skip lands here
     h[0x21] = 0x00;
-    assert_eq!(expression_type2(&h, 0x10).category, 0x0d);
+    assert_eq!(classify_member_type(&h, 0x10).category, 0x0d);
 }
 
 #[test]
-fn expression_type2_indirect_operand_offset() {
+fn classify_member_type_indirect_operand_offset() {
     // Indirect record (0x40 clear): operand lives at the masked offset 0x28.
     // opcode 0x05 (class-flag 1) → value_class 0; member byte1 = 3, op byte1 = 2
     // → index (0 + 9)*2 + 2 = 20 → 0x05.
     let mut h = heap_with_record(0x10, 0x00, 3, 0x0000_0028);
     h[0x28] = 0x05;
     h[0x29] = 0x02;
-    assert_eq!(expression_type2(&h, 0x10).category, 0x05);
+    assert_eq!(classify_member_type(&h, 0x10).category, 0x05);
 }
 
 #[test]
-fn expression_type2_slot_path_is_gated() {
-    // 0x1d operand with byte1 bit 0x40 clear → the slot-type path (gated).
+fn classify_member_type_slot_path_is_gated() {
+    // A `0x1d` operand without that bit takes the slot-type path (not implemented).
     let mut h = heap_with_record(0x10, 0x40, 0, 0x0000_001d);
     h[0x1c] = 0x1d;
     h[0x1d] = 0x00; // 0x40 clear
     h[0x20] = 0x25; // suppress skip so we reach the slot branch
-    let r = std::panic::catch_unwind(|| expression_type2(&h, 0x10));
+    let r = std::panic::catch_unwind(|| classify_member_type(&h, 0x10));
     assert!(r.is_err());
 }
 
 // ── Name-reference dispatcher ─────────────────────────────────────────────
 
 /// A records heap with an inline member record at 0x10 (operand at 0x1c). `rec0`
-/// / `rec1` are record bytes `+0` / `+1`; `op` / `op_byte1` are the operand's two
-/// bytes. The record's `+0xc` masked dword coincides with the operand bytes
-/// (inline), which is non-`-1` for the values used here.
+/// and `rec1` are the record's flag and class bytes; `op` / `op_byte1` are the
+/// operand's two bytes.
 fn ident_heap(rec0: u8, rec1: u8, op: u8, op_byte1: u8) -> Vec<u8> {
     let mut h = vec![0u8; 0x40];
     h[0x10] = rec0;
@@ -350,7 +349,7 @@ fn ident_heap(rec0: u8, rec1: u8, op: u8, op_byte1: u8) -> Vec<u8> {
 }
 
 /// A clean 0x60 reference node: type tag in the high half, the given flags, a
-/// fixed-size (4-byte) type descriptor in word[5], and a front-end-resolved
+/// fixed-size (4-byte) type descriptor in word[5], and a resolved
 /// frame offset (0x20 — deliberately distinct from the word[5] size) in
 /// word[7], so a test asserting on `operand` proves it tracks the offset.
 fn ident_node(a: &mut NodeArena, type_tag: u16, flags: u32) -> NodeRef {
@@ -395,8 +394,8 @@ fn resolve_ident_ref_category_9_by_reference() {
 
 #[test]
 fn resolve_ident_ref_category_1_sets_attribute_flag() {
-    // rec1=0x24 (low 3 = 4, bit 0x20 set), op byte1=0 → category 1. The 0x20 record
-    // flag with ctx flag bit 2 clear sets descriptor flags1 bit 0x02.
+    // rec1=0x24, op byte1=0 → category 1. The record flag with context bit 2 clear
+    // sets descriptor flags1 bit 0x02.
     let mut a = NodeArena::new();
     let n = ident_node(&mut a, 5, 0);
     let h = ident_heap(0x40, 0x24, 0x02, 0);
@@ -420,9 +419,8 @@ fn resolve_ident_ref_type_offset_0xe_sets_tail_flag() {
 
 #[test]
 fn resolve_ident_ref_method_binding_zero_slot_gated() {
-    // record +0 bit 0x80 with +1 & 7 == 4, AND the record's own has-slot check
-    // comes up zero (slot_id = -1 -> (slot_id+1)&0xfff == 0) -> the genuinely
-    // COM-dependent zero-slot sub-path (gated).
+    // A method record with no resolved slot takes the purely COM path, which is not
+    // implemented.
     let mut a = NodeArena::new();
     let n = ident_node(&mut a, 5, 0);
     let mut h = ident_heap(0xc0, 4, 0x02, 0);
@@ -472,18 +470,18 @@ fn resolve_ident_ref_category_4_gated() {
 }
 
 #[test]
-fn resolve_reference2_dispatches_0x60() {
+fn resolve_reference_dispatches_0x60() {
     // A 0x60 node with no member sub-expression routes to resolve_ident_ref.
     let mut a = NodeArena::new();
     let n = ident_node(&mut a, 5, 0); // ref_node builds opcode 0x60
     let h = ident_heap(0x40, 3, 0x02, 1);
-    let via_ref2 = resolve_reference2(&a, n, &h, 0x10, 0, None);
+    let via_ref2 = resolve_reference(&a, n, &h, 0x10, 0, None);
     let direct = resolve_ident_ref(&a, n, &h, 0x10, 0, None, RawNode::default());
     assert_eq!(via_ref2, direct);
 }
 
 #[test]
-fn resolve_reference2_0x69_and_member_subexpr_gated() {
+fn resolve_reference_0x69_and_member_subexpr_gated() {
     let mut a = NodeArena::new();
     let h = ident_heap(0x40, 3, 0x02, 1);
     // 0x69 binary-operation setup is gated.
@@ -491,7 +489,7 @@ fn resolve_reference2_0x69_and_member_subexpr_gated() {
     b.w[5] = size_desc(&mut a, 4).0;
     let n69 = a.alloc(b);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        resolve_reference2(&a, n69, &h, 0x10, 0, None)
+        resolve_reference(&a, n69, &h, 0x10, 0, None)
     }));
     assert!(r.is_err());
     // A 0x60 node with a member sub-expression (word[4] != 0) is gated.
@@ -500,7 +498,7 @@ fn resolve_reference2_0x69_and_member_subexpr_gated() {
     m.w[5] = d.0;
     let nmem = a.alloc(m);
     let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        resolve_reference2(&a, nmem, &h, 0x10, 0, None)
+        resolve_reference(&a, nmem, &h, 0x10, 0, None)
     }));
     assert!(r.is_err());
 }
@@ -538,20 +536,18 @@ fn call_conv_descriptor_uses_special_record_for_byref_kind4() {
 
 #[test]
 fn category4_resolves_with_binder_binding() {
-    // A member record that classifies to category 4 (the call-convention path):
-    // record byte+1 low3 = 3, an inline Long operand at +0xc (class-flag 1 →
-    // value-class 0, op-byte1 0). With the binder-supplied (kind, byref) the
-    // resolver now produces a descriptor instead of gating.
+    // A member record of category 4 (the call-convention path). With the
+    // binder-supplied (kind, byref) the resolver produces a descriptor.
     let mut a = NodeArena::new();
     let d = size_desc(&mut a, 4);
     let n = ref_node_with_offset(&mut a, 8, 0, d, NodeRef(0), 0x20); // type tag 8
 
     let mut h = vec![0u8; 0x40];
-    h[0x10] = 0x40; // +0 bit 6 (inline operand at +0xc)
-    h[0x11] = 0x03; // +1 low3 = 3
+    h[0x10] = 0x40; // inline operand
+    h[0x11] = 0x03; // class 3
     h[0x10 + 0xc] = 8; // inline Long operand opcode
 
-    assert_eq!(expression_type2(&h, 0x10).category, 4);
+    assert_eq!(classify_member_type(&h, 0x10).category, 4);
 
     // Without a binding the category-4 path is still gated.
     let gated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -581,13 +577,13 @@ fn type_library_descriptor_is_gated() {
 
 #[test]
 fn fill_binding_desc_common_branch_yields_kind4() {
-    // binding_flag_5 bit1 clear, and rec0&7 != 2 (the "not a specific slot
+    // binding_flags bit1 clear, and rec0&7 != 2 (the "not a specific slot
     // kind" leg of the OR) -> the common branch: kind 4, word3 = the member
-    // record's +8 word.
+    // record's slot word.
     let mut heap = vec![0u8; 0x30];
     heap[0x10] = 0x01; // rec0 & 7 == 1, != 2
     heap[0x10 + 8] = 0x34;
-    heap[0x10 + 9] = 0x12; // +8 word = 0x1234
+    heap[0x10 + 9] = 0x12; // slot word = 0x1234
     let result = fill_binding_desc(0, &heap, 0x10, 0);
     assert_eq!(result, FillBindingDesc::Kind4 { word3: 0x1234 });
 }
@@ -620,8 +616,8 @@ fn fill_binding_desc_common_branch_via_rec_0x14_not_neg2() {
 
 #[test]
 fn fill_binding_desc_binding_flag_forces_slot_table_branch() {
-    // binding_flag_5 bit1 set short-circuits the common branch even though
-    // the record shape would otherwise qualify -- with ctx_flag_c bit0 set,
+    // binding_flags bit1 set short-circuits the common branch even though
+    // the record shape would otherwise qualify -- with context_flags bit0 set,
     // this lands on the COM-bypass edge case (kind 5, sentinel 0xffff).
     let mut heap = vec![0u8; 0x30];
     heap[0x10] = 0x01; // would qualify for the common branch on its own
@@ -633,7 +629,7 @@ fn fill_binding_desc_binding_flag_forces_slot_table_branch() {
 fn fill_binding_desc_slot_kind_with_flags_set_is_bypass() {
     // rec0&7==2 AND rec_0x10&1==0 AND rec_0x14==-2 (all three OR legs false)
     // -> the "is a specific slot kind" condition holds, common branch NOT
-    // taken; ctx_flag_c bit0 set bypasses the COM slot-table lookup.
+    // taken; context_flags bit0 set bypasses the COM slot-table lookup.
     let mut heap = vec![0u8; 0x30];
     heap[0x10] = 0x02;
     heap[0x10 + 0x14..0x10 + 0x18].copy_from_slice(&(-2i32).to_le_bytes());
@@ -644,7 +640,7 @@ fn fill_binding_desc_slot_kind_with_flags_set_is_bypass() {
 #[test]
 #[should_panic(expected = "binding descriptor slot-table path")]
 fn fill_binding_desc_slot_kind_without_bypass_is_gated() {
-    // Same record shape as the bypass test, but ctx_flag_c bit0 clear ->
+    // Same record shape as the bypass test, but context_flags bit0 clear ->
     // needs the live COM slot table  -- not implemented.
     let mut heap = vec![0u8; 0x30];
     heap[0x10] = 0x02;

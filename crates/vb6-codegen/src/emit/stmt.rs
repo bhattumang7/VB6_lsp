@@ -5,7 +5,7 @@ impl<'a> Emitter<'a> {
 
     /// Resolve `n_opc` through [`RT_OPCODE_BYTE`] and emit it: a single byte when
     /// `< 0xfb`, otherwise the escape byte followed by `n_opc as u8`.
-    pub(crate) fn emit_value2(&mut self, n_opc: usize) {
+    pub(crate) fn emit_opcode(&mut self, n_opc: usize) {
         let rt_byte = RT_OPCODE_BYTE[n_opc];
         if rt_byte < 0xfb {
             self.stream.emit_byte(rt_byte);
@@ -16,21 +16,21 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit the opcode byte(s) for `n_opc`, then a 2-byte little-endian operand.
-    pub(crate) fn emit_opcode2(&mut self, n_opc: usize, operand: u16) {
-        self.emit_value2(n_opc);
+    pub(crate) fn emit_opcode_with_operand(&mut self, n_opc: usize, operand: u16) {
+        self.emit_opcode(n_opc);
         self.stream.emit_word(operand);
     }
 
     /// Emit the opcode byte(s) for `n_opc`, then the operand naming `constant`.
     pub(super) fn emit_opcode_constant(&mut self, n_opc: usize, constant: Constant) {
-        self.emit_value2(n_opc);
+        self.emit_opcode(n_opc);
         self.stream.emit_constant(constant);
     }
 
     /// Emit a 2-byte operand.
     pub(super) fn emit_operand(&mut self, operand: Operand) {
         match operand {
-            Operand::Word(value) => self.emit_word2(value),
+            Operand::Word(value) => self.emit_bare_word(value),
             Operand::Constant(constant) => self.stream.emit_constant(constant),
         }
     }
@@ -41,7 +41,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit a bare 2-byte little-endian value (no opcode byte).
-    pub(crate) fn emit_word2(&mut self, value: u16) {
+    pub(crate) fn emit_bare_word(&mut self, value: u16) {
         self.stream.emit_word(value);
     }
 
@@ -51,13 +51,13 @@ impl<'a> Emitter<'a> {
     /// loop's state; the caller appends the offset of the loop's end.
     pub(crate) fn emit_for_init(&mut self, class: usize, has_step: bool, temporary: i16) {
         let base = if has_step { 0x36a } else { 0x362 };
-        self.emit_opcode2(base + class, temporary as u16);
+        self.emit_opcode_with_operand(base + class, temporary as u16);
     }
 
     /// Advance a `For` loop; the caller appends the offset of the loop's body.
     pub(crate) fn emit_for_next(&mut self, class: usize, has_step: bool, temporary: i16) {
         let base = if has_step { 0x380 } else { 0x378 };
-        self.emit_opcode2(base + class, temporary as u16);
+        self.emit_opcode_with_operand(base + class, temporary as u16);
     }
 
     // ── Statement-list walks ─────────────────────────────────────────────────
@@ -65,7 +65,7 @@ impl<'a> Emitter<'a> {
     /// Walk a forward-linked statement list (opcodes `0x37` / `0x33`), emitting
     /// each list element's child (`word[4]`) in order with `mode`, then emit the
     /// trailing non-list node, if any.
-    pub(super) fn process_linked_list(&mut self, list: NodeRef, mode: u32) {
+    pub(super) fn emit_list_elements(&mut self, list: NodeRef, mode: u32) {
         let mut cur = list;
         while cur.0 != 0 {
             let n = *self.arena.get(cur);
@@ -85,7 +85,7 @@ impl<'a> Emitter<'a> {
     /// List structure: `word[4]` = child statement, `word[5]` = next list node.
     /// Recurses on the sibling first, then emits the child — yielding
     /// right-to-left emission order for a forward list.
-    pub fn traverse_node_tree(&mut self, node: NodeRef, n_mode: u32) {
+    pub fn emit_list_reversed(&mut self, node: NodeRef, n_mode: u32) {
         if node.0 == 0 {
             return;
         }
@@ -93,7 +93,7 @@ impl<'a> Emitter<'a> {
         let mut active = node;
         if (n.w[0] & 0xffff) == 0x37 || (n.w[0] & 0xffff) == 0x33 {
             if n.w[5] != 0 {
-                self.traverse_node_tree(NodeRef(n.w[5]), n_mode);
+                self.emit_list_reversed(NodeRef(n.w[5]), n_mode);
             }
             active = NodeRef(n.w[4]);
         }
@@ -131,7 +131,7 @@ impl<'a> Emitter<'a> {
         } else {
             n_opc = context as usize;
         }
-        self.emit_value2(n_opc);
+        self.emit_opcode(n_opc);
         if emit_eight {
             self.stream.emit_bytes(&n.literal8());
         } else {
@@ -150,7 +150,7 @@ impl<'a> Emitter<'a> {
                 "pooled string literal: needs the type/string pool; Phase 4"
             );
         }
-        self.emit_value2(0x3b8);
+        self.emit_opcode(0x3b8);
         self.emit_dword(0);
     }
 }

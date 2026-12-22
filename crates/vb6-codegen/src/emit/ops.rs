@@ -32,10 +32,10 @@ impl<'a> Emitter<'a> {
         }
 
         if (n.w[0] & 0xffff_0000) == 0x000f_0000 {
-            let size = self.emit_get_type_size3(n.w[6]);
-            self.emit_opcode2(opcode_index as usize, size as u16);
+            let size = self.emit_fixed_type_size(n.w[6]);
+            self.emit_opcode_with_operand(opcode_index as usize, size as u16);
         } else {
-            self.emit_value2(opcode_index as usize);
+            self.emit_opcode(opcode_index as usize);
         }
         self.emit_validate_type_operation(type_tag, 0, context)
     }
@@ -52,7 +52,7 @@ impl<'a> Emitter<'a> {
             9 => 1,
             class => class,
         };
-        self.emit_value2(RANGE_TEST_BASE + class as usize + if text { 2 } else { 0 });
+        self.emit_opcode(RANGE_TEST_BASE + class as usize + if text { 2 } else { 0 });
     }
 
     /// Type-tag offset with the two collapsed classes folded.
@@ -88,7 +88,7 @@ impl<'a> Emitter<'a> {
         match op_type {
             2 => {
                 if variant == 0x17 {
-                    self.emit_value2(0x18b);
+                    self.emit_opcode(0x18b);
                 }
             }
             10..=0xc => {
@@ -96,18 +96,18 @@ impl<'a> Emitter<'a> {
                     return 1;
                 }
                 if op_type == 10 {
-                    self.emit_value2(0x189);
+                    self.emit_opcode(0x189);
                     return 0;
                 }
                 if op_type > 10 && op_type < 0xd {
-                    self.emit_value2(0x18a);
+                    self.emit_opcode(0x18a);
                     return 0;
                 }
-                self.emit_value2(type_flags as usize);
+                self.emit_opcode(type_flags as usize);
                 return 0;
             }
             0xf if type_flags == 3 => {
-                self.emit_value2(0x18c);
+                self.emit_opcode(0x18c);
                 return 0;
             }
             _ => {}
@@ -125,10 +125,9 @@ impl<'a> Emitter<'a> {
     /// `word[4]`. Any other kind — or a null reference — has no fixed size and
     /// yields the `0xffff_ffff` sentinel (emitted as a `0xffff` operand).
     ///
-    /// The size value is the type's packed byte size, resolved upstream (by the
-    /// type-resolution pass) and carried in the descriptor; this routine only
-    /// reads it back, matching the runtime's behaviour exactly.
-    pub(super) fn emit_get_type_size3(&self, type_desc: u32) -> u32 {
+    /// The size value is the type's packed byte size, resolved by the
+    /// type-resolution pass and carried in the descriptor.
+    pub(super) fn emit_fixed_type_size(&self, type_desc: u32) -> u32 {
         if type_desc == 0 {
             return 0xffff_ffff;
         }
@@ -145,7 +144,7 @@ impl<'a> Emitter<'a> {
     /// then the per-type validation opcode.
     pub(super) fn emit_object_type(&mut self, n: &RawNode, context: u32) -> u32 {
         if (n.w[1] >> 8) & 0x80 != 0 && (n.w[0] & 0xffff_0000) == 0xf0000 {
-            self.emit_value2(0x202);
+            self.emit_opcode(0x202);
         }
         self.emit_validate_type_operation(n.type_tag(), 0, context)
     }
@@ -155,7 +154,7 @@ impl<'a> Emitter<'a> {
     /// Sum the byte sizes contributed by an argument list, walking the `0x37` /
     /// `0x33` list nodes (child = `word[4]`, next = `word[5]`). Each element's
     /// element contributes 4 when `flag` is set.
-    pub(super) fn emit_calculate_struct_size(&self, list: NodeRef, flag: bool) -> i32 {
+    pub(super) fn argument_list_size(&self, list: NodeRef, flag: bool) -> i32 {
         let mut total = 0i32;
         let mut cur = list;
         while cur.0 != 0 {
@@ -187,35 +186,35 @@ impl<'a> Emitter<'a> {
     /// source list, optionally emit the `0x411` prefix, then the coercion opcode
     /// (operand = the interned type value of the source descriptor) followed by
     /// the accumulated struct size.
-    pub(super) fn emit_type_coercion4(&mut self, target: i32, src: NodeRef) {
+    pub(super) fn emit_struct_coercion(&mut self, target: i32, src: NodeRef) {
         let n = *self.arena.get(src);
         let child = NodeRef(n.w[5]);
-        let mut size = self.emit_calculate_struct_size(child, true) + 4;
+        let mut size = self.argument_list_size(child, true) + 4;
         if child.0 != 0 {
-            self.traverse_node_tree(child, 1);
+            self.emit_list_reversed(child, 1);
         }
         if target == 0x40d && (n.w[1] >> 8) & 0x40 != 0 {
-            self.emit_value2(0x411);
+            self.emit_opcode(0x411);
             size += 4;
         }
         let descriptor = *self.arena.get(NodeRef(n.w[4]));
         let v = Constant::Descriptor(descriptor.w[4]);
         self.emit_opcode_constant(target as usize, v);
-        self.emit_word2(size as u16);
+        self.emit_bare_word(size as u16);
     }
 
     /// Emit a type conversion: emit the operand list
     /// (linked-list walk when implicit, tree traversal when explicit), then the
     /// conversion opcode with an operand taken from the source type node — either
     /// the literal type code (`0x01`) or the interned type value (`0x6f`).
-    pub(super) fn emit_type_conversion2(&mut self, target: i32, src: NodeRef, explicit: bool) {
+    pub(super) fn emit_list_conversion(&mut self, target: i32, src: NodeRef, explicit: bool) {
         let n = *self.arena.get(src);
         let inner = *self.arena.get(NodeRef(n.w[5]));
         let list = NodeRef(inner.w[5]);
         if explicit {
-            self.traverse_node_tree(list, 1);
+            self.emit_list_reversed(list, 1);
         } else {
-            self.process_linked_list(list, 1);
+            self.emit_list_elements(list, 1);
         }
         let mut p = *self.arena.get(NodeRef(inner.w[4]));
         if p.w[0] & 0xffff == 0x11 {
@@ -223,7 +222,7 @@ impl<'a> Emitter<'a> {
         }
         let opc = (p.w[0] as u16 as i16) as i32;
         if opc == 1 {
-            self.emit_opcode2(target as usize, p.w[4] as u16);
+            self.emit_opcode_with_operand(target as usize, p.w[4] as u16);
         } else if opc == 0x6f {
             let v = Constant::Descriptor(p.w[4]);
             self.emit_opcode_constant(target as usize, v);
@@ -234,18 +233,18 @@ impl<'a> Emitter<'a> {
     /// a sized opcode (`0xeb`/`0xed`), and always the per-type validation. `store`
     /// selects the store variant (+2). The `0x10`-type child branch is not
     /// implemented.
-    pub(super) fn emit_expression_code2(&mut self, store: bool, node: NodeRef, type_info: u32) {
+    pub(super) fn emit_sized_access(&mut self, store: bool, node: NodeRef, type_info: u32) {
         let n = *self.arena.get(node);
         self.emit_expr(NodeRef(n.w[4]), 1);
         let child_tag = (self.arena.get(NodeRef(n.w[4])).w[0] as i32) >> 16;
         let mut variant = 0;
         if child_tag == 0xf {
-            let sz = self.emit_get_type_size3(n.w[6]);
-            self.emit_opcode2(0xeb + if store { 2 } else { 0 }, sz as u16);
+            let sz = self.emit_fixed_type_size(n.w[6]);
+            self.emit_opcode_with_operand(0xeb + if store { 2 } else { 0 }, sz as u16);
             variant = 0x17;
         } else if child_tag == 0x10 {
             // Opcode 0xec (load) / 0xee (store); the variant stays 0 here.
-            self.emit_value2(0xec + if store { 2 } else { 0 });
+            self.emit_opcode(0xec + if store { 2 } else { 0 });
         }
         self.emit_validate_type_operation((n.w[0] as i32) >> 16, variant, type_info);
     }
@@ -278,7 +277,7 @@ impl<'a> Emitter<'a> {
         let child = *self.arena.get(NodeRef(n.w[4]));
         if child.w[0] & 0xffff >= 0x12 {
             if (n.w[1] >> 8) & 0x40 != 0 {
-                self.emit_value2(0x202);
+                self.emit_opcode(0x202);
             }
             self.emit_validate_type_operation(0xf, 0, mode);
         }
@@ -309,45 +308,45 @@ impl<'a> Emitter<'a> {
         let flags = n.w[1] & 0xffff;
         if flags & 0x4000 == 0 {
             let n5 = *self.arena.get(NodeRef(n.w[5]));
-            let uvar2 = self.arena.get(NodeRef(n5.w[4])).w[4] as u16;
+            let last_word = self.arena.get(NodeRef(n5.w[4])).w[4] as u16;
             let an = *self.arena.get(NodeRef(n5.w[5]));
-            let uvar3 = self.arena.get(NodeRef(an.w[4])).w[4] as u16;
+            let middle_word = self.arena.get(NodeRef(an.w[4])).w[4] as u16;
             let i10n = *self.arena.get(NodeRef(an.w[5]));
-            let uvar6 = i10n.w[4];
+            let value_node = i10n.w[4];
             let bn = *self.arena.get(NodeRef(i10n.w[5]));
-            let uvar11 = self.complex_binop_type_word(NodeRef(bn.w[4]), uvar6);
+            let type_word = self.complex_binop_type_word(NodeRef(bn.w[4]), value_node);
             let bw5 = *self.arena.get(NodeRef(bn.w[5]));
-            let uvar4 = self.arena.get(NodeRef(bw5.w[4])).w[4] as u16;
-            self.traverse_node_tree(NodeRef(bw5.w[5]), 1);
-            self.emit_expr(NodeRef(uvar6), 1);
+            let opcode_word = self.arena.get(NodeRef(bw5.w[4])).w[4] as u16;
+            self.emit_list_reversed(NodeRef(bw5.w[5]), 1);
+            self.emit_expr(NodeRef(value_node), 1);
             let opcode = ((flags & 0x8000) | 0x1c7_0000) >> 0xf;
-            self.emit_opcode2(opcode as usize, uvar4);
-            self.emit_operand(uvar11);
-            self.emit_word2(uvar3);
-            self.emit_word2(uvar2);
+            self.emit_opcode_with_operand(opcode as usize, opcode_word);
+            self.emit_operand(type_word);
+            self.emit_bare_word(middle_word);
+            self.emit_bare_word(last_word);
             return;
         }
         let n5 = *self.arena.get(NodeRef(n.w[5]));
         let b0 = *self.arena.get(NodeRef(n5.w[5]));
         let uvar8 = b0.w[4];
-        let uvar2 = self.arena.get(NodeRef(n5.w[4])).w[4] as u16;
+        let last_word = self.arena.get(NodeRef(n5.w[4])).w[4] as u16;
         let b1 = *self.arena.get(NodeRef(b0.w[5]));
-        let uvar3 = self.arena.get(NodeRef(b1.w[4])).w[4] as u16;
+        let middle_word = self.arena.get(NodeRef(b1.w[4])).w[4] as u16;
         if flags & 0x2000 == 0 {
-            self.traverse_node_tree(NodeRef(b1.w[5]), 1);
+            self.emit_list_reversed(NodeRef(b1.w[5]), 1);
             self.emit_expr(NodeRef(uvar8), 1);
             let opcode = ((flags & 0x8000) | 0x1c8_0000) >> 0xf;
-            self.emit_opcode2(opcode as usize, uvar3);
-            self.emit_word2(uvar2);
+            self.emit_opcode_with_operand(opcode as usize, middle_word);
+            self.emit_bare_word(last_word);
             return;
         }
         let b2 = *self.arena.get(NodeRef(b1.w[5]));
         let word = self.complex_binop_type_word(NodeRef(b2.w[4]), b1.w[5]);
-        self.traverse_node_tree(NodeRef(b2.w[5]), 1);
+        self.emit_list_reversed(NodeRef(b2.w[5]), 1);
         self.emit_expr(NodeRef(uvar8), 1);
         let opcode = if flags & 0x8000 != 0 { 0x43c } else { 0x43b };
-        self.emit_opcode2(opcode, uvar3);
-        self.emit_word2(uvar2);
+        self.emit_opcode_with_operand(opcode, middle_word);
+        self.emit_bare_word(last_word);
         self.emit_operand(word);
     }
 
@@ -395,7 +394,7 @@ impl<'a> Emitter<'a> {
 
     /// Walk a `0x37` chain emitting each element's trailing payload — a 4-byte
     /// value (`0x01` node) or a pooled type word (`0x6f`).
-    pub(super) fn emit_traverse_expr_tree3(&mut self, mut node: NodeRef, mut depth: i32) {
+    pub(super) fn emit_chain_payloads(&mut self, mut node: NodeRef, mut depth: i32) {
         while node.0 != 0 && depth != 0 {
             let n = *self.arena.get(node);
             let (mut elem, next) = if n.w[0] & 0xffff == 0x37 {
@@ -435,21 +434,21 @@ impl<'a> Emitter<'a> {
         if n.w[1] & 0x4000 == 0 {
             return;
         }
-        // word[8] high half (`node + 0x22`) is an argument count.
+        // High half of `word[8]` is an argument count.
         let cnt = (n.w[8] >> 16) as i16 as i32;
         let mut v = if n.w[1] & 0x8000 == 0 { (cnt + 2) << 1 } else { (cnt << 2) + 6 };
         if is_call {
             v += 2;
         }
-        self.emit_word2(v as u16);
+        self.emit_bare_word(v as u16);
     }
 
-    pub(super) fn emit_instruction2(&mut self, node: NodeRef, opcode: usize, has_arg: bool, is_call: bool) {
+    pub(super) fn emit_node_instruction(&mut self, node: NodeRef, opcode: usize, has_arg: bool, is_call: bool) {
         let n = *self.arena.get(node);
         let op = n.w[0] & 0xffff;
         // Top-level argument emission (returns the unconsumed tail for the
         // trailing expr-tree pass).
-        let uvar6 = if n.w[5] != 0 {
+        let value_node = if n.w[5] != 0 {
             self.emit_find_actual_node(NodeRef(n.w[5]), 3, (n.w[8] as i16) as i32)
         } else {
             NodeRef(0)
@@ -461,11 +460,11 @@ impl<'a> Emitter<'a> {
         let child_region = self.arena.get(NodeRef(n.w[4])).w[0] & 0xffff_0000;
         let ctx = if child_region == 0xf_0000 { 5 } else { 6 };
         self.emit_expr(NodeRef(n.w[4]), ctx);
-        self.emit_value2(opcode);
+        self.emit_opcode(opcode);
         self.emit_instruction_arg_count(&n, is_call);
         if is_call {
-            let sz = self.emit_get_type_size3(n.w[6]);
-            self.emit_word2(sz as u16);
+            let sz = self.emit_fixed_type_size(n.w[6]);
+            self.emit_bare_word(sz as u16);
         }
         let byte5 = (n.w[1] >> 8) & 0xff;
         if byte5 & 0x80 == 0 {
@@ -474,10 +473,10 @@ impl<'a> Emitter<'a> {
             self.emit_dword(n.w[7]);
         }
         if (n.w[8] as i16) != 0 || has_arg {
-            self.emit_word2(n.w[8] as u16);
+            self.emit_bare_word(n.w[8] as u16);
         }
         if byte5 & 0x40 != 0 {
-            self.emit_traverse_expr_tree3(uvar6, (n.w[8] >> 16) as i16 as i32);
+            self.emit_chain_payloads(value_node, (n.w[8] >> 16) as i16 as i32);
         }
     }
 }

@@ -80,7 +80,7 @@ fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), L
 }
 
 const ASSIGN_HANDLERS: [AssignHandler; 13] = [
-    assign_rtc_string,
+    assign_runtime_string,
     super::variant_join::assign_variant_join,
     assign_owned_concat,
     assign_owned_len,
@@ -260,16 +260,16 @@ fn emit_pending_temp_releases(
 /// the result is loaded (0x60), moved into the target (0x31), and the result temp
 /// freed (0x35). The runtime call's constant-table index and total argument-byte
 /// count follow the same convention as user calls.
-fn assign_rtc_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
+fn assign_runtime_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
-    if !matches!(ctx.module.builtins.get(&site.value_id.0), Some(BuiltinCall::RtcString { .. })) {
+    if !matches!(ctx.module.builtins.get(&site.value_id.0), Some(BuiltinCall::RuntimeString { .. })) {
         return Ok(false);
     }
     let (target, _) = site.variable()?;
     // Emit the runtime call (result into a hidden temp), then load the result
     // (0x60), move it into the target (0x31), and free the owned variant temps.
     let (result_temp, free_offsets) =
-        emit_rtc_string_call(ctx, site.value_id, site.expr_arena, out)?;
+        emit_runtime_string_call(ctx, site.value_id, site.expr_arena, out)?;
     out.push(0x04);
     out.extend_from_slice(&result_temp.to_le_bytes());
     out.push(0x60);
@@ -924,9 +924,9 @@ fn lower_set_from_class_get(
 
 /// Lower `t.X = v` (a UDT field assignment): build a real bound `0x2c`
 /// assignment-statement node — LHS a `0x60` field reference (offset baked
-/// into `word[7]`), RHS the coerced value — and emit it through the actual
-/// resolver/value-emitter chain (`Emitter::emit_expr`'s `0x2c` case), the same
-/// path a plain scalar assignment bypasses via the direct-store opcodes.
+/// into `word[7]`), RHS the coerced value — and emit it through the
+/// resolver/value-emitter chain (`Emitter::emit_expr`'s `0x2c` case), which a
+/// plain scalar assignment bypasses via the direct-store opcodes.
 fn lower_udt_field_store(
     ctx: &LowerCtx,
     access_id: NodeId,

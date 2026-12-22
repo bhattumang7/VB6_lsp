@@ -120,7 +120,7 @@ fn plan(
         VbaType::Variant => {
             group.emit_value(ctx, VARIANT, &mut code);
             if *variable == VbaType::Object {
-                code.append(&emitted(|em| em.emit_value2(VARIANT_TO_OBJECT)));
+                code.append(&emitted(|em| em.emit_opcode(VARIANT_TO_OBJECT)));
             }
         }
         // An object held by a variable is enumerated as it is, with no copy.
@@ -157,9 +157,9 @@ pub(super) fn lower_for_each(
         plan(ctx, parts, variable_type, expr_arena)?;
     let step = |opcode: usize| {
         emitted(|em| {
-            em.emit_opcode2(opcode, temporary as u16);
+            em.emit_opcode_with_operand(opcode, temporary as u16);
             if let Some(element) = element {
-                em.emit_word2(element);
+                em.emit_bare_word(element);
             }
         })
     };
@@ -171,7 +171,7 @@ pub(super) fn lower_for_each(
     out.extend_from_slice(&[0, 0]);
     let body_start = out.len() as u16;
 
-    let leave = emitted(|em| em.emit_opcode2(instructions.leave, temporary as u16));
+    let leave = emitted(|em| em.emit_opcode_with_operand(instructions.leave, temporary as u16));
     ctx.loops.borrow_mut().push(LoopScope::new(LoopKind::For, Some(leave)));
     lower_block(ctx, parts.body_id, expr_arena, out)?;
 

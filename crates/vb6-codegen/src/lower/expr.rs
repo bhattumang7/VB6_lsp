@@ -145,12 +145,12 @@ fn lower_call_expr(
     match ctx.module.builtins.get(&node_id.0) {
         Some(BuiltinCall::Convert(t)) => lower_convert_operand(ctx, t, arg, expr_arena, arena),
         Some(BuiltinCall::Unary(k)) => lower_unary_operand(ctx, node_id, *k, arg, expr_arena, arena),
-        Some(BuiltinCall::RtcNumeric { ret, .. }) => lower_rtc_numeric_operand(ctx, ret, arg, runtime_callee(expr_arena, func)?, arena),
+        Some(BuiltinCall::RuntimeNumeric { ret, .. }) => lower_runtime_numeric_operand(ctx, ret, arg, runtime_callee(expr_arena, func)?, arena),
         // A String-returning runtime intrinsic is handled as an assignment
         // (it writes a result temp); using one as an expression operand is
         // not yet supported. `InStr` is handled by the dedicated-opcode path
         // above (early return).
-        Some(BuiltinCall::RtcString { .. }) | Some(BuiltinCall::Instr { .. }) | None => {
+        Some(BuiltinCall::RuntimeString { .. }) | Some(BuiltinCall::Instr { .. }) | None => {
             Err(LowerErrorKind::UnsupportedNode)
         }
     }
@@ -297,7 +297,7 @@ fn lower_unary_operand(
 /// (Integer 0x0b, Double 0x0a) with the function's constant-table index and the
 /// argument bytes. Result left on the stack (blob node 0x7e). The argument must be a
 /// local variable.
-fn lower_rtc_numeric_operand(
+fn lower_runtime_numeric_operand(
     ctx: &LowerCtx,
     ret: &VbaType,
     arg: NodeId,
@@ -530,7 +530,7 @@ pub(super) struct UdtFieldRef {
     /// The field's frame size — feeds the `0x60` node's size descriptor,
     /// which only drives `init_expr_descriptor`'s kind selection.
     pub field_size: i16,
-    /// The field's VBA6 type tag (`vba_type_to_node_tag`), e.g. `8` for Long.
+    /// The field's node type tag (`vba_type_to_node_tag`), e.g. `8` for Long.
     pub type_tag: u16,
     /// The tag a value is converted to before it is stored in the field.
     pub conv_tag: u16,
@@ -587,11 +587,9 @@ pub(super) fn resolve_udt_field(
     let offset = udt.field_offset(field_index);
     let field_size = udt.field_size(field_index);
 
-    // Build the field's declaration-compiler record: a scratch method-bag
-    // "container" (never read back; it only exists so the field's
-    // property-bag record has somewhere real to link under) plus the
-    // field's own property-bag record, exactly as `Type...End Type`
-    // declaration lowering will build them once that front-end exists.
+    // Build the field's declaration records: a scratch method record that only
+    // gives the field's property record somewhere to link under, plus the property
+    // record itself.
     let mut heap = crate::heap::HeapContext::new(true, false);
     let parent = heap
         .allocate_method_bag()
@@ -607,7 +605,7 @@ pub(super) fn resolve_udt_field(
     let sym = crate::emit::SymbolContext {
         heap: heap.mem,
         member_off: field_rec as usize,
-        ctx_flag_c: 0,
+        context_flags: 0,
         binding: Some((4, 0)),
     };
 
@@ -615,10 +613,8 @@ pub(super) fn resolve_udt_field(
 }
 
 /// Lower `t.X` (read position): a `0x60` reference node whose `word[7]`
-/// carries the field's combined resolved frame offset directly (this front
-/// end's own convention — see [`crate::resolver::init_expr_descriptor`]). No
-/// qualifier sub-node is built (`word[4]` stays 0): the offset is already
-/// fully resolved here, so nothing downstream needs to re-walk `t`.
+/// carries the field's combined resolved frame offset directly. No qualifier
+/// sub-node is built (`word[4]` stays 0): the offset is already resolved.
 ///
 /// Sets `ctx.member_symbol` so the statement-level caller can attach the
 /// resolved `SymbolContext` to its `Emitter` before calling `emit_expr`.
@@ -663,7 +659,7 @@ pub(super) struct ClassFieldRef {
     pub let_slot: Option<u16>,
     /// Vtable byte offset of the Property Set accessor, when present.
     pub set_slot: Option<u16>,
-    /// The field's/property's VBA6 type tag (`vba_type_to_node_tag`). `None` for
+    /// The field's/property's node type tag (`vba_type_to_node_tag`). `None` for
     /// types with no node tag - fine for `Set`, which never numerically coerces its
     /// value; Get/Let callers require it.
     pub type_tag: Option<u16>,

@@ -15,7 +15,7 @@ fn put_u32(m: &mut [u8], off: usize, v: u32) {
 
 #[test]
 fn map_type_to_call_conv_maps_low3_bits() {
-    // symbol @0x40, type-desc ptr at +0x20 → 0x80, flags word at type_desc+0x12.
+    // A symbol at 0x40 whose type descriptor is at 0x80.
     let mut m = vec![0u8; 0x100];
     put_u32(&mut m, 0x40 + 0x20, 0x80);
     for (bits, want) in [(0u32, 4), (1, 1), (2, 2), (3, 6), (4, 4), (7, 4)] {
@@ -73,8 +73,8 @@ fn handle_kind_disc1_uses_map() {
 #[test]
 fn handle_kind_disc5_reads_member_record() {
     let mut rec = MemberRecord::new();
-    rec.set_byte(0x3a, 0x10); // bit 0x10 → kind 8
-    rec.set_byte(0x3d, 0); // &6 != 6 → byref reads +1
+    rec.set_byte(0x3a, 0x10); // kind 8
+    rec.set_byte(0x3d, 0); // by-reference mode comes from the class byte
     rec.set_byte(1, 0x02); // low3 = 2
     let h = BindHandle { disc: 5, ..BindHandle::default() };
     let m = vec![0u8; 4];
@@ -93,7 +93,7 @@ fn handle_kind_other_disc_is_default() {
 #[test]
 fn resolve_expr_node_disc1_name_reference() {
     // context @0x10: [0]=1 (disc), [3]@0x1c = 0x30 (ptr-to-symbol-ptr),
-    // [4]@0x20 = p4. *0x30 = 0x40 (symbol). symbol+8 nibble = 8.
+    // the context leads to the symbol at 0x40, whose size class is 8.
     let mut m = vec![0u8; 0x100];
     put_u32(&mut m, 0x10, 1); // disc
     put_u32(&mut m, 0x10 + 12, 0x30); // pNode[3]
@@ -125,12 +125,12 @@ fn resolve_expr_node_disc2_is_empty() {
 
 #[test]
 fn resolve_expr_node_disc3_initializes_context() {
-    // disc 3: handle is disc-2 carrying *(*(pNode[1]+0x24)+0x5c).
+    // disc 3: a disc-2 handle from the referenced type.
     let mut m = vec![0u8; 0x100];
     put_u32(&mut m, 0x10, 3); // disc
     put_u32(&mut m, 0x10 + 4, 0x30); // pNode[1]
-    put_u32(&mut m, 0x30 + 0x24, 0x60); // *(pNode[1]+0x24)
-    put_u32(&mut m, 0x60 + 0x5c, 0xdead); // +0x5c init value
+    put_u32(&mut m, 0x30 + 0x24, 0x60); // the referenced type
+    put_u32(&mut m, 0x60 + 0x5c, 0xdead); // its initial value
     let h = resolve_expr_node(&m, 0x10).unwrap();
     assert_eq!(h.disc, 2);
     assert_eq!(h.w3, 0xdead);
