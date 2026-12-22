@@ -28,27 +28,33 @@ fn entry(flags: u16, id: u128, name: &str) -> EarlierImplemented {
     EarlierImplemented { flags, interface: Some(InterfaceIdentity { id: guid(id), name: name.into() }) }
 }
 
+fn old_enum(constants: &[(&str, i32)]) -> EarlierKind {
+    EarlierKind::Enum(constants.iter().map(|(n, v)| (n.to_string(), *v)).collect())
+}
+
+fn old_record(fields: Vec<(&str, ProjectType)>) -> EarlierKind {
+    EarlierKind::Record(fields.into_iter().map(|(n, t)| (n.to_string(), t)).collect())
+}
+
 fn library(types: Vec<EarlierType>) -> EarlierLibrary {
     EarlierLibrary { name: "Lib".into(), types }
 }
 
 fn run_with(
     project: &Project,
-    enums: &[String],
-    records: &[String],
+    module_types: &[UserType],
     types: Vec<EarlierType>,
 ) -> Result<Matching, CompatibilityError> {
     let input = CompatibilityInput {
         project,
-        module_enums: enums,
-        module_records: records,
+        module_types,
         imported_interface_name: &|_| "IOutside".to_string(),
     };
     match_earlier_types(&input, &library(types))
 }
 
 fn run(project: &Project, types: Vec<EarlierType>) -> Result<Matching, CompatibilityError> {
-    run_with(project, &[], &[], types)
+    run_with(project, &[], types)
 }
 
 fn broken(what: Incompatibility) -> Result<Matching, CompatibilityError> {
@@ -223,11 +229,12 @@ fn enums_and_records_continue_declarations_of_the_same_kind() {
         UserType { name: "Point".into(), id: None, body: UserTypeBody::Record(vec![]) },
     ];
     let mut types = plain_pair(CANCREATE);
-    types.push(earlier("Colour", 0, 1, EarlierKind::Enum));
-    types.push(earlier("Point", 0, 2, EarlierKind::Record));
-    types.push(earlier("Size", 0, 3, EarlierKind::Enum));
-    types.push(earlier("Rect", 0, 4, EarlierKind::Record));
-    let matched = run_with(&project(vec![class]), &["size".into()], &["rect".into()], types).unwrap();
+    types.push(earlier("Colour", 0, 1, old_enum(&[])));
+    types.push(earlier("Point", 0, 2, old_record(vec![])));
+    types.push(earlier("Size", 0, 3, old_enum(&[])));
+    types.push(earlier("Rect", 0, 4, old_record(vec![])));
+    let outside = [enum_type("size", &[]), record_type("rect", vec![])];
+    let matched = run_with(&project(vec![class]), &outside, types).unwrap();
     assert_eq!(
         matched.user_types,
         vec![
@@ -245,11 +252,11 @@ fn enums_and_records_continue_declarations_of_the_same_kind() {
 fn missing_enums_and_records_are_reported() {
     let none = project(vec![]);
     assert_eq!(
-        run(&none, vec![earlier("Colour", 0, 1, EarlierKind::Enum)]),
+        run(&none, vec![earlier("Colour", 0, 1, old_enum(&[]))]),
         broken(Incompatibility::MissingEnum { name: "Colour".into() })
     );
     assert_eq!(
-        run_with(&none, &["Point".into()], &[], vec![earlier("Point", 0, 1, EarlierKind::Record)]),
+        run_with(&none, &[enum_type("Point", &[])], vec![earlier("Point", 0, 1, old_record(vec![]))]),
         broken(Incompatibility::MissingRecord { name: "Point".into() })
     );
 }
@@ -321,4 +328,87 @@ fn a_control_project_matches_an_unhidden_interface_without_an_underscore() {
     let types = vec![earlier("Widget", 0, 0x20, EarlierKind::DispatchInterface { source_ids: None })];
     let matched = run(&control, types).unwrap();
     assert_eq!(matched.classes[0].interface, Some((0, guid(0x20))));
+}
+
+/// The result for a library of one declaration, continued by one declaration outside object
+/// modules. The library then holds as many types as expected: none.
+fn continued(old: EarlierKind, new: UserType) -> Result<bool, CompatibilityError> {
+    let none = project(vec![]);
+    let name = new.name.clone();
+    run_with(&none, &[new], vec![earlier(&name, 0, 1, old)]).map(|matched| matched.new_minor_version)
+}
+
+fn incompatible<T>(what: Incompatibility) -> Result<T, CompatibilityError> {
+    Err(CompatibilityError::Incompatible(what))
+}
+
+#[test]
+fn an_enumeration_keeps_its_constants_and_their_values() {
+    let old = || old_enum(&[("Red", 1), ("Green", 2)]);
+    let now = |constants: &[(&str, i32)]| continued(old(), enum_type("Colour", constants));
+    let changed = || incompatible(Incompatibility::EnumChanged { name: "Colour".into() });
+
+    // The one library type is more than the none expected, with or without new constants.
+    assert_eq!(now(&[("Red", 1), ("Green", 2)]), Ok(true));
+    assert_eq!(now(&[("GREEN", 2), ("red", 1)]), Ok(true));
+    assert_eq!(now(&[("Red", 1), ("Green", 3)]), changed());
+    assert_eq!(now(&[("Red", 1), ("Blue", 2)]), changed());
+    assert_eq!(now(&[("Red", 1)]), changed());
+}
+
+/// A class with one enumeration, so that the earlier library holds exactly the expected types.
+fn publishing(body: UserType) -> Project {
+    let mut class = widget(Instancing::MultiUse);
+    class.types = vec![body];
+    project(vec![class])
+}
+
+fn with_type(old: EarlierKind, name: &str, new: UserType) -> Result<bool, CompatibilityError> {
+    let mut types = plain_pair(CANCREATE);
+    types.push(earlier(name, 0, 1, old));
+    run(&publishing(new), types).map(|matched| matched.new_minor_version)
+}
+
+#[test]
+fn an_enumeration_with_more_constants_calls_for_a_new_minor_version() {
+    let old = || old_enum(&[("Red", 1)]);
+    let same = enum_type("Colour", &[("Red", 1)]);
+    let more = enum_type("Colour", &[("Blue", 0), ("Red", 1)]);
+    assert_eq!(with_type(old(), "Colour", same), Ok(false));
+    assert_eq!(with_type(old(), "Colour", more), Ok(true));
+}
+
+#[test]
+fn a_user_defined_type_keeps_its_fields() {
+    let long = || TypeDesc::Simple(3);
+    let text = || TypeDesc::Simple(8);
+    let old = || old_record(vec![("X", long()), ("Name", text())]);
+    let now = |fields| with_type(old(), "Point", record_type("Point", fields));
+    let changed = || incompatible(Incompatibility::RecordChanged { name: "Point".into() });
+
+    assert_eq!(now(vec![("x", long()), ("NAME", text())]), Ok(false));
+    assert_eq!(now(vec![("Name", text()), ("X", long())]), changed());
+    assert_eq!(now(vec![("X", long()), ("Title", text())]), changed());
+    assert_eq!(now(vec![("X", text()), ("Name", text())]), changed());
+    assert_eq!(now(vec![("X", long()), ("Name", TypeDesc::SafeArray(Box::new(text())))]), changed());
+    assert_eq!(now(vec![("X", long())]), changed());
+    assert_eq!(now(vec![("X", long()), ("Name", text()), ("Y", long())]), changed());
+}
+
+#[test]
+fn named_types_are_the_same_by_name_in_the_project_and_by_id_outside_it() {
+    let class = |name: &str| NamedType::Class(name.into());
+    assert!(same_named_type(&class("Widget"), &class("WIDGET")));
+    assert!(!same_named_type(&class("Widget"), &class("Gadget")));
+    assert!(same_named_type(&NamedType::Enum("E".into()), &NamedType::Enum("e".into())));
+    assert!(same_named_type(&NamedType::Record("R".into()), &NamedType::Record("r".into())));
+    assert!(!same_named_type(&NamedType::Record("R".into()), &NamedType::Enum("R".into())));
+
+    let outside = imported_type(ImportedKind::Interface);
+    let moved = ImportedType { file: "p.tlb".into(), ..outside.clone() };
+    let other = ImportedType { type_guid: guid(0x999), ..outside.clone() };
+    assert!(same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(moved.clone())));
+    assert!(!same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(other.clone())));
+    assert!(same_named_type(&NamedType::ObjectAlias(outside.clone()), &NamedType::ObjectAlias(moved)));
+    assert!(!same_named_type(&NamedType::ObjectAlias(outside), &NamedType::ObjectAlias(other)));
 }

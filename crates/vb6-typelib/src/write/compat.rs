@@ -3,11 +3,12 @@
 //!
 //! This is the matching of types. It decides which earlier type each object module, event set,
 //! enum and record continues, and with which identifiers. The members of a matched type are
-//! compared separately, when the module is laid out.
+//! compared separately, with [`match_members`](super::match_members).
 //!
 //! A command-line build cannot accept an incompatibility: the first one ends it.
 
 use super::build::{coclass_flags, is_public};
+use super::member_compat::{same_type, MemberDifference};
 use super::project::*;
 
 const TYPEFLAG_APPOBJECT: u16 = 0x1;
@@ -34,8 +35,10 @@ pub struct EarlierType {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EarlierKind {
-    Enum,
-    Record,
+    /// Names and values.
+    Enum(Vec<(String, i32)>),
+    /// Names and types. A type of the earlier library itself is named as that library names it.
+    Record(Vec<(String, ProjectType)>),
     Module,
     Interface,
     DispatchInterface {
@@ -68,10 +71,8 @@ pub struct InterfaceIdentity {
 /// What the project says about itself beyond its [`Project`] description.
 pub struct CompatibilityInput<'a> {
     pub project: &'a Project,
-    /// Names of the public enums declared outside object modules.
-    pub module_enums: &'a [String],
-    /// Names of the public user-defined types declared outside object modules.
-    pub module_records: &'a [String],
+    /// The public enums and user-defined types declared outside object modules.
+    pub module_types: &'a [UserType],
     /// The name of an interface of another library that a class implements.
     pub imported_interface_name: &'a dyn Fn(&ImportedType) -> String,
 }
@@ -102,6 +103,15 @@ pub enum Incompatibility {
     MissingRecord {
         name: String,
     },
+    /// An enumeration lost a constant, or one has another value.
+    EnumChanged {
+        name: String,
+    },
+    /// A user-defined type does not have the fields it had, in the same order and of the same
+    /// types.
+    RecordChanged {
+        name: String,
+    },
     /// A class no longer implements an interface.
     MissingImplements {
         class: String,
@@ -118,6 +128,25 @@ pub enum Incompatibility {
     /// The class could not be created and now can.
     NowCreatable {
         class: String,
+    },
+    /// An interface or event set no longer has a member.
+    MissingMember {
+        owner: String,
+        member: String,
+        invoke: InvokeKind,
+    },
+    /// A member with a `VB_UserMemId`, earlier or now, has another identifier.
+    MemberIdChanged {
+        owner: String,
+        member: String,
+        invoke: InvokeKind,
+    },
+    /// A member is declared differently.
+    MemberChanged {
+        owner: String,
+        member: String,
+        invoke: InvokeKind,
+        difference: MemberDifference,
     },
 }
 
@@ -154,13 +183,27 @@ pub struct Matching {
     /// One entry for each of the project's classes, in order.
     pub classes: Vec<ClassMatch>,
     pub user_types: Vec<UserTypeMatch>,
-    /// The library holds another number of types than the earlier one, which calls for a new
-    /// minor version.
+    /// The library holds another number of types than the earlier one, or an enumeration has
+    /// more constants, which calls for a new minor version.
     pub new_minor_version: bool,
 }
 
+/// Whether a named type of the earlier version and one of the project are the same type. The
+/// project's own types are the same when they have the same name, those of other libraries
+/// when they have the same GUID.
+pub fn same_named_type(earlier: &NamedType, current: &NamedType) -> bool {
+    match (earlier, current) {
+        (NamedType::Class(a), NamedType::Class(b))
+        | (NamedType::Enum(a), NamedType::Enum(b))
+        | (NamedType::Record(a), NamedType::Record(b)) => same_name(a, b),
+        (NamedType::Imported(a), NamedType::Imported(b))
+        | (NamedType::ObjectAlias(a), NamedType::ObjectAlias(b)) => a.type_guid == b.type_guid,
+        (a, b) => a == b,
+    }
+}
+
 /// Names are equal ignoring case.
-fn same_name(a: &str, b: &str) -> bool {
+pub(super) fn same_name(a: &str, b: &str) -> bool {
     if a.to_lowercase() == b.to_lowercase() {
         return true;
     }
@@ -224,16 +267,43 @@ fn implements(input: &CompatibilityInput, matches: &[ClassMatch], class: &Class,
 }
 
 /// The enum or record of the project that an earlier one continues.
-fn has_user_type(input: &CompatibilityInput, name: &str, record: bool) -> bool {
-    let outside = if record { input.module_records } else { input.module_enums };
-    outside.iter().any(|other| same_name(other, name))
-        || input
-            .project
-            .classes
-            .iter()
-            .filter(|class| is_public(&class.kind))
-            .flat_map(|class| &class.types)
-            .any(|t| matches!(t.body, UserTypeBody::Record(_)) == record && same_name(&t.name, name))
+fn user_type<'a>(input: &CompatibilityInput<'a>, name: &str, record: bool) -> Option<&'a UserType> {
+    let published = input.project.classes.iter().filter(|class| is_public(&class.kind)).flat_map(|class| &class.types);
+    input
+        .module_types
+        .iter()
+        .chain(published)
+        .find(|t| matches!(t.body, UserTypeBody::Record(_)) == record && same_name(&t.name, name))
+}
+
+/// Compares the contents of an enum or record with the earlier one's. `Ok(true)` when the
+/// enumeration has gained constants.
+fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, Incompatibility> {
+    let name = || new.name.clone();
+    match (old, &new.body) {
+        (EarlierKind::Enum(before), UserTypeBody::Enum(after)) => {
+            let kept = before.len() <= after.len()
+                && before.iter().all(|(constant, value)| {
+                    after.iter().find(|(other, _)| same_name(constant, other)).is_some_and(|(_, v)| v == value)
+                });
+            match kept {
+                true => Ok(after.len() > before.len()),
+                false => Err(Incompatibility::EnumChanged { name: name() }),
+            }
+        }
+        (EarlierKind::Record(before), UserTypeBody::Record(after)) => {
+            let kept = (before.is_empty() || before.len() == after.len())
+                && before
+                    .iter()
+                    .zip(after)
+                    .all(|((a, x), (b, y))| same_name(a, b) && same_type(x, y, &same_named_type));
+            match kept {
+                true => Ok(false),
+                false => Err(Incompatibility::RecordChanged { name: name() }),
+            }
+        }
+        _ => unreachable!("an enum or record continues one of its own kind"),
+    }
 }
 
 /// Matches the types of `earlier` with the project.
@@ -252,6 +322,7 @@ pub fn match_earlier_types(
     let mut classes = vec![ClassMatch::default(); project.classes.len()];
     let mut user_types = Vec::new();
     let mut hidden_aliases = 0;
+    let mut contents = Vec::new();
 
     for (index, old) in (0u32..).zip(&earlier.types) {
         if old.kind == EarlierKind::Alias && old.flags & TYPEFLAG_HIDDEN != 0 {
@@ -300,10 +371,14 @@ pub fn match_earlier_types(
             }
         }
 
-        let record = old.kind == EarlierKind::Record;
-        if !matched && (record || old.kind == EarlierKind::Enum) && has_user_type(input, reading.name, record) {
-            user_types.push(UserTypeMatch { name: reading.name.to_string(), earlier: index });
-            matched = true;
+        let record = matches!(old.kind, EarlierKind::Record(_));
+        let enumeration = matches!(old.kind, EarlierKind::Enum(_));
+        if !matched && (record || enumeration) {
+            if let Some(found) = user_type(input, reading.name, record) {
+                user_types.push(UserTypeMatch { name: reading.name.to_string(), earlier: index });
+                contents.push((&old.kind, found));
+                matched = true;
+            }
         }
 
         let reported = !matched
@@ -328,7 +403,7 @@ pub fn match_earlier_types(
             Incompatibility::NowCreatable { class: name }
         } else if record {
             Incompatibility::MissingRecord { name }
-        } else if old.kind == EarlierKind::Enum {
+        } else if enumeration {
             Incompatibility::MissingEnum { name }
         } else if reading.class_like {
             Incompatibility::MissingClass { name }
@@ -339,11 +414,17 @@ pub fn match_earlier_types(
         });
     }
 
+    let mut gained_constants = false;
+    for (old, new) in contents {
+        gained_constants |= compare_user_type(old, new).map_err(CompatibilityError::Incompatible)?;
+    }
+
     let expected: usize = project
         .classes
         .iter()
         .filter(|class| is_public(&class.kind))
         .map(|class| 2 + usize::from(class.events.is_some()) + class.types.len())
         .sum();
-    Ok(Matching { classes, user_types, new_minor_version: earlier.types.len() - hidden_aliases != expected })
+    let new_minor_version = gained_constants || earlier.types.len() - hidden_aliases != expected;
+    Ok(Matching { classes, user_types, new_minor_version })
 }
