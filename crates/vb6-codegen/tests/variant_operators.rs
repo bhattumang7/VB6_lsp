@@ -348,3 +348,81 @@ fn floating_constants_are_compared_at_run_time() {
         "fa 00 00 00 00 00 00 f8 3f fa 00 00 00 00 00 00 04 40 dc 70 4a ff 14",
     );
 }
+
+#[test]
+fn a_long_join_keeps_its_inner_string_until_the_statement_ends() {
+    check(
+        "Dim s As String, t As String\nx = v & (s & t & s)",
+        "04 6c ff 6c 48 ff 6c 44 ff 2a 23 40 ff 6c 48 ff 2a 46 30 ff fb ef 20 ff fc f6 4c ff \
+         2f 40 ff 35 30 ff 14",
+    );
+}
+
+#[test]
+fn a_number_converted_by_cstr_is_owned_by_the_variant_made_of_it() {
+    check(
+        "Dim l As Long\nx = CStr(l) & v",
+        "6c 48 ff fb fe 46 38 ff 04 6c ff fb ef 28 ff fc f6 4c ff 35 38 ff 14",
+    );
+}
+
+#[test]
+fn a_number_joined_inside_an_operand_is_converted_into_a_string_temporary() {
+    check(
+        "Dim l As Long\nx = v & (l & \"a\")",
+        "04 6c ff 6c 48 ff fb fe 23 44 ff 1b 00 00 2a 46 34 ff fb ef 24 ff fc f6 4c ff \
+         2f 44 ff 35 34 ff 14",
+    );
+}
+
+#[test]
+fn a_returned_string_is_owned_by_the_variant_made_of_it() {
+    check_source(
+        "Sub S()\nDim v, x\nx = v & F()\nEnd Sub\nFunction F() As String\nEnd Function\n",
+        "04 6c ff 0b 00 00 00 00 46 4c ff fb ef 3c ff fc f6 5c ff 35 4c ff 14",
+    );
+}
+
+#[test]
+fn an_operands_strings_are_placed_before_a_nested_operator_that_follows_it() {
+    check(
+        "Dim s As String\nx = (s & s & s) & (v & w)",
+        "6c 48 ff 6c 48 ff 2a 23 44 ff 6c 48 ff 2a 46 24 ff 04 6c ff 04 5c ff fb ef 34 ff \
+         fb ef 14 ff fc f6 4c ff 2f 44 ff 36 04 00 24 ff 34 ff 14",
+    );
+}
+
+#[test]
+fn the_right_operand_is_evaluated_before_the_left_one_is_converted() {
+    check(
+        "Dim l As Long, s As String\nx = l & (v & (s & s & s))",
+        "6c 48 ff fd 69 10 ff 04 6c ff 6c 44 ff 6c 44 ff 2a 23 40 ff 6c 44 ff 2a 46 30 ff \
+         fb ef 20 ff fb ef 00 ff fc f6 4c ff 2f 40 ff 36 04 00 30 ff 20 ff 14",
+    );
+}
+
+#[test]
+fn both_operands_strings_are_placed_in_the_order_they_are_written() {
+    check(
+        "Dim s As String\nx = (v & (s & s & s)) & (s & s & s)",
+        "04 6c ff 6c 48 ff 6c 48 ff 2a 23 44 ff 6c 48 ff 2a 46 34 ff fb ef 24 ff \
+         6c 48 ff 6c 48 ff 2a 23 20 ff 6c 48 ff 2a 46 10 ff fb ef 00 ff fc f6 4c ff \
+         32 04 00 44 ff 20 ff 36 06 00 34 ff 24 ff 10 ff 14",
+    );
+}
+
+#[test]
+fn a_join_that_is_a_string_assigned_to_a_variant_is_refused() {
+    for body in [
+        "Dim s As String\nx = (s & s & s) & (s & s & s)",
+        "Dim s As String, l As Long\nx = l & (s & s & s)",
+        "Dim s As String\nx = \"a\" & (s & s & s)",
+    ] {
+        refused(body, LowerErrorKind::UnsupportedNode);
+    }
+}
+
+#[test]
+fn a_fixed_length_string_operand_is_refused() {
+    refused("Dim f As String * 4\nx = v & f", LowerErrorKind::UnsupportedType);
+}

@@ -106,7 +106,6 @@ fn values_that_are_not_assigned() {
         "a(1) = CStr(s)",
         "a(1) = 1",
         "a(1) = 1 + 2",
-        "a(1) = v & w",
         "a(1) = Trim(s)",
         "q(1) = Empty",
         "q(1) = Trim(s)",
@@ -121,4 +120,22 @@ fn values_that_are_not_assigned() {
     assert_eq!(lower(both).result.err(), Some(LowerErrorKind::UnsupportedNode));
     let fixed = "Sub S()\nDim a() As String, f As String * 4\na(1) = f\nEnd Sub\n";
     assert_eq!(lower(fixed).result.err(), Some(LowerErrorKind::UnsupportedNode));
+}
+
+#[test]
+fn a_variant_result_stored_into_a_string_element_is_held_as_a_string() {
+    check(
+        "a(1) = v & w",
+        "04 5c ff 04 4c ff fb ef 38 ff 60 23 34 ff f5 01 00 00 00 04 78 ff 3b 2f 34 ff \
+         35 38 ff 14",
+    );
+}
+
+#[test]
+fn strings_are_released_ahead_of_variants() {
+    check(
+        "a(1) = v & (s & t & s)",
+        "04 5c ff 6c 74 ff 6c 70 ff 2a 23 44 ff 6c 74 ff 2a 46 34 ff fb ef 24 ff 60 23 20 ff \
+         f5 01 00 00 00 04 78 ff 3b 32 04 00 44 ff 20 ff 36 04 00 34 ff 24 ff 14",
+    );
 }

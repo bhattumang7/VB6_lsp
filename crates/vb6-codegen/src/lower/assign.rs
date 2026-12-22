@@ -6,7 +6,8 @@ use super::expr::*;
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
-    lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Transfer,
+    lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
+    Transfer,
 };
 use super::intrinsics::*;
 use super::stmt::*;
@@ -77,9 +78,9 @@ fn lower_record_text_store(
 ) -> Result<(), LowerErrorKind> {
     if *ty == VbaType::String {
         // Another record's field is copied as a variable is.
-        let temps = if is_record_field(ctx, value_id, expr_arena) {
+        let releases = if is_record_field(ctx, value_id, expr_arena) {
             out.append(&lower_expr_to_bytes(ctx, value_id, expr_arena)?);
-            Vec::new()
+            Releases::default()
         } else {
             lower_string_element_value(ctx, value_id, expr_arena, out)?
         };
@@ -88,7 +89,7 @@ fn lower_record_text_store(
         let copy = store_ctx_of(ty, false)?;
         target.store_with(ctx, copy, false, &mut emitter);
         out.append(&emitter.into_code());
-        emit_temp_release_list(&temps, out);
+        releases.emit(out);
         return Ok(());
     }
     let mut arena = NodeArena::new();
@@ -98,9 +99,13 @@ fn lower_record_text_store(
     emitter.emit_expr(value.node, 2);
     out.append(&emitter.into_code());
     match value.transfer {
-        Transfer::Copy => emit_variant_copy(ctx, target, out),
+        Transfer::Copy => {
+            emit_variant_copy(ctx, target, out);
+            emit_temp_release_list(&value.strings, out);
+        }
         Transfer::Move(releases) => {
             emit_variant_move(ctx, target, out);
+            emit_temp_release_list(&value.strings, out);
             if !releases.is_empty() {
                 emit_variant_temp_free(out, &releases);
             }
@@ -468,6 +473,7 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
             Transfer::Copy => emit_variant_copy(ctx, target, out),
             Transfer::Move(_) => emit_variant_move(ctx, target, out),
         }
+        emit_temp_release_list(&value.strings, out);
         return Ok(true);
     }
     let temp_off = ctx.take_temp(10, false);

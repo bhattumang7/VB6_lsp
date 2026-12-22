@@ -1272,7 +1272,8 @@ pub(super) fn lower_array_store(
     let temps_before = ctx.temps_taken();
     match elem {
         VbaType::String => {
-            strings = lower_string_element_value(ctx, value_id, expr_arena, out)?;
+            let releases = lower_string_element_value(ctx, value_id, expr_arena, out)?;
+            (strings, variants) = (releases.strings, releases.variants);
             copied = true;
         }
         VbaType::Variant => {
@@ -1282,6 +1283,7 @@ pub(super) fn lower_array_store(
             let mut emitter = Emitter::new(&arena);
             emitter.emit_expr(value.node, 2);
             out.append(&emitter.into_code());
+            strings = value.strings;
             match value.transfer {
                 Transfer::Copy => copied = true,
                 Transfer::Move(releases) => variants = releases,
