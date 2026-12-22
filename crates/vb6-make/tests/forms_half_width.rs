@@ -245,6 +245,22 @@ fn a_face_name_is_measured_in_characters_and_compared_as_characters() {
     let stored = encode_in(&faced(&face), &system).unwrap();
     let bytes = japanese(&face);
     assert_eq!(stored.windows(33).filter(|w| w[0] == 32 && w[1..] == bytes[..]).count(), 1);
+    // More bytes than that have no stored form.
+    for face in [
+        format!("{face}a"),
+        "\u{30BD}".repeat(17),
+        "\u{30BD}".repeat(31),
+    ] {
+        assert_eq!(
+            encode_in(&faced(&face), &system),
+            Err(FormError::FaceNameTooLong("C".into())),
+            "{face}"
+        );
+    }
+    assert_eq!(
+        FormError::FaceNameTooLong("C".into()).to_string(),
+        "the font name of C is longer than 32 bytes"
+    );
     // Thirty-two characters are refused whatever their size in bytes.
     let long = "a".repeat(32);
     assert_eq!(

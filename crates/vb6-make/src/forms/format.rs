@@ -117,7 +117,10 @@ fn load(
             let Some(line) = member(name) else {
                 return Ok(object);
             };
-            object.values[slot] = stored(&line)?;
+            let Some(value) = stored(&line)? else {
+                return Ok(object);
+            };
+            object.values[slot] = value;
             object.has_read_values = true;
         }
     }
@@ -152,12 +155,14 @@ fn text(v: &Value<'_>, point: char) -> Result<Vec<u16>, FormError> {
     })
 }
 
-fn stored(v: &Value<'_>) -> Result<Stored, FormError> {
+/// The value a line gives, or `None` if the object does not take it: what a companion
+/// file holds, other than a string, is an object or an array.
+fn stored(v: &Value<'_>) -> Result<Option<Stored>, FormError> {
     Ok(match v.member()? {
-        Member::Text => Stored::Text(v.characters()?.encode_utf16().collect()),
-        Member::Blob => unimplemented!("a data format value held in a companion file"),
-        Member::Whole(n) => Stored::Number(StoredNumber::Whole(n)),
-        Member::Real(n) => Stored::Number(StoredNumber::Real(n)),
+        Member::Text => Some(Stored::Text(v.characters()?.encode_utf16().collect())),
+        Member::Blob => None,
+        Member::Whole(n) => Some(Stored::Number(StoredNumber::Whole(n))),
+        Member::Real(n) => Some(Stored::Number(StoredNumber::Real(n))),
     })
 }
 

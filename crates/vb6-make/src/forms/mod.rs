@@ -33,7 +33,7 @@ use std::fmt;
 use vb6_formats::frm::{BeginBlock, FrmFile, PropValue, Property};
 
 use class::{Class, Syntax};
-use vb6_formats::frx::FrxError;
+use vb6_formats::frx::{self, FrxError};
 
 pub use scale::{
     Axis, ClientArea, Environment, ExternalControl, FormWindow, HalfWidth,
@@ -125,6 +125,9 @@ pub enum FormError {
     TooManyControls,
     /// A string or list too long for its count.
     TooLong,
+    /// A font name of more than 32 bytes in the named control's `Font` block. VB6
+    /// stores it with whatever bytes happen to follow, so there are no right bytes.
+    FaceNameTooLong(String),
 }
 
 impl fmt::Display for FormError {
@@ -183,6 +186,9 @@ impl fmt::Display for FormError {
             FormError::MisplacedMenu(name) => write!(f, "menu {name} is inside a control"),
             FormError::TooManyControls => write!(f, "too many controls"),
             FormError::TooLong => write!(f, "value too long"),
+            FormError::FaceNameTooLong(control) => {
+                write!(f, "the font name of {control} is longer than 32 bytes")
+            }
         }
     }
 }
@@ -279,6 +285,28 @@ fn read_value(text: &str, code_page: u16) -> Result<Vec<u8>, FormError> {
     Ok(bytes)
 }
 
+/// The most bytes read of a reference into a companion file, the file name counted
+/// without its quotes. A long name leaves out the last digits of the offset.
+const LONGEST_REFERENCE: usize = 261;
+
+/// Cut a reference into a companion file to what is read of it.
+fn shorten_reference(text: &mut String, code_page: u16) -> Result<(), FormError> {
+    let Some(reference) = frx::parse_frx_reference(text) else {
+        return Ok(());
+    };
+    let name = value::ansi(&reference.file, code_page)?.len();
+    if name >= LONGEST_PATH {
+        unimplemented!("read a reference to a companion file with a name of {name} bytes");
+    }
+    let tail = text.rfind('"').expect("the name is quoted") + 1;
+    let mut end = text.len().min(tail + LONGEST_REFERENCE - name);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    Ok(())
+}
+
 fn quoted(text: &str) -> bool {
     text.starts_with('"') || text.starts_with("$\"")
 }
@@ -298,8 +326,8 @@ fn shorten_members(
                     let bytes = read_value(text, code_page)?;
                     *text = codepage::read(&bytes, code_page)?;
                 }
+                PropValue::Scalar(text) => shorten_reference(text, code_page)?,
                 PropValue::Bag(inner) => members(inner, code_page)?,
-                _ => {}
             }
         }
         Ok(())
@@ -327,6 +355,7 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
             continue;
         };
         let syntax = class.and_then(|c| c.syntax(&property.name));
+        shorten_reference(text, environment.code_page)?;
         if syntax == Some(Syntax::Text) || quoted(text) {
             continue;
         }

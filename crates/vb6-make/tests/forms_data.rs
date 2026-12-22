@@ -246,6 +246,47 @@ fn a_boolean_format_without_values_stores_the_ones_a_new_object_has() {
 }
 
 #[test]
+fn a_value_held_in_the_companion_file_ends_the_reading() {
+    let encoded = |lines: &[&str]| {
+        let source = form(&control("TextBox", "T", &block(lines)));
+        encode_with(&source, &[0; 4]).unwrap()
+    };
+    let first = [
+        "Type = 5",
+        "HaveTrueFalseNull = 1",
+        "TrueValue = \"F.frx\":0000",
+        "FalseValue = \"n\"",
+        "FirstDayOfWeek = 4",
+    ];
+    assert_eq!(
+        encoded(&first),
+        encoded(&["Type = 5", "HaveTrueFalseNull = 1"])
+    );
+
+    for (lines, before) in [
+        (
+            &["TrueValue = \"a\"", "FalseValue = \"F.frx\":0000", "NullValue = 1"][..],
+            &["TrueValue = \"a\""][..],
+        ),
+        (
+            &[
+                "TrueValue = \"a\"",
+                "FalseValue = \"b\"",
+                "NullValue = \"F.frx\":0004",
+                "LCID = 9",
+                "SubFormatType = 2",
+            ][..],
+            &["TrueValue = \"a\"", "FalseValue = \"b\""][..],
+        ),
+    ] {
+        let with = |values: &[&str]| {
+            encoded(&[&["Type = 5", "HaveTrueFalseNull = 1"], values].concat())
+        };
+        assert_eq!(with(lines), with(before), "{lines:?}");
+    }
+}
+
+#[test]
 fn a_missing_value_leaves_it_and_the_ones_after_it() {
     let members = block(&["Type = 5", "HaveTrueFalseNull = 1", "TrueValue = \"a\""]);
     let object = [

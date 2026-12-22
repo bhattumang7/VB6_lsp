@@ -741,6 +741,61 @@ fn a_form_without_a_client_area_takes_that_of_its_window() {
 }
 
 #[test]
+fn the_window_lines_of_a_form_with_a_client_area_change_nothing() {
+    let client = "ClientLeft = 60\nClientTop = 345\nClientWidth = 4680\nClientHeight = 3090";
+    for lines in [
+        "Left = 100",
+        "Top = 100",
+        "Width = 9000",
+        "Height = 4000",
+        "Left = -200000\nTop = 7\nWidth = 0\nHeight = 0",
+    ] {
+        let output = client_form(&format!("{lines}\n{client}"), false).unwrap();
+        assert_eq!(body_of(&output), client_body([60, 345, 4680, 3090]), "{lines}");
+    }
+    // A client line that is missing is zero, whatever the window line says.
+    let output = client_form(
+        "Left = 900\nTop = 900\nClientWidth = 4680\nClientHeight = 3090",
+        false,
+    )
+    .unwrap();
+    assert_eq!(body_of(&output), client_body([0, 0, 4680, 3090]));
+}
+
+#[test]
+fn the_window_lines_of_a_form_without_a_client_area_leave_the_window_to_be_measured() {
+    for lines in [
+        "Left = 100\nTop = 100\nWidth = 9000\nHeight = 4000",
+        "Height = 4000",
+        "ClientWidth = 4680\nHeight = 4000",
+    ] {
+        let output = client_form(lines, true).unwrap();
+        assert_eq!(body_of(&output), client_body([60, 276, 4680, 2556]), "{lines}");
+        assert_eq!(
+            client_form(lines, false),
+            Err(FormError::MissingClientArea {
+                control: "F".to_string()
+            }),
+            "{lines}"
+        );
+    }
+}
+
+#[test]
+fn a_window_size_of_a_form_below_zero_is_refused() {
+    for (name, value) in [("Width", "-15"), ("Height", "-12")] {
+        assert_eq!(
+            client_form(&format!("{name} = {value}"), true),
+            Err(FormError::Refused {
+                control: "F".to_string(),
+                property: name.to_string(),
+                value: value.to_string(),
+            })
+        );
+    }
+}
+
+#[test]
 fn every_entry_has_one_number_however_many_are_given() {
     // Fewer numbers than entries, and more.
     for (given, stored) in [
@@ -1013,4 +1068,36 @@ fn faces_are_those_the_screen_lists() {
     assert_eq!(system_face_charset(b"Symbol"), Some(2));
     assert_eq!(system_face_charset(b"sYMBOL"), Some(2));
     assert_eq!(system_face_charset(b"No such face here"), None);
+}
+
+/// A data control whose `Connect` string is in a companion file of any name.
+fn connected(file: &str, offset: &str) -> Result<Vec<u8>, FormError> {
+    let lines = format!(
+        "Begin VB.Data D\n Connect = \"{file}\":{offset}\n Left = 1\n Top = 2\n End"
+    );
+    encode_form(
+        &parse_frm(&form(&lines)).unwrap(),
+        &identity(),
+        &environment(),
+        &|_: &str| Some(vec![2, b'a', b'b', 2, b'c', b'd']),
+    )
+}
+
+#[test]
+fn a_long_companion_name_leaves_out_the_end_of_the_offset() {
+    let name = |length: usize| format!("{}.frx", "n".repeat(length - 4));
+    let first = connected("F.frx", "0000").unwrap();
+    let second = connected("F.frx", "0003").unwrap();
+    assert_ne!(first, second);
+    // The name, the colon and the digits are read up to 261 bytes.
+    assert_eq!(connected(&name(256), "0003").unwrap(), second);
+    assert_eq!(connected(&name(257), "0003").unwrap(), first);
+    assert_eq!(connected(&name(259), "3").unwrap(), second);
+    assert_eq!(connected(&name(259), "03").unwrap(), first);
+}
+
+#[test]
+#[should_panic(expected = "read a reference to a companion file with a name of 260 bytes")]
+fn a_companion_name_of_260_bytes_is_not_handled() {
+    let _ = connected(&format!("{}.frx", "n".repeat(256)), "0000");
 }

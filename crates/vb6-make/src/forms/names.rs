@@ -33,28 +33,56 @@ pub(super) fn same(a: &str, b: &str, environment: &Environment) -> Result<bool, 
 /// spelling it came in with.
 #[derive(Default)]
 pub(super) struct Names {
-    entries: Vec<(Key, String)>,
+    entries: Vec<Entry>,
+}
+
+struct Entry {
+    key: Key,
+    spelling: String,
+    /// The class of the control that brought the name in.
+    control_type: String,
 }
 
 impl Names {
     fn position(&self, name: &str, environment: &Environment) -> Result<Option<usize>, FormError> {
         let wanted = key(name, environment)?;
-        for (at, (held, _)) in self.entries.iter().enumerate() {
-            if matches(held, &wanted, environment)? {
+        for (at, held) in self.entries.iter().enumerate() {
+            if matches(&held.key, &wanted, environment)? {
                 return Ok(Some(at));
             }
         }
         Ok(None)
     }
 
-    /// Give the name the next number, unless it has one. 255 means no number.
-    pub(super) fn add(&mut self, name: &str, environment: &Environment) -> Result<(), FormError> {
-        if self.position(name, environment)?.is_none() {
-            if self.entries.len() >= usize::from(u8::MAX) {
-                return Err(FormError::TooManyControls);
+    /// Give the name the next number, unless it has one. 255 means no number. The
+    /// controls of one name are all of one class.
+    pub(super) fn add(
+        &mut self,
+        name: &str,
+        control_type: &str,
+        environment: &Environment,
+    ) -> Result<(), FormError> {
+        match self.position(name, environment)? {
+            Some(at) => {
+                if !self.entries[at]
+                    .control_type
+                    .eq_ignore_ascii_case(control_type)
+                {
+                    unimplemented!(
+                        "leave out {name}, a {control_type} with the name of a control of another class"
+                    )
+                }
             }
-            self.entries
-                .push((key(name, environment)?, name.to_string()));
+            None => {
+                if self.entries.len() >= usize::from(u8::MAX) {
+                    return Err(FormError::TooManyControls);
+                }
+                self.entries.push(Entry {
+                    key: key(name, environment)?,
+                    spelling: name.to_string(),
+                    control_type: control_type.to_string(),
+                });
+            }
         }
         Ok(())
     }
@@ -69,7 +97,7 @@ impl Names {
             .position(name, environment)?
             .expect("every control's name is numbered");
         let number = u8::try_from(at).map_err(|_| FormError::TooManyControls)?;
-        Ok((number, &self.entries[at].1))
+        Ok((number, &self.entries[at].spelling))
     }
 
     pub(super) fn highest(&self) -> u8 {

@@ -168,8 +168,9 @@ pub struct Persistence {
     pub property_bag: bool,
 }
 
-/// The client area that the window of a form reports, in pixels, when the form was not
-/// given one: it gets a window of 320 by 240 whose frame takes part of that.
+/// The client area that the window of a form reports, in pixels, when its `Client*`
+/// lines give none. The window is the one its `Left`, `Top`, `Width` and `Height` lines
+/// place; without them it is 320 by 240, of which the frame takes part.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormWindow {
     pub control: String,

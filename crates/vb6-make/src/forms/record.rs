@@ -745,17 +745,6 @@ fn client_rectangle(block: &BeginBlock, context: &Context<'_>) -> Result<[i32; 4
             .transpose()?
             .map_or(0, |n| context.container.length(axis, n)))
     };
-    for name in ["Left", "Top", "Width", "Height"] {
-        let client = format!("Client{name}");
-        if value::find(block, name, context.companions).is_some()
-            && value::find(block, &client, context.companions).is_none()
-        {
-            unimplemented!(
-                "take the {client} of {} from where its {name} line puts the window",
-                block.name
-            );
-        }
-    }
     let twips = [
         number("ClientLeft", Axis::Horizontal)?,
         number("ClientTop", Axis::Vertical)?,
@@ -771,6 +760,8 @@ fn client_rectangle(block: &BeginBlock, context: &Context<'_>) -> Result<[i32; 4
     if has_area(left, width, x) && has_area(top, height, y) {
         return Ok(twips);
     }
+    // Only now do the `Left`, `Top`, `Width` and `Height` lines matter: they place the
+    // window whose client area is stored.
     let window = context
         .environment
         .form_windows

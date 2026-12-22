@@ -505,13 +505,11 @@ fn the_topic_of_a_form_is_any_text_that_is_not_too_long() {
 }
 
 #[test]
-#[should_panic(expected = "take the ClientLeft of F from where its Left line puts the window")]
-fn a_window_line_of_a_form_without_its_client_line_is_not_handled() {
-    encode("VERSION 5.00\nBegin VB.Form F\n Left = 100\nEnd\n");
-}
-
-#[test]
-#[should_panic(expected = "take the ClientHeight of F from where its Height line puts the window")]
-fn a_window_size_of_a_form_without_its_client_size_is_not_handled() {
-    encode("VERSION 5.00\nBegin VB.Form F\n ClientWidth = 4680\n Height = 4000\nEnd\n");
+#[should_panic(
+    expected = "leave out C, a VB.Label with the name of a control of another class"
+)]
+fn a_name_of_a_control_of_another_class_is_not_handled() {
+    encode(&form(
+        " Begin VB.CommandButton c\n End\n Begin VB.Label C\n  Index = 1\n End",
+    ));
 }

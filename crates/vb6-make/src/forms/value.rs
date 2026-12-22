@@ -439,7 +439,7 @@ pub fn font(
                 return Err(name.refused());
             }
             if face.len() > LONGEST_STORED_FACE {
-                unimplemented!("store a face name longer than 32 bytes of the ANSI code page");
+                return Err(FormError::FaceNameTooLong(control.to_string()));
             }
             // A name that differs only in case keeps the spelling the font has.
             if !wide(&face)?.eq_ignore_ascii_case(&wide(&font.name)?) {

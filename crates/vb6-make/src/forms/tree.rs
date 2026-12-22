@@ -249,7 +249,7 @@ fn number(
     names: &mut Names,
     environment: &Environment,
 ) -> Result<(), FormError> {
-    names.add(&block.name, environment)?;
+    names.add(&block.name, &block.control_type, environment)?;
     block
         .children
         .iter()
