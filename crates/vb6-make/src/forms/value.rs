@@ -223,6 +223,111 @@ pub fn ansi(text: &str) -> Result<Vec<u8>, FormError> {
     }
 }
 
+/// What a line of a property block holds, before the object converts it to the type
+/// of its member.
+enum Member {
+    Text,
+    Whole(i32),
+    /// A number with a sign, a fraction or an exponent: its digits.
+    Real(Decimal),
+}
+
+struct Decimal {
+    negative: bool,
+    whole: String,
+    fraction: String,
+    exponent: bool,
+}
+
+/// A real number as a property block writes it: an optional minus sign, digits with
+/// an optional point, and an optional exponent, with nothing around them.
+fn decimal(text: &str) -> Option<Decimal> {
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let (number, exponent) = match rest.split_once(['e', 'E']) {
+        Some((number, exponent)) => (number, Some(exponent)),
+        None => (rest, None),
+    };
+    let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    let exponent_read = exponent.is_none_or(|e| {
+        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
+        !e.is_empty() && digits(e)
+    });
+    if !digits(whole) || !digits(fraction) || (whole.is_empty() && fraction.is_empty()) {
+        return None;
+    }
+    exponent_read.then(|| Decimal {
+        negative,
+        whole: whole.to_string(),
+        fraction: fraction.to_string(),
+        exponent: exponent.is_some(),
+    })
+}
+
+impl<'a> Value<'a> {
+    fn member(&self) -> Result<Member, FormError> {
+        if self.text.starts_with('"') {
+            return Ok(Member::Text);
+        }
+        if self.text.contains(':') {
+            unimplemented!("a property block member held in a companion file");
+        }
+        if let Some(number) = syntax::integer(self.text) {
+            return Ok(Member::Whole(number));
+        }
+        if let Some(number) = decimal(self.text) {
+            return Ok(Member::Real(number));
+        }
+        if self.text.contains(['d', 'D']) && self.text.starts_with(|c: char| c.is_ascii_digit()) {
+            unimplemented!("a number with a `D` exponent in a property block");
+        }
+        // Anything else is a load error.
+        Err(self.refused())
+    }
+
+    fn member_flag(&self) -> Result<bool, FormError> {
+        Ok(match self.member()? {
+            Member::Whole(n) => n != 0,
+            Member::Real(d) if !d.exponent => {
+                d.whole.bytes().chain(d.fraction.bytes()).any(|b| b != b'0')
+            }
+            _ => unimplemented!("conversion of {} to a Boolean member", self.text),
+        })
+    }
+
+    fn member_short(&self) -> Result<i16, FormError> {
+        let number = match self.member()? {
+            Member::Whole(n) => i16::try_from(n).ok(),
+            Member::Real(d) if !d.exponent && d.fraction.bytes().all(|b| b == b'0') => {
+                let sign = if d.negative { "-" } else { "" };
+                format!("{sign}0{}", d.whole).parse().ok()
+            }
+            _ => None,
+        };
+        Ok(number.unwrap_or_else(|| unimplemented!("conversion of {} to a 16-bit member", self.text)))
+    }
+
+    /// A size in points as a currency value: ten-thousandths.
+    fn member_size(&self) -> Result<u32, FormError> {
+        let ten_thousandths = match self.member()? {
+            Member::Whole(n) if n >= 0 => u64::try_from(n).ok().map(|n| n * 10_000),
+            Member::Real(d) if !d.exponent && d.fraction.len() <= 4 => {
+                let digits = format!("0{}{:0<4}", d.whole, d.fraction);
+                digits.parse::<u64>().ok().filter(|&n| !d.negative || n == 0)
+            }
+            Member::Real(d) if !d.negative => None,
+            Member::Text => None,
+            _ => return Err(self.bad()),
+        };
+        Ok(ten_thousandths
+            .and_then(|n| u32::try_from(n).ok())
+            .unwrap_or_else(|| unimplemented!("conversion of {} to a font size", self.text)))
+    }
+}
+
 /// The font a `BeginProperty Font` block describes.
 pub fn font(
     control: &str,
@@ -230,16 +335,18 @@ pub fn font(
     companions: &Companions<'_>,
 ) -> Result<StdFontRecord, FormError> {
     let member = |name: &str| {
+        let mut named = members
+            .iter()
+            .filter(|p| p.name.eq_ignore_ascii_case(name));
+        if named.nth(1).is_some() {
+            unimplemented!("which of two members called {name} a property block gives");
+        }
         find_in(control, members, name, companions).ok_or_else(|| FormError::MissingProperty {
             control: control.to_string(),
             property: format!("Font.{name}"),
         })
     };
-    let size = member("Size")?;
-    let points = f64::from(size.single()?);
-    if points < 0.0 {
-        return Err(size.bad());
-    }
+    let size_times_10k = member("Size")?.member_size()?;
     let style = [
         ("Italic", 0x02),
         ("Underline", 0x04),
@@ -247,20 +354,23 @@ pub fn font(
     ];
     let mut flags = 0;
     for (name, bit) in style {
-        if member(name)?.boolean()? {
+        if member(name)?.member_flag()? {
             flags |= bit;
         }
     }
     let name = member("Name")?;
+    let Member::Text = name.member()? else {
+        unimplemented!("conversion of a number to a font name");
+    };
     let face = name.string()?;
     if face.len() > 255 {
         return Err(name.bad());
     }
     Ok(StdFontRecord {
-        charset: member("Charset")?.short()? as u16,
+        charset: member("Charset")?.member_short()? as u16,
         flags,
-        weight: member("Weight")?.short()? as u16,
-        size_times_10k: (points * 10000.0).round() as u32,
+        weight: member("Weight")?.member_short()? as u16,
+        size_times_10k,
         name: face,
     })
 }

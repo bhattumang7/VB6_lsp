@@ -214,3 +214,82 @@ fn old_form_files_start_their_fonts_in_bold() {
         assert_eq!(body_of(&encode(&source)), expected, "{version}");
     }
 }
+
+fn members(size: &str, italic: &str, weight: &str) -> String {
+    format!(
+        "BeginProperty Font\n Name = \"Arial\"\n Size = {size}\n Charset = 0\n \
+         Weight = {weight}\n Underline = 0\n Italic = {italic}\n Strikethrough = 0\n EndProperty"
+    )
+}
+
+fn stored(lines: &str) -> Vec<u8> {
+    body_of(&encode(&form(lines))).to_vec()
+}
+
+#[test]
+fn the_numbers_of_a_font_block_may_be_written_in_any_numeric_form() {
+    let empty_form = |weight, flags, size| {
+        let mut out = form_with_font(font("Arial", 0, weight, flags, size));
+        out.extend([4]);
+        out
+    };
+    for (size, stored_size) in [
+        ("12", 120_000),
+        ("&H10", 160_000),
+        ("8.25", 82_500),
+        ("14.", 140_000),
+        (".5", 5_000),
+        ("0", 0),
+        ("-0.0", 0),
+    ] {
+        assert_eq!(
+            stored(&members(size, "0", "400")),
+            empty_form(400, 0, stored_size),
+            "{size}"
+        );
+    }
+    for italic in ["-1", "1", "0.5", "&H1"] {
+        assert_eq!(
+            stored(&members("8.25", italic, "400")),
+            empty_form(400, 2, 82_500),
+            "{italic}"
+        );
+    }
+    for italic in ["0", "0.0", "-0"] {
+        assert_eq!(
+            stored(&members("8.25", italic, "400")),
+            empty_form(400, 0, 82_500),
+            "{italic}"
+        );
+    }
+    assert_eq!(
+        stored(&members("8.25", "0", "700.00")),
+        empty_form(700, 0, 82_500)
+    );
+}
+
+#[test]
+fn a_member_that_is_no_number_or_text_is_a_load_error() {
+    for (lines, property, value) in [
+        (members("8.25", "True", "400"), "Italic", "True"),
+        (members("+8", "0", "400"), "Size", "+8"),
+        (members("8.25", "0", "bold"), "Weight", "bold"),
+    ] {
+        assert_eq!(
+            encode_with(&form(&lines), &[]),
+            Err(FormError::Refused {
+                control: "F".into(),
+                property: property.into(),
+                value: value.into(),
+            })
+        );
+    }
+}
+
+#[test]
+fn the_last_of_two_font_blocks_is_the_font() {
+    let lines = format!("{}\n{}", block("Courier"), members("12", "0", "400"));
+    let mut expected = form_with_font(font("Arial", 0, 400, 0, 120_000));
+    expected.push(4);
+    assert_eq!(stored(&lines), expected);
+}

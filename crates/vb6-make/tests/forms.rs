@@ -902,6 +902,20 @@ fn object_valued_blocks_are_not_written_yet() {
 }
 
 #[test]
+fn a_property_that_holds_no_object_takes_no_block() {
+    for property in ["Text", "Left", "DataSource"] {
+        let lines = format!("BeginProperty {property}\n EndProperty");
+        assert_eq!(
+            encode_with(&form(&control("TextBox", "T", &lines)), &[]),
+            Err(FormError::BlockForValue {
+                control: "T".to_string(),
+                property: property.to_string(),
+            })
+        );
+    }
+}
+
+#[test]
 fn a_block_for_a_property_the_class_lacks_is_an_error() {
     assert_eq!(
         encode_with(&form("BeginProperty DataFormat\n EndProperty"), &[]),

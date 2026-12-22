@@ -4,7 +4,7 @@ use vb6_formats::frm::{BeginBlock, PropKind, PropValue};
 use vb6_formats::frx::{self, records::StdFontRecord};
 
 use super::class::{Class, DefaultValue, Kind, Limit, Property, Syntax};
-use super::scale::{Axis, Environment, ExternalControl, Scale};
+use super::scale::{Axis, ClientArea, Environment, ExternalControl, Scale};
 use super::value::{self, Companions, Value};
 use super::{syntax, window, FormError};
 
@@ -112,7 +112,16 @@ fn check_properties(
         }
         if let PropKind::BeginProperty { .. } = property.kind {
             if !property.name.eq_ignore_ascii_case("Font") {
-                unimplemented!("store the object-valued property block {}", property.name);
+                if matches!(
+                    class.syntax(&property.name),
+                    Some(Syntax::Picture | Syntax::Other)
+                ) {
+                    unimplemented!("store the object-valued property block {}", property.name);
+                }
+                return Err(FormError::BlockForValue {
+                    control: block.name.clone(),
+                    property: property.name.clone(),
+                });
             }
         }
     }
@@ -169,7 +178,7 @@ fn check_refusals(
                 "borderwidth" if class.name == "Shape" => !(1..=8192).contains(&v.short()?),
                 "borderwidth" if class.name == "Line" => v.short()? < 1,
                 "dragicon" | "mouseicon" => !is_icon(&v)?,
-                "icon" if is_top_window(class) => !is_icon(&v)?,
+                "icon" if is_top_window(class) || class.name == "UserDocument" => !is_icon(&v)?,
                 "linktopic" if is_top_window(class) => v.string()?.len() > 255,
                 "linktopic" => !is_link_topic(&v.string()?),
                 "linkitem" => v.string()?.len() >= 255,
@@ -186,16 +195,32 @@ fn check_refusals(
                     .size(Axis::Vertical, v.single()?)
                     .is_none(),
                 // An array element is numbered from zero; -1 is no element.
-                "index" if context.external.is_none() => v.short()? < -1,
+                "index" => v.short()? < -1,
+                "passwordchar" if class.name == "TextBox" => is_password_refused(block, &v)?,
+                "maxlength" if class.name == "TextBox" => u16::try_from(v.integer()?).is_err(),
+                "interval" if class.name == "Timer" => u16::try_from(v.integer()?).is_err(),
+                "columns" if class.name == "ListBox" => v.short()? < 0,
+                "scalewidth" if class.own_scale => {
+                    is_scale_refused(class, block, context, Axis::Horizontal, v.single()?)?
+                }
+                "scaleheight" if class.own_scale => {
+                    is_scale_refused(class, block, context, Axis::Vertical, v.single()?)?
+                }
+                "hscrollsmallchange" | "vscrollsmallchange" if class.name == "UserDocument" => {
+                    let axis = if property.name.starts_with(['H', 'h']) {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    };
+                    let own = own_scale(block, context.environment, context.companions)?;
+                    // A step of less than twelve twips is refused.
+                    own.coordinate(axis, v.single()?) < 12
+                }
                 "smallchange" | "largechange" if is_scroll_bar(class) => v.short()? < 1,
                 _ => false,
             },
         };
         if refused {
-            let name = property.name.to_ascii_lowercase();
-            if matches!(name.as_str(), "dragicon" | "linktopic" | "linkitem") {
-                only_built_in(context, &property.name);
-            }
             return Err(v.refused());
         }
     }
@@ -208,7 +233,6 @@ fn check_refusals(
         if let Some(mode) = line("LinkMode").filter(|_| reads_line(context, "LinkMode")) {
             let topic = line("LinkTopic").map(|v| v.string()).transpose()?;
             if mode.integer()? != 0 && topic.is_none_or(|t| t.is_empty()) {
-                only_built_in(context, "LinkMode");
                 return Err(mode.refused());
             }
         }
@@ -216,16 +240,160 @@ fn check_refusals(
     Ok(())
 }
 
-/// The values these properties refuse are known for built-in controls only.
-fn only_built_in(context: &Context<'_>, property: &str) {
-    if context.external.is_some() {
-        unimplemented!("find whether an external control refuses this value of {property}");
-    }
-}
-
 fn is_top_window(class: &Class) -> bool {
     matches!(class.name, "Form" | "MDIForm")
 }
+
+/// A password is hidden behind one printable character or blank, or not at all.
+fn is_password_refused(block: &BeginBlock, value: &Value<'_>) -> Result<bool, FormError> {
+    let text = value.string()?;
+    // The length is counted in 16 bits, up to the first NUL.
+    Ok(match password_length(&text) as u16 {
+        0 => false,
+        1 => {
+            !is_printable(text[0]).ok_or_else(|| FormError::NeedsWindows {
+                control: block.name.clone(),
+                property: "PasswordChar".into(),
+            })?
+        }
+        _ => true,
+    })
+}
+
+fn password_length(text: &[u8]) -> usize {
+    text.iter().position(|&c| c == 0).unwrap_or(text.len())
+}
+
+/// Whether the system, in the user's locale, counts a character as a letter of either
+/// case, a digit, white space, punctuation or a blank. A character it cannot classify
+/// passes.
+#[cfg(windows)]
+fn is_printable(character: u8) -> Option<bool> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetUserDefaultLCID() -> u32;
+        fn GetStringTypeExA(
+            locale: u32,
+            info_type: u32,
+            text: *const u8,
+            length: i32,
+            character_types: *mut u16,
+        ) -> i32;
+    }
+    const CHARACTER_CLASSES: u32 = 1;
+    const UPPER_LOWER_DIGIT_SPACE_PUNCTUATION_BLANK: u16 = 0x5F;
+    let mut types = 1u16;
+    // SAFETY: one byte of text is read and one word of classes is written.
+    unsafe {
+        GetStringTypeExA(
+            GetUserDefaultLCID(),
+            CHARACTER_CLASSES,
+            &character,
+            1,
+            &mut types,
+        );
+    }
+    Some(types & UPPER_LOWER_DIGIT_SPACE_PUNCTUATION_BLANK != 0)
+}
+
+#[cfg(not(windows))]
+fn is_printable(_character: u8) -> Option<bool> {
+    None
+}
+
+/// A unit of the designer's own scale is the client area divided by `units`; one too
+/// close to zero, or dividing by zero, is refused.
+fn is_scale_refused(
+    class: &Class,
+    block: &BeginBlock,
+    context: &Context<'_>,
+    axis: Axis,
+    units: f32,
+) -> Result<bool, FormError> {
+    if units == 0.0 {
+        return Ok(true);
+    }
+    let environment = context.environment;
+    if let Some(area) = client_area(block, environment, context.companions)? {
+        let factor = unit_factor(area, environment, axis, units);
+        return Ok(factor.abs() < SMALLEST_FACTOR);
+    }
+    // Without the window's client area the unit is accepted only if the smallest area
+    // the lines allow is not empty and large enough for it.
+    let pixels = least_client_pixels(class, block, context, axis)?;
+    let per_pixel = match axis {
+        Axis::Horizontal => environment.twips_per_pixel_x,
+        Axis::Vertical => environment.twips_per_pixel_y,
+    };
+    let twips = pixels.saturating_mul(per_pixel) as f32;
+    let factor = (f64::from(twips) / f64::from(units)) as f32;
+    if pixels < 1 || factor.abs() < SMALLEST_FACTOR {
+        return Err(FormError::MissingClientArea {
+            control: block.name.clone(),
+        });
+    }
+    Ok(false)
+}
+
+/// The fewest pixels the client area of the window of `block` can have along `axis`,
+/// by its lines; zero where they do not tell.
+fn least_client_pixels(
+    class: &Class,
+    block: &BeginBlock,
+    context: &Context<'_>,
+    axis: Axis,
+) -> Result<i32, FormError> {
+    let environment = context.environment;
+    let (from, size, per_pixel, border) = match axis {
+        Axis::Horizontal => (
+            "Left",
+            "Width",
+            environment.twips_per_pixel_x,
+            environment.window_border.0,
+        ),
+        Axis::Vertical => (
+            "Top",
+            "Height",
+            environment.twips_per_pixel_y,
+            environment.window_border.1,
+        ),
+    };
+    let twips = |name: &str| -> Result<Option<i32>, FormError> {
+        Ok(value::find(block, name, context.companions)
+            .map(|v| v.single())
+            .transpose()?
+            .map(|n| context.container.length(axis, n)))
+    };
+    if !class.is_form() {
+        let size = match twips(size)? {
+            Some(size) => size,
+            None => default_extent(class, size, environment),
+        };
+        // A raised border takes two thin borders from each side.
+        return Ok(window::pixels(size, per_pixel).saturating_sub(4 * border));
+    }
+    // A designer that does not give its client area takes that of a window the lines
+    // say nothing about.
+    let whole = |from: &str, size: &str, per_pixel| -> Result<i32, FormError> {
+        let from = twips(from)?.unwrap_or(0);
+        let size = twips(size)?.unwrap_or(0);
+        Ok((window::pixels(from.wrapping_add(size), per_pixel) - window::pixels(from, per_pixel))
+            .min(window::pixels(size, per_pixel)))
+    };
+    let own = whole(&format!("Client{from}"), &format!("Client{size}"), per_pixel)?;
+    let (other_from, other_size, other_pixel) = match axis {
+        Axis::Horizontal => ("ClientTop", "ClientHeight", environment.twips_per_pixel_y),
+        Axis::Vertical => ("ClientLeft", "ClientWidth", environment.twips_per_pixel_x),
+    };
+    // A rectangle without area along either axis is replaced as a whole.
+    if whole(other_from, other_size, other_pixel)? < 1 {
+        return Ok(0);
+    }
+    Ok(own)
+}
+
+/// The smallest number of twips a unit of a designer's own scale may stand for.
+const SMALLEST_FACTOR: f32 = 1e-6;
 
 /// Whether a picture can serve as an icon or cursor: an icon, a cursor or nothing.
 fn is_icon(value: &Value<'_>) -> Result<bool, FormError> {
@@ -315,6 +483,16 @@ fn write_property(
         name => name,
     };
     let line = value::find(block, line_name, companions);
+    // A list box of check boxes selects one entry at a time.
+    if class.name == "ListBox"
+        && property.name == "MultiSelect"
+        && value::find(block, "Style", companions)
+            .map(|v| v.integer())
+            .transpose()?
+            == Some(1)
+    {
+        return Ok(());
+    }
     let missing = || -> ! {
         unimplemented!(
             "the value a new {} has for {} when {} does not set it",
@@ -361,7 +539,11 @@ fn write_property(
         }
         Kind::Str | Kind::Text => match (line, property.default) {
             (Some(v), default) => {
-                let bytes = v.string()?;
+                let mut bytes = v.string()?;
+                // A password character is one byte.
+                if property.name == "PasswordChar" {
+                    bytes.truncate(password_length(&bytes).min(1));
+                }
                 if !matches!(default, Some(DefaultValue::Str(d)) if d.as_bytes() == bytes) {
                     out.push(code);
                     string(out, &bytes)?;
@@ -423,6 +605,24 @@ fn write_property(
         // Objects are bound through a property block, which is rejected before this.
         Kind::Unported(_) if matches!(property.name, "DataFormat" | "DataSource") => {}
         Kind::Unported(what) => unimplemented!("store {what} of {}", block.name),
+        // A line that was moved starts on a whole pixel, and its ends keep their places
+        // relative to its corner.
+        Kind::X | Kind::Y if class.name == "Line" && context.moved.is_some() => {
+            let ends = line_ends(block, context)?;
+            let at = origin(class, block, context)?;
+            let (end, side, per_pixel) = match property.name {
+                "X1" => (ends[0][0], 0, context.environment.twips_per_pixel_x),
+                "Y1" => (ends[0][1], 1, context.environment.twips_per_pixel_y),
+                "X2" => (ends[1][0], 0, context.environment.twips_per_pixel_x),
+                _ => (ends[1][1], 1, context.environment.twips_per_pixel_y),
+            };
+            let corner = ends[0][side].min(ends[1][side]);
+            let twips = at[side]
+                .wrapping_mul(per_pixel)
+                .wrapping_add(end.wrapping_sub(corner));
+            out.push(code);
+            out.extend_from_slice(&twips.to_le_bytes());
+        }
         Kind::Int
         | Kind::Long
         | Kind::Bool
@@ -661,6 +861,20 @@ fn windowed(class: &Class, context: &Context<'_>) -> bool {
     context.external.is_none() && !class.is_windowless()
 }
 
+/// The two ends of a line, in twips; an end that is not given is at the origin.
+fn line_ends(block: &BeginBlock, context: &Context<'_>) -> Result<[[i32; 2]; 2], FormError> {
+    let end = |name, axis| -> Result<i32, FormError> {
+        Ok(value::find(block, name, context.companions)
+            .map(|v| v.single())
+            .transpose()?
+            .map_or(0, |n| context.container.coordinate(axis, n)))
+    };
+    Ok([
+        [end("X1", Axis::Horizontal)?, end("Y1", Axis::Vertical)?],
+        [end("X2", Axis::Horizontal)?, end("Y2", Axis::Vertical)?],
+    ])
+}
+
 /// Where a control is, in pixels of its container's window.
 pub fn origin(
     class: &Class,
@@ -671,17 +885,24 @@ pub fn origin(
         ("Left", Axis::Horizontal, context.environment.twips_per_pixel_x),
         ("Top", Axis::Vertical, context.environment.twips_per_pixel_y),
     ];
+    // A line is placed by the upper left corner of its ends.
+    let ends = (class.name == "Line")
+        .then(|| line_ends(block, context))
+        .transpose()?;
     let mut at = [0; 2];
     for (i, (name, axis, per_pixel)) in sides.into_iter().enumerate() {
         let line = value::find(block, name, context.companions);
-        let twips = line.map(|v| v.single()).transpose()?.map_or(0, |n| {
-            // A timer keeps its place as it keeps the other numbers of its icon.
-            if class.name == "Timer" {
-                context.container.coordinate(axis, n)
-            } else {
-                context.container.position(axis, n)
-            }
-        });
+        let twips = match ends {
+            Some(ends) => ends[0][i].min(ends[1][i]),
+            None => line.map(|v| v.single()).transpose()?.map_or(0, |n| {
+                // A timer keeps its place as it keeps the other numbers of its icon.
+                if class.name == "Timer" {
+                    context.container.coordinate(axis, n)
+                } else {
+                    context.container.position(axis, n)
+                }
+            }),
+        };
         let mut pixel = window::pixels(twips, per_pixel);
         if windowed(class, context) {
             pixel = window::within_reach(pixel);
@@ -779,10 +1000,11 @@ pub fn font_of(
             }
         }
     }
+    // Each block replaces the font as it is read.
     for property in &block.properties {
         if let PropValue::Bag(members) = &property.value {
             if property.name.eq_ignore_ascii_case("Font") {
-                return value::font(&block.name, members, companions);
+                font = value::font(&block.name, members, companions)?;
             }
         }
     }
@@ -882,27 +1104,22 @@ pub fn user_scale(
             .map(|v| v.single())
             .transpose()
     };
-    let index = value::find(block, "Index", companions)
-        .map(|v| v.short())
-        .transpose()?;
     let factor = |name, axis| -> Result<f32, FormError> {
         let Some(units) = number(name)?.filter(|&units| units != 0.0) else {
             return Ok(1.0);
         };
-        let area = environment
-            .client_areas
-            .iter()
-            .find(|a| a.control.eq_ignore_ascii_case(&block.name) && a.index == index)
-            .ok_or_else(|| FormError::MissingClientArea {
+        let area = client_area(block, environment, companions)?.ok_or_else(|| {
+            FormError::MissingClientArea {
                 control: block.name.clone(),
-            })?;
-        let twips = match axis {
-            Axis::Horizontal => environment.twips_per_pixel_x.wrapping_mul(area.width),
-            Axis::Vertical => environment.twips_per_pixel_y.wrapping_mul(area.height),
-        };
-        let factor = (f64::from(twips as f32) / f64::from(units)) as f32;
+            }
+        })?;
+        let factor = unit_factor(area, environment, axis, units);
         // A factor too close to zero is refused, and the old one stays.
-        Ok(if factor.abs() < 1e-6 { 1.0 } else { factor })
+        Ok(if factor.abs() < SMALLEST_FACTOR {
+            1.0
+        } else {
+            factor
+        })
     };
     Ok(Scale::User {
         left: number("ScaleLeft")?.unwrap_or(0.0),
@@ -910,6 +1127,46 @@ pub fn user_scale(
         x: factor("ScaleWidth", Axis::Horizontal)?,
         y: factor("ScaleHeight", Axis::Vertical)?,
     })
+}
+
+/// The client area the environment gives the window of `block`.
+fn client_area<'e>(
+    block: &BeginBlock,
+    environment: &'e Environment,
+    companions: &Companions<'_>,
+) -> Result<Option<&'e ClientArea>, FormError> {
+    let index = value::find(block, "Index", companions)
+        .map(|v| v.short())
+        .transpose()?;
+    Ok(environment
+        .client_areas
+        .iter()
+        .find(|a| a.control.eq_ignore_ascii_case(&block.name) && a.index == index))
+}
+
+/// The twips a unit stands for when `units` of them span the client area.
+fn unit_factor(area: &ClientArea, environment: &Environment, axis: Axis, units: f32) -> f32 {
+    let twips = match axis {
+        Axis::Horizontal => environment.twips_per_pixel_x.wrapping_mul(area.width),
+        Axis::Vertical => environment.twips_per_pixel_y.wrapping_mul(area.height),
+    };
+    (f64::from(twips as f32) / f64::from(units)) as f32
+}
+
+/// The scale of the contents of `block`, which has a coordinate system of its own.
+pub fn own_scale(
+    block: &BeginBlock,
+    environment: &Environment,
+    companions: &Companions<'_>,
+) -> Result<Scale, FormError> {
+    let Some(line) = value::find(block, "ScaleMode", companions) else {
+        return Ok(Scale::TWIPS);
+    };
+    let mode = line.integer()?;
+    if mode == 0 {
+        return user_scale(block, environment, companions);
+    }
+    Scale::of_mode(mode, environment).ok_or_else(|| line.refused())
 }
 
 /// The number a text starts with, after any blanks: an optional sign and digits, kept

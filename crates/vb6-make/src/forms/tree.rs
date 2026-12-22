@@ -316,12 +316,6 @@ impl Walk<'_> {
             }
         };
         let class = class_of(block);
-        if class.name == "Line" {
-            unimplemented!(
-                "place the controls after the line {} by the rectangle its end points span",
-                block.name
-            )
-        }
         let context = self.context(block, self.scale_of(container.block)?, moved)?;
         let by = record::origin(class, block, &context)?;
         if by != [0, 0] {
@@ -430,14 +424,7 @@ impl Walk<'_> {
     }
 
     fn scale_of(&self, block: &BeginBlock) -> Result<Scale, FormError> {
-        let Some(line) = value::find(block, "ScaleMode", self.companions) else {
-            return Ok(Scale::TWIPS);
-        };
-        let mode = line.integer()?;
-        if mode == 0 {
-            return record::user_scale(block, self.environment, self.companions);
-        }
-        Scale::of_mode(mode, self.environment).ok_or_else(|| line.refused())
+        record::own_scale(block, self.environment, self.companions)
     }
 
     /// One level of menus, with the levels below.

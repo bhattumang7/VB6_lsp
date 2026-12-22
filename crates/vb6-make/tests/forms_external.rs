@@ -525,11 +525,29 @@ fn what_follows_a_label_in_an_external_control_that_holds_none_is_moved() {
 }
 
 #[test]
-#[should_panic(expected = "find whether an external control refuses this value of LinkTopic")]
-fn a_topic_that_a_built_in_control_refuses_is_not_judged_for_an_external_one() {
-    let control = ExternalControl {
+fn an_external_control_refuses_what_a_built_in_one_does_of_the_shared_lines() {
+    let control = || ExternalControl {
         link_capable: true,
         ..placed("V", &[])
     };
-    let _ = try_with(&form(&view("V", "LinkTopic = \"t\"")), vec![control]);
+    // The description is that of the element the line names.
+    for (lines, property, value) in [
+        ("LinkTopic = \"t\"", "LinkTopic", "\"t\""),
+        ("LinkMode = 1", "LinkMode", "1"),
+        ("Index = -2", "Index", "-2"),
+    ] {
+        assert_eq!(
+            {
+                let index = (property == "Index").then_some(-2);
+                let described = ExternalControl { index, ..control() };
+                try_with(&form(&view("V", lines)), vec![described])
+            },
+            Err(FormError::Refused {
+                control: "V".to_string(),
+                property: property.to_string(),
+                value: value.to_string(),
+            }),
+            "{lines}"
+        );
+    }
 }

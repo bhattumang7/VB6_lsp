@@ -206,11 +206,47 @@ fn a_moved_control_is_aligned_to_the_form() {
     assert_eq!(output.windows(expected.len()).filter(|w| *w == expected).count(), 1);
 }
 
+/// Ends whose upper left corner is at 30, 600 twips: 2, 50 pixels in.
+const ENDS: &str = "X1 = 300\n Y1 = 600\n X2 = 30\n Y2 = 1000";
+
+fn line(id: u8, name: &str, ends: [i32; 4]) -> Vec<u8> {
+    let properties: Vec<u8> = (3u8..)
+        .zip(ends)
+        .flat_map(|(code, end)| [vec![code], end.to_le_bytes().to_vec()].concat())
+        .collect();
+    record(id, None, name, 23, &properties)
+}
+
 #[test]
-#[should_panic(expected = "place the controls after the line P")]
-fn the_rectangle_of_a_line_holding_controls_is_not_worked_out_yet() {
+fn a_line_holding_controls_is_placed_by_the_corner_of_its_ends() {
     let inner = block("Label", "M", INNER, "");
-    let _ = encode(&form(&format!("Begin VB.Line P\n {inner}\n End")));
+    check(
+        &block("Line", "P", ENDS, &inner),
+        2,
+        &[
+            line(1, "P", [300, 600, 30, 1000]),
+            label(2, "M", [60, 660, 1005, 504], 0),
+        ],
+    );
+}
+
+#[test]
+fn a_moved_line_keeps_its_ends_around_its_new_corner() {
+    let inner = [
+        block("Line", "Q", ENDS, ""),
+        block("Line", "R", "", ""),
+    ]
+    .join("\n");
+    // The label is 8, 20 pixels in; the first line moves once more when the second is read.
+    check(
+        &block("Label", "H", POSITION, &inner),
+        3,
+        &[
+            label(1, "H", OUTER, 0),
+            line(2, "Q", [540, 1080, 270, 1480]),
+            line(3, "R", [120, 240, 120, 240]),
+        ],
+    );
 }
 
 /// The four numbers of a place too far out for two bytes each.

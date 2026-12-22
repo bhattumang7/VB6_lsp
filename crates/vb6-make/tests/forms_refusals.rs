@@ -214,7 +214,7 @@ fn texts_that_read_as_their_types() {
         ("MaxLength = &H10", "MaxLength = 16"),
         ("MaxLength = &O20&", "MaxLength = 16"),
         ("MaxLength = 16 ", "MaxLength = 16"),
-        ("MaxLength = -2147483648", "MaxLength = &H80000000"),
+        ("BackColor = -2147483648", "BackColor = &H80000000"),
         ("Locked = True", "Locked = -1"),
         ("Locked = false", "Locked = 0"),
         ("Locked = 2", "Locked = -1"),

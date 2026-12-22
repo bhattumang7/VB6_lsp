@@ -25,7 +25,7 @@ use std::fmt;
 
 use vb6_formats::frm::{BeginBlock, FrmFile, PropValue};
 
-use class::Syntax;
+use class::{Class, Syntax};
 use vb6_formats::frx::FrxError;
 
 pub use scale::{
@@ -68,6 +68,16 @@ pub enum FormError {
         control: String,
         property: String,
         value: String,
+    },
+    /// A property block given for a property that holds no object.
+    BlockForValue {
+        control: String,
+        property: String,
+    },
+    /// Only Windows can tell whether the control accepts this value.
+    NeedsWindows {
+        control: String,
+        property: String,
     },
     /// The environment does not give the client area of this control's window.
     MissingClientArea {
@@ -124,6 +134,12 @@ impl fmt::Display for FormError {
                 value,
             } => {
                 write!(f, "{control} refuses {value} for {property}")
+            }
+            FormError::BlockForValue { control, property } => {
+                write!(f, "{property} of {control} takes no property block")
+            }
+            FormError::NeedsWindows { control, property } => {
+                write!(f, "{property} of {control} can only be checked on Windows")
             }
             FormError::MissingClientArea { control } => {
                 write!(f, "the client area of {control} is not given")
@@ -182,6 +198,64 @@ fn measured(block: &BeginBlock, environment: &Environment) -> BeginBlock {
     block
 }
 
+/// A number with a fraction as it is read where the decimal symbol is `symbol`: the
+/// first `.` stands for the symbol, which may also be written itself. A second `.`
+/// is not read. The result is written with `.`.
+fn point_number(text: &str, symbol: char) -> Option<String> {
+    let text = text.replacen('.', symbol.encode_utf8(&mut [0; 4]), 1);
+    (!text.contains('.')).then(|| text.replace(symbol, "."))
+}
+
+/// Rewrite the real numbers of a designer section, as the user's locale reads them.
+fn localize(block: &mut BeginBlock, symbol: char) -> Result<(), FormError> {
+    let class = Class::by_designer_type(&block.control_type);
+    for property in &mut block.properties {
+        let real = match class {
+            Some(class) => matches!(
+                class.syntax(&property.name),
+                Some(Syntax::Single | Syntax::X | Syntax::Y | Syntax::Width | Syntax::Height)
+            ),
+            // The lines every control of another library has.
+            None => ["Left", "Top", "Width", "Height"]
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&property.name)),
+        };
+        match &mut property.value {
+            PropValue::Scalar(text) if real && !text.contains(':') => {
+                *text = point_number(text, symbol).ok_or_else(|| FormError::Refused {
+                    control: block.name.clone(),
+                    property: property.name.clone(),
+                    value: text.clone(),
+                })?;
+            }
+            // The numbers of a font block that are not whole.
+            PropValue::Bag(members)
+                if class.is_some() && property.name.eq_ignore_ascii_case("Font") =>
+            {
+                for member in members {
+                    if let PropValue::Scalar(text) = &mut member.value {
+                        if !text.starts_with('"')
+                            && !text.contains(':')
+                            && syntax::integer(text).is_none()
+                        {
+                            *text = point_number(text, symbol).ok_or_else(|| FormError::Refused {
+                                control: block.name.clone(),
+                                property: member.name.clone(),
+                                value: text.clone(),
+                            })?;
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    block
+        .children
+        .iter_mut()
+        .try_for_each(|child| localize(child, symbol))
+}
+
 /// The compiled data of the form described by `form`.
 pub fn encode_form(
     form: &FrmFile,
@@ -191,7 +265,11 @@ pub fn encode_form(
 ) -> Result<Vec<u8>, FormError> {
     let root = form.root.as_ref().ok_or(FormError::NotAForm)?;
     let old_format = ["1.00", "2.00"].contains(&form.version.as_str());
-    let root = &measured(root, environment);
+    let mut root = measured(root, environment);
+    if environment.decimal_symbol != '.' {
+        localize(&mut root, environment.decimal_symbol)?;
+    }
+    let root = &root;
     let tree = tree::build(root, old_format, environment, companions)?;
 
     let mdi_child = value::find(root, "MDIChild", companions)

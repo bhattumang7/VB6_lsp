@@ -83,12 +83,8 @@ fn a_user_scale_without_a_size_counts_in_twips() {
         body_of_form(" ScaleMode = 0", &[]),
         empty(&user([0.0, 0.0, 1.0, 1.0], 0x43))
     );
-    // A width or height of zero leaves the unit as it was.
     assert_eq!(
-        body_of_form(
-            " ScaleHeight = 0\n ScaleLeft = 5\n ScaleMode = 0\n ScaleTop = -2.5\n ScaleWidth = 0",
-            &[]
-        ),
+        body_of_form(" ScaleLeft = 5\n ScaleMode = 0\n ScaleTop = -2.5", &[]),
         empty(&user([5.0, -2.5, 1.0, 1.0], 0x43))
     );
 }
@@ -109,10 +105,14 @@ fn a_user_scale_divides_the_client_area() {
         ),
         empty(&user([0.0, 0.0, 1.0, 2400.0 / 7.0], 0x43))
     );
-    // No client area leaves the unit as it was.
+    // An empty client area gives no unit, which the form refuses.
     assert_eq!(
-        body_of_form(lines, &[area("F", None, 0, 0)]),
-        empty(&user([0.0, 0.0, 1.0, 1.0], 0x43))
+        encode_with_areas(&form(lines), &[area("F", None, 0, 0)]),
+        Err(FormError::Refused {
+            control: "F".to_string(),
+            property: "ScaleHeight".to_string(),
+            value: "100".to_string(),
+        })
     );
 }
 
