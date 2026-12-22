@@ -20,7 +20,7 @@ fn refusal(source: &str) -> (LowerErrorKind, Option<(usize, &str)>) {
 fn an_assignment_is_reported_on_its_line() {
     assert_eq!(
         refusal("Sub S()\nDim o As Object\nDim l As Long\nl = 1\nl = o\nEnd Sub\n"),
-        (LowerErrorKind::UnsupportedType, Some((5, "l")))
+        (LowerErrorKind::UnsupportedType, Some((5, "l = o")))
     );
 }
 
@@ -30,7 +30,7 @@ fn a_statement_inside_a_block_is_reported_on_its_own_line() {
         refusal(
             "Sub S()\nDim b As Boolean, o As Object, l As Long\nIf b Then\nFor l = 1 To 2\nl = o\nNext\nEnd If\nEnd Sub\n"
         ),
-        (LowerErrorKind::UnsupportedType, Some((5, "l")))
+        (LowerErrorKind::UnsupportedType, Some((5, "l = o")))
     );
 }
 

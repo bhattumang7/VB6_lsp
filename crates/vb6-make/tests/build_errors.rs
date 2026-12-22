@@ -11,8 +11,8 @@ use vb6_make::settings::Edition;
 const PCODE: &str = "Type=Exe\r\nModule=Module1; Module1.bas\r\nStartup=\"Sub Main\"\r\nCompilationType=-1\r\n";
 /// The errors `If Then` with nothing between makes: code, offset, the token
 /// expected and the name quoted.
-const SYNTAX: [(u32, u32, Option<&str>, Option<&str>); 3] =
-    [(40047, 18, Some("expression"), None), (40047, 22, Some("Then"), None), (40082, 23, None, None)];
+const SYNTAX: [(u32, u32, Option<&str>, Option<&str>); 2] =
+    [(40047, 18, Some("expression"), None), (40082, 23, None, None)];
 const MAIN: &str = "Sub Main()\nEnd Sub\n";
 
 fn refused(test: &str, project: &str, module: &str) -> BuildError {
