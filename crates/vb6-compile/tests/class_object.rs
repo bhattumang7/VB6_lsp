@@ -1,0 +1,82 @@
+use vb6_compile::ClassFacts;
+use vb6_image::{ArenaId, BssSymbol, Ref};
+
+fn at(record: usize) -> Ref {
+    Ref {
+        arena: ArenaId(record),
+        record,
+        offset: 0,
+    }
+}
+
+fn facts() -> ClassFacts {
+    ClassFacts {
+        link: at(1),
+        coclass: at(2),
+        interface: at(3),
+        events: at(4),
+        source_name: at(5),
+        module_name: b"Class1".to_vec(),
+        build_word: 0x1122_3344,
+        source_build_word: 0x5566_7788,
+        event_link_name: Some(b"links".to_vec()),
+        data_symbol: BssSymbol {
+            offset: 0x40,
+            name: Some(b"data".to_vec()),
+        },
+    }
+}
+
+#[test]
+fn a_class_without_members_has_one_interface_and_itself_as_event_source() {
+    let mut data = vec![0xAB; 0x78];
+    let optional = facts().optional_info(&mut data);
+
+    let mut expected = vec![0xAB; 0x38];
+    expected.resize(0x78, 0);
+    expected[0x38] = 1;
+    expected[0x48] = 1;
+    expected[0x58] = 1;
+    expected[0x64] = 0x0C;
+    expected[0x66] = 0x10;
+    expected[0x74..].copy_from_slice(&[0x44, 0x33, 0x22, 0x11]);
+    assert_eq!(data, expected);
+
+    assert_eq!(optional.link_3c, Some(at(1)));
+    assert_eq!(optional.list_44, vec![Some(at(2))]);
+    assert_eq!(optional.interfaces, vec![Some(at(3))]);
+    assert_eq!(optional.source_interfaces, vec![]);
+    assert_eq!(optional.resource_name, b"Class1");
+    assert_eq!(optional.event_links, vec![]);
+    assert_eq!(optional.event_link_name, Some(b"links".to_vec()));
+    assert_eq!(optional.data_symbol.offset, 0x40);
+    assert_eq!(optional.data_symbol.name, Some(b"data".to_vec()));
+
+    assert_eq!(optional.controls.len(), 1);
+    let source = &optional.controls[0];
+    assert_eq!(
+        source.data,
+        [
+            0x40, 0, 2, 0, // flags, event count
+            0xFF, 0xFF, 0xFF, 0xFF, // 0x04
+            0, 0, 0, 0, // identifier link
+            0xFF, 0xFF, 0xFF, 0xFF, // 0x0C
+            0, 0, 0, 0, // 0x10, 0x12
+            0, 0, 0, 0, // 0x14
+            0, 0, 0, 0, // handler table link
+            0x88, 0x77, 0x66, 0x55, // 0x1C
+            0, 0, 0, 0, // name link
+            0xFF, 0xFF, 0xFF, 0xFF, // 0x24
+        ]
+    );
+    assert_eq!(source.guid, Some(at(4)));
+    assert_eq!(source.table, Vec::<u8>::new());
+    assert_eq!(source.name, Some(at(5)));
+    assert_eq!(source.events, vec![None, None]);
+}
+
+#[test]
+#[should_panic(expected = "the record has its optional part")]
+fn a_record_without_the_optional_part_is_refused() {
+    facts().optional_info(&mut [0; 0x38]);
+}

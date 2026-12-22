@@ -1,5 +1,6 @@
 //! Compiles the bound modules of a project into the tables of its program image.
 
+mod class_object;
 mod compile;
 mod constants;
 mod literals;
@@ -13,6 +14,7 @@ mod scope;
 mod stubs;
 mod variable;
 
+pub use class_object::ClassFacts;
 pub use compile::{compile_project, CompileError, ModuleSource, ProjectSource, Unsupported};
 pub use constants::{ConstantEntry, ConstantTable};
 pub use literals::StringLiterals;
