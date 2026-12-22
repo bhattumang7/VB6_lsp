@@ -51,6 +51,9 @@ pub struct Environment {
     pub code_page: u16,
     /// For each byte of the code page the system calls a letter, its capital.
     pub capitals: Box<[Option<u8>; 256]>,
+    /// The current directory of each of the system's drives, `C:\work`. A companion
+    /// file named as `C:work.frx` is looked up in it.
+    pub drive_directories: Vec<String>,
 }
 
 /// A value of a designer line and its half-width form, as the system converts it.

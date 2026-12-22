@@ -20,6 +20,7 @@ mod format;
 mod loading;
 mod names;
 mod number;
+mod path;
 mod record;
 pub mod scale;
 pub mod shortcut;
@@ -29,6 +30,7 @@ mod tree;
 pub mod value;
 mod window;
 
+use std::collections::HashSet;
 use std::fmt;
 
 use vb6_formats::frm::{BeginBlock, FrmFile, PropValue, Property};
@@ -45,12 +47,14 @@ use value::Files;
 
 /// The two identifiers made for a form each time its project is opened, as the
 /// bytes of a GUID in memory.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FormIdentity {
     /// The form's class identifier; the program's table of forms carries it too.
     pub class_id: [u8; 16],
     /// The second identifier made with it.
     pub secondary_id: [u8; 16],
+    /// The full path of the folder the form's file is in.
+    pub directory: String,
 }
 
 /// Why a designer section cannot be stored.
@@ -131,6 +135,16 @@ pub enum FormError {
     FaceNameTooLong(String),
     /// A companion file name of this many bytes.
     CompanionNameTooLong(usize),
+    /// A reference VB6 refuses: its file name is as long as the longest path, or
+    /// another reference of the same control already names a different file.
+    CompanionRefused {
+        control: String,
+        property: String,
+        file: String,
+    },
+    /// A companion file name no full path comes of. What VB6 then opens cannot be
+    /// told from the form.
+    CompanionPath(String),
     /// The last control of the form, written twice without being an array element:
     /// VB6 never finishes loading such a form.
     LoadNeverEnds(String),
@@ -197,6 +211,12 @@ impl fmt::Display for FormError {
             }
             FormError::CompanionNameTooLong(length) => {
                 write!(f, "a companion file name of {length} bytes cannot be read")
+            }
+            FormError::CompanionRefused { control, property, file } => {
+                write!(f, "{control} refuses the companion file {file} for {property}")
+            }
+            FormError::CompanionPath(file) => {
+                write!(f, "the path of the companion file {file} cannot be resolved")
             }
             FormError::LoadNeverEnds(name) => {
                 write!(f, "loading never ends: the last control, {name}, is written twice")
@@ -305,19 +325,33 @@ const LONGEST_REFERENCE: usize = 261;
 /// becomes of the form cannot be told from its text.
 const UNREADABLE_NAME: usize = 264;
 
-/// Cut a reference into a companion file to what is read of it, and write it in the
-/// usual spelling.
+/// A reference into a companion file, as far as it is read.
+struct Reference {
+    dollar: bool,
+    /// The file's name. All of a name that is too long to be opened.
+    file: String,
+    /// What follows the last `:`; `None` for a name that is never opened.
+    offset: Option<String>,
+}
+
+impl Reference {
+    fn spelled(&self, offset: &str) -> String {
+        let dollar = if self.dollar { "$" } else { "" };
+        format!("{dollar}\"{}\":{offset}", self.file.replace('"', "\"\""))
+    }
+}
+
+/// The reference into a companion file that a line holds, if it holds one.
 ///
 /// A value that is not quoted and holds a `:` is such a reference too. A file whose
-/// name is as long as the longest path is never opened: what is left is text for the
-/// property, and the length of the name is returned.
-fn shorten_reference(text: &mut String, code_page: u16) -> Result<Option<usize>, FormError> {
-    if !quoted(text) {
-        if let Some(reference) = unquoted_reference(text, code_page)? {
-            *text = reference;
-        }
-    }
-    let Some(written) = frx::split_reference(text) else {
+/// name is as long as the longest path is never opened.
+fn read_reference(text: &str, code_page: u16) -> Result<Option<Reference>, FormError> {
+    let spelled = if quoted(text) {
+        None
+    } else {
+        unquoted_reference(text, code_page)?
+    };
+    let Some(written) = frx::split_reference(spelled.as_deref().unwrap_or(text)) else {
         return Ok(None);
     };
     let length = value::ansi(&written.name, code_page)?.len();
@@ -335,15 +369,137 @@ fn shorten_reference(text: &mut String, code_page: u16) -> Result<Option<usize>,
         read.push(character);
     }
     // The file is named by what stands before the last `:` of what is read.
+    let dollar = written.dollar;
     if let Some((file, offset)) = read.rsplit_once(':') {
         if value::ansi(file, code_page)?.len() < LONGEST_PATH {
-            let dollar = if written.dollar { "$" } else { "" };
-            *text = format!("{dollar}\"{}\":{offset}", file.replace('"', "\"\""));
-            return Ok(None);
+            let (file, offset) = (file.to_string(), Some(offset.to_string()));
+            return Ok(Some(Reference { dollar, file, offset }));
         }
     }
-    *text = written.name;
-    Ok(Some(length))
+    Ok(Some(Reference { dollar, file: written.name, offset: None }))
+}
+
+/// The companion file a control has open: every reference in its lines has to name it.
+struct OpenCompanion<'a, 'b> {
+    control: &'a str,
+    path: Option<String>,
+    files: Files<'b>,
+    directory: &'a str,
+    environment: &'a Environment,
+}
+
+impl OpenCompanion<'_, '_> {
+    /// Rewrite the line `text` as it is read. `true` when what is left of it is the
+    /// bare name of a file that a `$` reference could not open.
+    fn take(&mut self, property: &str, text: &mut String) -> Result<bool, FormError> {
+        let code_page = self.environment.code_page;
+        let Some(mut reference) = read_reference(text, code_page)? else {
+            return Ok(false);
+        };
+        loop {
+            let refused = |file: &str| FormError::CompanionRefused {
+                control: self.control.to_string(),
+                property: property.to_string(),
+                file: file.to_string(),
+            };
+            let failure = match &reference.offset {
+                None => refused(&reference.file),
+                Some(offset) => {
+                    let path = path::full_path(
+                        &reference.file,
+                        self.directory,
+                        &self.environment.drive_directories,
+                        code_page,
+                    )?
+                    .ok_or_else(|| FormError::CompanionPath(reference.file.clone()))?;
+                    if self.other_file(&path)? {
+                        refused(&reference.file)
+                    } else if (self.files.companions)(&reference.file).is_none() {
+                        FormError::MissingCompanion(reference.file.clone())
+                    } else {
+                        self.path = Some(path);
+                        *text = reference.spelled(offset);
+                        return Ok(false);
+                    }
+                }
+            };
+            if !reference.dollar {
+                return Err(failure);
+            }
+            // The failure of a `$` reference goes unnoticed: the name is left as the
+            // value, and a `:` in it makes it a reference without the `$`.
+            *text = reference.file;
+            let Some((file, offset)) = text.rsplit_once(':') else {
+                return Ok(true);
+            };
+            reference = Reference {
+                dollar: false,
+                file: file.to_string(),
+                offset: Some(offset.to_string()),
+            };
+        }
+    }
+
+    /// Whether `path` is another file than the one that is open. Case does not count.
+    fn other_file(&self, path: &str) -> Result<bool, FormError> {
+        let Some(open) = &self.path else {
+            return Ok(false);
+        };
+        let capitals = |text: &str| -> Result<Vec<u8>, FormError> {
+            Ok(value::ansi(text, self.environment.code_page)?
+                .into_iter()
+                .map(|b| self.files.capitals[usize::from(b)].unwrap_or(b))
+                .collect())
+        };
+        let (open, path) = (capitals(open)?, capitals(path)?);
+        if open == path {
+            return Ok(false);
+        }
+        if !open.is_ascii() || !path.is_ascii() {
+            unimplemented!("compare two companion file paths by the system's collation");
+        }
+        Ok(true)
+    }
+}
+
+/// Read the references into companion files of every control, in the order of its
+/// lines. Gives the lines that are left as the bare name of a file.
+fn resolve_references(
+    block: &mut BeginBlock,
+    files: Files<'_>,
+    directory: &str,
+    environment: &Environment,
+    bare: &mut HashSet<*const u8>,
+) -> Result<(), FormError> {
+    fn lines(
+        properties: &mut [Property],
+        open: &mut OpenCompanion<'_, '_>,
+        bare: &mut HashSet<*const u8>,
+    ) -> Result<(), FormError> {
+        for property in properties {
+            match &mut property.value {
+                PropValue::Scalar(text) => {
+                    if open.take(&property.name, text)? {
+                        bare.insert(text.as_ptr());
+                    }
+                }
+                PropValue::Bag(members) => lines(members, open, bare)?,
+            }
+        }
+        Ok(())
+    }
+    let mut open = OpenCompanion {
+        control: &block.name,
+        path: None,
+        files,
+        directory,
+        environment,
+    };
+    lines(&mut block.properties, &mut open, bare)?;
+    block
+        .children
+        .iter_mut()
+        .try_for_each(|child| resolve_references(child, files, directory, environment, bare))
 }
 
 /// The quoted spelling of a reference written without quotes, if the value is one.
@@ -371,44 +527,49 @@ fn quoted(text: &str) -> bool {
 fn shorten_members(
     block: &mut BeginBlock,
     code_page: u16,
+    bare: &HashSet<*const u8>,
 ) -> Result<(), FormError> {
     fn members(
         properties: &mut [Property],
         code_page: u16,
+        bare: &HashSet<*const u8>,
     ) -> Result<(), FormError> {
         for property in properties {
             match &mut property.value {
                 PropValue::Scalar(text) => {
-                    if !quoted(text) && text.len() > LONGEST_VALUE {
+                    if !quoted(text)
+                        && text.len() > LONGEST_VALUE
+                        && !bare.contains(&text.as_ptr())
+                    {
                         let bytes = read_value(text, code_page)?;
                         *text = codepage::read(&bytes, code_page)?;
                     }
-                    // A member can take nothing from what is left of such a reference.
-                    if let Some(length) = shorten_reference(text, code_page)? {
-                        return Err(FormError::CompanionNameTooLong(length));
-                    }
                 }
-                PropValue::Bag(inner) => members(inner, code_page)?,
+                PropValue::Bag(inner) => members(inner, code_page, bare)?,
             }
         }
         Ok(())
     }
     for property in &mut block.properties {
         if let PropValue::Bag(inner) = &mut property.value {
-            members(inner, code_page)?;
+            members(inner, code_page, bare)?;
         }
     }
     block
         .children
         .iter_mut()
-        .try_for_each(|child| shorten_members(child, code_page))
+        .try_for_each(|child| shorten_members(child, code_page, bare))
 }
 
 /// Rewrite the values of a designer section that are not strings as they are read:
 /// cut to their longest length; in a number with a fraction the first `.` stands for
 /// the decimal symbol; with double-byte support they are then taken in half-width.
 /// Numbers with a fraction are left written with `.`.
-fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), FormError> {
+fn normalized(
+    block: &mut BeginBlock,
+    environment: &Environment,
+    bare: &HashSet<*const u8>,
+) -> Result<(), FormError> {
     let class = Class::by_designer_type(&block.control_type);
     let symbol = environment.decimal_symbol;
     for property in &mut block.properties {
@@ -416,8 +577,7 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
             continue;
         };
         let syntax = class.and_then(|c| c.syntax(&property.name));
-        let cut_to_text = shorten_reference(text, environment.code_page)?.is_some();
-        if cut_to_text || syntax == Some(Syntax::Text) || quoted(text) {
+        if bare.contains(&text.as_ptr()) || syntax == Some(Syntax::Text) || quoted(text) {
             continue;
         }
         let code_page = environment.code_page;
@@ -470,7 +630,7 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
     block
         .children
         .iter_mut()
-        .try_for_each(|child| normalized(child, environment))
+        .try_for_each(|child| normalized(child, environment, bare))
 }
 
 /// The compiled data of the form described by `form`.
@@ -488,11 +648,13 @@ pub fn encode_form(
         capitals: &environment.capitals,
     };
     let (mut root, names) = loading::load(root, environment, files)?;
-    shorten_members(&mut root, environment.code_page)?;
+    let mut bare = HashSet::new();
+    resolve_references(&mut root, files, &identity.directory, environment, &mut bare)?;
+    shorten_members(&mut root, environment.code_page, &bare)?;
     if environment.decimal_symbol != '.' {
         localize(&mut root, environment.decimal_symbol)?;
     }
-    normalized(&mut root, environment)?;
+    normalized(&mut root, environment, &bare)?;
     let root = &measured(&root, environment);
     let tree = tree::build(root, names, old_format, environment, files)?;
 

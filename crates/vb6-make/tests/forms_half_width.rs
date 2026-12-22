@@ -197,18 +197,11 @@ fn a_value_with_a_colon_or_backslash_is_read_further() {
 #[test]
 fn a_number_with_a_colon_is_a_companion_reference() {
     let zeros = |count| "\u{FF10}".repeat(count);
-    for (text, value) in [
-        (format!("1:{}", zeros(200)), format!("\"1\":{}", zeros(129))),
-        (":0".to_string(), "\"\":0".to_string()),
-    ] {
+    for (text, file) in [(format!("1:{}", zeros(200)), "1"), (":0".to_string(), "")] {
         let line = button(&format!("TabIndex = {text}"));
         assert_eq!(
             encode_in(&line, &japanese_system()),
-            Err(FormError::Refused {
-                control: "C".to_string(),
-                property: "TabIndex".to_string(),
-                value,
-            })
+            Err(FormError::MissingCompanion(file.to_string()))
         );
     }
 }

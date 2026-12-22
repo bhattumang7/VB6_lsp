@@ -1090,7 +1090,7 @@ fn connected(file: &str, offset: &str) -> Result<Vec<u8>, FormError> {
 
 #[test]
 fn a_long_companion_name_leaves_out_the_end_of_the_offset() {
-    let name = |length: usize| format!("{}.frx", "n".repeat(length - 4));
+    let name = |length: usize| format!("C:\\{}.frx", "n".repeat(length - 7));
     let first = connected("F.frx", "0000").unwrap();
     let second = connected("F.frx", "0003").unwrap();
     assert_ne!(first, second);
@@ -1099,6 +1099,14 @@ fn a_long_companion_name_leaves_out_the_end_of_the_offset() {
     assert_eq!(connected(&name(257), "0003").unwrap(), first);
     assert_eq!(connected(&name(259), "3").unwrap(), second);
     assert_eq!(connected(&name(259), "03").unwrap(), first);
+}
+
+fn rejected(control: &str, property: &str, file: &str) -> FormError {
+    FormError::CompanionRefused {
+        control: control.to_string(),
+        property: property.to_string(),
+        file: file.to_string(),
+    }
 }
 
 /// A companion file name of `length` bytes.
@@ -1118,7 +1126,7 @@ fn refused(property: &str, value: &str) -> FormError {
 fn a_companion_as_long_as_the_longest_path_is_not_opened() {
     for length in [260, 263] {
         let name = long_name(length);
-        assert_eq!(connected(&name, "0000"), Err(refused("Connect", &name)));
+        assert_eq!(connected(&name, "0000"), Err(rejected("D", "Connect", &name)));
     }
 }
 
@@ -1133,21 +1141,14 @@ fn a_long_companion_name_after_a_dollar_is_not_opened_either() {
 fn a_number_is_not_read_from_a_long_companion_name() {
     let name = format!("{}1.frx", "0".repeat(258));
     let lines = format!("Begin VB.Data D\n Left = \"{name}\":0000\n End");
-    assert_eq!(try_encode(&form(&lines)), Err(refused("Left", &name)));
+    assert_eq!(try_encode(&form(&lines)), Err(rejected("D", "Left", &name)));
 }
 
 #[test]
 fn a_picture_is_not_read_from_a_long_companion_name() {
     let name = long_name(261);
     let lines = format!(" Icon = \"{name}\":0000");
-    assert_eq!(
-        try_encode(&form(&lines)),
-        Err(FormError::Refused {
-            control: "F".to_string(),
-            property: "Icon".to_string(),
-            value: name,
-        })
-    );
+    assert_eq!(try_encode(&form(&lines)), Err(rejected("F", "Icon", &name)));
 }
 
 #[test]
@@ -1168,10 +1169,7 @@ fn a_block_member_with_a_long_companion_name_is_refused() {
             "Begin VB.Data D\n BeginProperty DataFormat\n Format = \"{name}\":0000\n \
              EndProperty\n End"
         );
-        assert_eq!(
-            try_encode(&form(&lines)),
-            Err(FormError::CompanionNameTooLong(length))
-        );
+        assert_eq!(try_encode(&form(&lines)), Err(rejected("D", "Format", &name)));
     }
 }
 
@@ -1189,7 +1187,9 @@ fn asked(line: &str) -> (Result<Vec<u8>, FormError>, Vec<String>) {
             Some(vec![2, b'a', b'b', 2, b'c', b'd'])
         },
     );
-    (result, names.into_inner())
+    let mut names = names.into_inner();
+    names.dedup();
+    (result, names)
 }
 
 /// A name of `length` bytes that starts with `head`.
@@ -1217,13 +1217,19 @@ fn a_long_companion_name_with_a_colon_names_the_file_before_it() {
 #[test]
 fn a_companion_name_of_the_longest_path_length_keeps_its_own_colon() {
     let name = padded("C:\\", 260);
-    assert_eq!(asked(&format!("\"{name}\":0000")), (Err(refused("Connect", &name)), vec![]));
+    assert_eq!(
+        asked(&format!("\"{name}\":0000")),
+        (Err(rejected("D", "Connect", &name)), vec![])
+    );
 }
 
 #[test]
 fn a_companion_name_that_is_still_too_long_before_its_colon_is_not_opened() {
     let name = format!("{}:1", "n".repeat(260));
-    assert_eq!(asked(&format!("\"{name}\":0000")), (Err(refused("Connect", &name)), vec![]));
+    assert_eq!(
+        asked(&format!("\"{name}\":0000")),
+        (Err(rejected("D", "Connect", &name)), vec![])
+    );
 }
 
 #[test]
@@ -1238,5 +1244,131 @@ fn any_name_before_a_colon_is_a_companion_file_quoted_or_not() {
         let (result, names) = asked(line);
         assert_eq!(result.unwrap(), expected, "{line}");
         assert_eq!(names, [file], "{line}");
+    }
+}
+
+/// The compiled form with a data control that has `lines`; only the files in `files`
+/// exist, each holding the short strings `ab` and `cd`.
+fn with_files(lines: &str, files: &[&str]) -> Result<Vec<u8>, FormError> {
+    let lines = format!("Begin VB.Data D\n{lines}\n End");
+    encode_form(
+        &parse_frm(&form(&lines)).unwrap(),
+        &identity(),
+        &environment(),
+        &|name: &str| files.contains(&name).then(|| vec![2, b'a', b'b', 2, b'c', b'd']),
+    )
+}
+
+fn two_files(first: &str, second: &str) -> Result<Vec<u8>, FormError> {
+    let lines = format!(" Connect = \"{first}\":0000\n DatabaseName = \"{second}\":0003");
+    with_files(&lines, &[first, second])
+}
+
+#[test]
+fn a_second_companion_file_of_a_control_is_refused() {
+    for (first, second) in [
+        ("a.frx", "b.frx"),
+        ("a.frx", "a.frx."),
+        ("a.frx", "sub\\a.frx"),
+        ("a.frx", "C:\\a.frx"),
+        ("a.frx", "C:a.frx"),
+        ("a.frx", "\\\\server\\share\\a.frx"),
+    ] {
+        assert_eq!(
+            two_files(first, second),
+            Err(rejected("D", "DatabaseName", second)),
+            "{second}"
+        );
+    }
+}
+
+#[test]
+fn companion_names_of_one_full_path_are_one_file() {
+    let expected = two_files("a.frx", "a.frx").unwrap();
+    for (first, second) in [
+        ("a.frx", "A.FRX"),
+        ("a.frx", ".\\a.frx"),
+        ("a.frx", "sub/../a.frx"),
+        ("a.frx", "C:\\work\\a.frx"),
+        ("a.frx", "c:/WORK/a.frx"),
+        ("a.frx", "..\\work\\a.frx"),
+        ("C:a.frx", "C:\\current\\a.frx"),
+        ("\u{e9}.frx", "\u{c9}.frx"),
+        ("\\\\s\\sh\\a.frx", "\\\\S\\sh\\.\\a.frx"),
+    ] {
+        assert_eq!(two_files(first, second).as_ref(), Ok(&expected), "{second}");
+    }
+}
+
+#[test]
+fn each_control_has_a_companion_file_of_its_own() {
+    let lines = " Connect = \"a.frx\":0000\n End\n Begin VB.Data E\n Connect = \"b.frx\":0000";
+    assert!(with_files(lines, &["a.frx", "b.frx"]).is_ok());
+}
+
+#[test]
+fn a_block_member_names_the_same_companion_file_as_the_lines() {
+    let lines = |file: &str| {
+        format!(
+            " Connect = \"a.frx\":0000\n BeginProperty Font\n Name = \"{file}\":0003\n \
+             EndProperty"
+        )
+    };
+    assert_eq!(with_files(&lines("a.frx"), &["a.frx"]).map(|_| ()), Ok(()));
+    assert_eq!(
+        with_files(&lines("b.frx"), &["a.frx", "b.frx"]),
+        Err(rejected("D", "Name", "b.frx"))
+    );
+}
+
+#[test]
+fn a_dollar_reference_to_a_second_file_leaves_its_name() {
+    let number = with_files(" Connect = \"a.frx\":0000\n Left = 12", &["a.frx"]).unwrap();
+    let lines = " Connect = \"a.frx\":0000\n Left = $\"12\":0000";
+    assert_eq!(with_files(lines, &["a.frx", "12"]), Ok(number));
+    let lines = " Connect = \"a.frx\":0000\n DatabaseName = $\"b.frx\":0000";
+    assert_eq!(
+        with_files(lines, &["a.frx", "b.frx"]),
+        Err(refused("DatabaseName", "b.frx"))
+    );
+}
+
+#[test]
+fn a_dollar_reference_to_a_missing_file_leaves_its_name_and_opens_nothing() {
+    let number = with_files(" Left = 12\n Connect = \"a.frx\":0000", &["a.frx"]).unwrap();
+    let lines = " Left = $\"12\":0000\n Connect = \"a.frx\":0000";
+    assert_eq!(with_files(lines, &["a.frx"]), Ok(number));
+}
+
+#[test]
+fn what_a_refused_dollar_reference_leaves_is_a_reference_again_if_it_has_a_colon() {
+    let lines = " Connect = \"a.frx\":0000\n DatabaseName = $\"C:\\b.frx\":0000";
+    assert_eq!(
+        with_files(lines, &["a.frx", "C"]),
+        Err(rejected("D", "DatabaseName", "C"))
+    );
+    // Left with a name whose colon leads to the open file, the line reads that file.
+    let expected = two_files("a.frx", "a.frx").unwrap();
+    let lines = " Connect = \"a.frx\":0000\n DatabaseName = $\"a.frx:3\":0000";
+    let inner = with_files(lines, &["a.frx"]);
+    assert_eq!(inner, Ok(expected));
+}
+
+#[test]
+fn a_missing_companion_file_is_reported() {
+    assert_eq!(
+        with_files(" Connect = \"a.frx\":0000", &[]),
+        Err(FormError::MissingCompanion("a.frx".to_string()))
+    );
+}
+
+#[test]
+fn a_companion_name_with_no_full_path_is_refused() {
+    for name in ["\\a.frx", "sub\\\\a.frx", "..\\..\\a.frx", "Q:a.frx"] {
+        assert_eq!(
+            with_files(&format!(" Connect = \"{name}\":0000"), &[name]),
+            Err(FormError::CompanionPath(name.to_string())),
+            "{name}"
+        );
     }
 }

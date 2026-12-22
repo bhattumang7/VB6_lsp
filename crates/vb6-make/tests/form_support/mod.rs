@@ -54,6 +54,7 @@ pub fn environment() -> Environment {
         code_page: 1252,
         capitals: latin_capitals(),
         external_controls: Vec::new(),
+        drive_directories: vec!["A:\\".to_string(), "C:\\current".to_string()],
     }
 }
 
@@ -74,6 +75,7 @@ pub fn identity() -> FormIdentity {
     FormIdentity {
         class_id: [0x11; 16],
         secondary_id: [0x22; 16],
+        directory: "C:\\work".to_string(),
     }
 }
 
