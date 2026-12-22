@@ -2265,19 +2265,42 @@ fn case_0x6a_class0_flag80_emits_0x3f2_and_two_sizes() {
     );
 }
 
-// ── Type-descriptor cases (0x05, 0x11, 0x38) ─────────────────────────────────
+// ── Type-descriptor cases (0x11, 0x38) ───────────────────────────────────────
 
-#[test]
-fn case_0x05_object_child_emits_guard() {
-    // Child opcode >= 0x12 with flag byte 0x40 set → object guard 0x202; the
-    // 0xf-type validation emits nothing at context 0.
+// ── Variant constants (0x05) ─────────────────────────────────────────────────
+
+/// The bytes of a `Variant` constant of variant type `vt` made in the temporary
+/// at frame offset -0x6c, with the byte-5 flags `flags`.
+fn variant_constant(vt: u32, low: u32, high: u32, flags: u32) -> Vec<u8> {
     let mut a = NodeArena::new();
     let _null = a.alloc(NodeArena::node(0, 0, 0, 0, 0, 0));
-    let child = a.alloc(NodeArena::node(0x20, 0, 0, 0, 0, 0)); // opcode 0x20 >= 0x12
-    let mut raw = NodeArena::node(5, 0, child.0, 0, 0, 0);
-    raw.w[1] = 0x4000; // byte5 bit 0x40
-    let n = a.alloc(raw);
-    assert_eq!(emit(&a, n), v2(0x202).as_slice());
+    let temp = a.alloc(NodeArena::node(4, 0, 0xff94, 0, 0, 0));
+    let mut node = NodeArena::node(5, 0xf, vt, low, temp.0, high);
+    node.w[1] = flags << 8;
+    let n = a.alloc(node);
+    emit(&a, n)
+}
+
+#[test]
+fn a_variant_constant_names_its_temporary_and_value() {
+    let made = |opcode: usize, value: &[u8]| cat(&[&v2(opcode), &[0x94, 0xff], value]);
+    let quad = [1, 0, 0, 0, 2, 0, 0, 0];
+    assert_eq!(variant_constant(0, 0, 0, 0), made(0x167, &[]));
+    assert_eq!(variant_constant(1, 0, 0, 0), made(0x164, &[]));
+    assert_eq!(variant_constant(2, 0xfffb, 0, 0), made(0x3c0, &[0xfb, 0xff]));
+    assert_eq!(variant_constant(3, 0x0001_86a0, 0, 0), made(0x3c1, &[0xa0, 0x86, 1, 0]));
+    assert_eq!(variant_constant(4, 0x4020_0000, 0, 0), made(0x3c2, &[0, 0, 0x20, 0x40]));
+    assert_eq!(variant_constant(5, 1, 2, 0), made(0x3c4, &quad));
+    assert_eq!(variant_constant(6, 1, 2, 0), made(0x3c3, &quad));
+    assert_eq!(variant_constant(7, 1, 2, 0), made(0x3c5, &quad));
+    assert_eq!(variant_constant(11, 0, 0, 0), made(0x166, &[]));
+    assert_eq!(variant_constant(11, 1, 0, 0), made(0x165, &[]));
+    assert_eq!(variant_constant(17, 200, 0, 0), made(0x33d, &[200, 0]));
+    // An omitted argument's value is made only when its flag asks for it.
+    assert_eq!(variant_constant(10, 0, 0, 0x80), made(0x168, &[]));
+    assert_eq!(variant_constant(10, 0, 0, 0), Vec::<u8>::new());
+    // Flag 0x40 adds the guard after the constant.
+    assert_eq!(variant_constant(0, 0, 0, 0x40), cat(&[&made(0x167, &[]), &v2(0x202)]));
 }
 
 #[test]

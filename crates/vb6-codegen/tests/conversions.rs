@@ -123,6 +123,4 @@ fn conversions_that_are_not_implemented_are_refused() {
     refused("Dim o As Object\nDim l As Long\nl = o", LowerError::UnsupportedType);
     refused("Dim v\nv = v + 1.5", LowerError::UnsupportedNode);
     refused("Dim b As Boolean\nDim s As String\ns = CStr(b)", LowerError::UnsupportedNode);
-    // A `Boolean` joined with a `String` makes a `Variant`.
-    refused("Dim s As String\nDim b As Boolean\ns = b & \"x\"", LowerError::UnsupportedType);
 }

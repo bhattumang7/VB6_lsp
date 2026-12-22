@@ -564,10 +564,6 @@ fn frame_slot(
     variable: &FrameVariable,
     kinds: &mut Kinds,
 ) -> Result<Slot, CompileError> {
-    // The frame layout of a local array of fixed-length strings is not implemented.
-    if variable.fixed_string_len.is_some() && matches!(variable.vba_type, VbaType::Array(_)) {
-        return Err(kind_error(source, KindError::Unsupported, &variable.vba_type));
-    }
     let declared = Declared {
         vba_type: &variable.vba_type,
         fixed_length: variable.fixed_string_len,

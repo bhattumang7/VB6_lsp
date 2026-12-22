@@ -40,6 +40,7 @@ mod objects;
 mod project;
 mod result;
 mod temps;
+mod variant_join;
 
 pub use temps::{TemporaryKind, TemporaryList};
 mod set;
@@ -616,6 +617,10 @@ fn layout_frame_local(
     frame: &mut ProcFrame,
 ) -> Result<LocalBinding, LowerError> {
     if let Some(n) = v.fixed_string_len {
+        // The layout of an array of fixed-length strings is not implemented.
+        if matches!(v.vba_type, VbaType::Array(_)) {
+            return Err(LowerError::UnsupportedType);
+        }
         // A fixed-length string (`As String * n`) holds an inline Unicode
         // buffer of `n` chars = 2*n bytes.
         let size = 2 * (n as i16);

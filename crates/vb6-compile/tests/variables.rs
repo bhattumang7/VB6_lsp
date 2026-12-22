@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use vb6_codegen::LowerError;
 use vb6_compile::*;
 use vb6_sema::sema::VbaType;
 
@@ -204,9 +205,14 @@ fn a_dynamic_array_of_fixed_length_strings() {
 #[test]
 fn a_local_array_of_fixed_length_strings_is_refused() {
     for text in ["a() As String * 5", "a(1) As String * 5"] {
-        let vba_type = VbaType::Array(Box::new(VbaType::String));
-        let part = Unsupported::VariableType { module: module(), vba_type };
-        assert_eq!(refused(&local(text)), part);
+        let text = local(text);
+        let source = parse("Module1", &text);
+        match compile(project(vec![source.module()])) {
+            Err(CompileError::Lower { module: name, error }) => {
+                assert_eq!((name, error), (module(), LowerError::UnsupportedType), "{text}");
+            }
+            other => panic!("{text}: {other:?}"),
+        }
     }
 }
 

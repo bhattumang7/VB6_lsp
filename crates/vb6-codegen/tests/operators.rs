@@ -99,3 +99,96 @@ fn negations_that_convert_or_fold_are_refused() {
     refused("Dim y As Byte\ny = -y", LowerError::UnsupportedType);
     refused("Dim x As Double\nx = Not x", LowerError::UnsupportedType);
 }
+
+// A `Boolean` or a date joined with a `String` is a `Variant`: the operands are
+// made into `Variant`s, the join into a temporary `Variant` whose string the
+// target takes, and that temporary is released.
+
+#[test]
+fn a_boolean_joined_with_a_string_is_joined_as_variants() {
+    check(
+        "Dim s As String, b As Boolean\ns = b & \"x\"",
+        "6b 76 ff fd f8 64 ff 3a 54 ff 00 00 fb ef 44 ff 60 31 78 ff 35 44 ff 14",
+    );
+    check(
+        "Dim s As String\ns = True & s",
+        "63 68 ff 6c 78 ff 46 58 ff fb ef 48 ff 60 31 78 ff 35 48 ff 14",
+    );
+}
+
+#[test]
+fn a_string_joined_with_a_date_is_joined_as_variants() {
+    check(
+        "Dim s As String, d As Date\ns = s & d",
+        "6c 78 ff 46 60 ff 6f 70 ff fd fb 50 ff fb ef 40 ff 60 31 78 ff 35 40 ff 14",
+    );
+}
+
+#[test]
+fn each_join_of_a_chain_has_a_temporary_released_after_the_statement() {
+    check(
+        "Dim s As String, b As Boolean\ns = \"a\" & b & \"c\"",
+        "3a 64 ff 00 00 6b 76 ff fd f8 54 ff fb ef 44 ff 3a 34 ff 01 00 fb ef 24 ff \
+         60 31 78 ff 36 04 00 44 ff 24 ff 14",
+    );
+}
+
+#[test]
+fn every_kind_of_constant_is_made_a_variant_in_its_own_way() {
+    check(
+        "Dim s As String, b As Boolean\n\
+         s = b & \"x\" & 5 & 100000 & 1.5 & 2.5! & 3@ & #1/2/2000# & False",
+        "6b 76 ff fd f8 64 ff 3a 54 ff 00 00 fb ef 44 ff \
+         28 34 ff 05 00 fb ef 24 ff \
+         fe c1 14 ff a0 86 01 00 fb ef 04 ff \
+         fe c4 f4 fe 00 00 00 00 00 00 f8 3f fb ef e4 fe \
+         fe c2 d4 fe 00 00 20 40 fb ef c4 fe \
+         fe c3 b4 fe 30 75 00 00 00 00 00 00 fb ef a4 fe \
+         fe c5 94 fe 00 00 00 00 e0 d5 e1 40 fb ef 84 fe \
+         fc 66 74 fe fb ef 64 fe \
+         60 31 78 ff 36 10 00 44 ff 24 ff 04 ff e4 fe c4 fe a4 fe 84 fe 64 fe 14",
+    );
+}
+
+#[test]
+fn every_type_of_variable_is_made_a_variant_in_its_own_way() {
+    check(
+        "Dim s As String, b As Boolean, y As Byte, i As Integer, l As Long\n\
+         s = b & \"x\" & y & i & l",
+        "6b 76 ff fd f8 5c ff 3a 4c ff 00 00 fb ef 3c ff \
+         fc e0 74 ff fd 67 2c ff fb ef 1c ff \
+         6b 72 ff 44 0c ff fb ef fc fe \
+         6c 6c ff fd 69 ec fe fb ef dc fe \
+         60 31 78 ff 36 08 00 3c ff 1c ff fc fe dc fe 14",
+    );
+    check(
+        "Dim s As String, b As Boolean, f As Single, x As Double, c As Currency\n\
+         s = b & \"x\" & f & x & c",
+        "6b 76 ff fd f8 50 ff 3a 40 ff 00 00 fb ef 30 ff \
+         6e 70 ff fd 6a 20 ff fb ef 10 ff \
+         6f 68 ff fd 6b 00 ff fb ef f0 fe \
+         6d 60 ff 3f e0 fe fb ef d0 fe \
+         60 31 78 ff 36 08 00 30 ff 10 ff f0 fe d0 fe 14",
+    );
+}
+
+#[test]
+fn variant_joins_without_an_implemented_form_are_refused() {
+    // Another destination than a `String` variable.
+    refused("Dim v, b As Boolean\nv = b & \"x\"", LowerError::UnsupportedNode);
+    refused("Dim l As Long, b As Boolean\nl = b & \"x\"", LowerError::UnsupportedNode);
+    // Two constants.
+    refused("Dim s As String\ns = True & \"x\"", LowerError::UnsupportedNode);
+    // An operand that is neither a constant, a variable nor a join.
+    refused(
+        "Dim s As String, b As Boolean\ns = s & s & b",
+        LowerError::UnsupportedNode,
+    );
+    refused("Dim b As Boolean\nCall T(b & \"x\")", LowerError::UnsupportedNode);
+}
+
+#[test]
+fn an_array_of_fixed_length_strings_is_not_laid_out_as_one_string() {
+    refused("Dim a(1) As String * 5", LowerError::UnsupportedType);
+    refused("Dim a() As String * 5", LowerError::UnsupportedType);
+}

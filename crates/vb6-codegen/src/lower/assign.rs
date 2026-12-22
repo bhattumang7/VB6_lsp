@@ -58,12 +58,12 @@ pub(super) fn lower_assign(
 }
 
 /// One scalar assignment statement: its target (already resolved) and value.
-struct AssignSite<'a> {
-    ctx: &'a LowerCtx<'a>,
+pub(super) struct AssignSite<'a> {
+    pub(super) ctx: &'a LowerCtx<'a>,
     target_id: NodeId,
-    value_id: NodeId,
+    pub(super) value_id: NodeId,
     resolution: &'a NameResolution,
-    expr_arena: &'a ExprArena,
+    pub(super) expr_arena: &'a ExprArena,
 }
 
 /// A special-case lowering: `Ok(true)` when it recognized the statement and
@@ -79,8 +79,9 @@ fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), L
     }
 }
 
-const ASSIGN_HANDLERS: [AssignHandler; 12] = [
+const ASSIGN_HANDLERS: [AssignHandler; 13] = [
     assign_rtc_string,
+    super::variant_join::assign_variant_join,
     assign_owned_concat,
     assign_owned_len,
     assign_owned_compare,
@@ -104,7 +105,7 @@ impl AssignSite<'_> {
     }
 
     /// The variable the assignment names: where it lives and its type.
-    fn variable(&self) -> Result<(Slot, &VbaType), LowerError> {
+    pub(super) fn variable(&self) -> Result<(Slot, &VbaType), LowerError> {
         variable_slot(self.ctx, self.resolution)
     }
 }

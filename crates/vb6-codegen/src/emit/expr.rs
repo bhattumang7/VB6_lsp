@@ -135,7 +135,7 @@ impl<'a> Emitter<'a> {
                 self.emit_string_literal(n);
                 DONE
             }
-            5 => self.op_typed_node(n, context),
+            5 => self.op_variant_constant(n, context),
             0xb => self.op_negate(n),
             0xc => {
                 self.emit_expression_code2(false, node, context);
@@ -331,14 +331,48 @@ impl<'a> Emitter<'a> {
 
     // ── Typed / load / assign nodes ──────────────────────────────────────────
 
-    /// Typed node. Below the 0x12 opcode boundary the child opcode is propagated
-    /// as the sub-result; otherwise emit the object guard (flag byte 0x40) and
-    /// the per-type validation.
-    fn op_typed_node(&mut self, n: &RawNode, context: u32) -> Step {
-        let child = self.node_at(NodeRef(n.w[4]));
-        let child_op = child.w[0] & 0xffff;
-        if child_op < 0x12 {
-            return Step::Done(child_op);
+    /// A `Variant` constant, made in the temporary `w[6]` names. `w[4]` is the
+    /// constant's variant type; `w[5]` and `w[7]` are the low and high halves of
+    /// its value (for a string, `w[5]` is the pooled constant).
+    fn op_variant_constant(&mut self, n: &RawNode, context: u32) -> Step {
+        let temp = self.emit_get_type_size3(n.w[6]) as u16;
+        let (low, high) = (n.w[5], n.w[7]);
+        match n.w[4] {
+            // Empty and Null.
+            0 => self.emit_opcode2(0x167, temp),
+            1 => self.emit_opcode2(0x164, temp),
+            2 => {
+                self.emit_opcode2(0x3c0, temp);
+                self.stream.emit_word(low as u16);
+            }
+            vt @ (3 | 4) => {
+                self.emit_opcode2(if vt == 3 { 0x3c1 } else { 0x3c2 }, temp);
+                self.stream.emit_bytes(&low.to_le_bytes());
+            }
+            vt @ 5..=7 => {
+                let opcode = match vt {
+                    5 => 0x3c4,
+                    6 => 0x3c3,
+                    _ => 0x3c5,
+                };
+                self.emit_opcode2(opcode, temp);
+                self.stream.emit_bytes(&low.to_le_bytes());
+                self.stream.emit_bytes(&high.to_le_bytes());
+            }
+            8 => {
+                self.emit_opcode2(0x3c6, temp);
+                let constant = self.arena.constant(low);
+                self.stream.emit_constant(constant);
+            }
+            // The value of an omitted argument.
+            10 if (n.w[1] >> 8) & 0x80 != 0 => self.emit_opcode2(0x168, temp),
+            10 => {}
+            11 => self.emit_opcode2(if low == 0 { 0x166 } else { 0x165 }, temp),
+            17 => {
+                self.emit_opcode2(0x33d, temp);
+                self.stream.emit_word(low as u16);
+            }
+            _ => {}
         }
         if (n.w[1] >> 8) & 0x40 != 0 {
             self.emit_value2(0x202);

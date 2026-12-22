@@ -61,8 +61,9 @@ pub(super) fn convert(
     match (source, target) {
         // There is no conversion from or to an object reference.
         (OBJECT, _) | (_, OBJECT) => Err(LowerError::UnsupportedType),
-        // A constant that becomes a Variant is stored as a Variant constant.
-        (_, VARIANT) if constant => Err(LowerError::UnsupportedNode),
+        // A value becomes a Variant in a temporary of its own, which this
+        // conversion does not provide.
+        (_, VARIANT) => Err(LowerError::UnsupportedNode),
         // `Byte` and `Integer` take a `Boolean` as it is.
         (BOOLEAN, BYTE | INTEGER) => Ok(root),
         (INTEGER, LONG) if raw.opcode() == 1 => {
@@ -92,7 +93,7 @@ pub(super) fn convert(
         (DATE, BYTE) => Ok(conversion(DATE, root, INTEGER, arena)),
         (
             BOOLEAN | BYTE | INTEGER | LONG | SINGLE | DOUBLE | DATE | CURRENCY | VARIANT | STRING,
-            BOOLEAN | BYTE | INTEGER | LONG | SINGLE | DOUBLE | CURRENCY | VARIANT | STRING,
+            BOOLEAN | BYTE | INTEGER | LONG | SINGLE | DOUBLE | CURRENCY | STRING,
         ) => Ok(conversion(source, root, target, arena)),
         _ => Err(LowerError::UnsupportedType),
     }

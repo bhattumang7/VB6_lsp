@@ -187,6 +187,23 @@ impl<'a> Emitter<'a> {
     /// (byte 0xec).
     pub(super) fn emit_coerce_node(&mut self, n: &RawNode) {
         self.emit_expr(NodeRef(n.w[4]), 2);
+        if n.type_tag() == 0xf {
+            // Into a `Variant`, made in the temporary `w[6]` names.
+            let source = n.w[5] as i32;
+            let opcode = match source {
+                3 => 0x2f8,
+                0xc => 0x2fb,
+                _ => Self::assign_store_base(0xf) + Self::assign_source_adjust(source),
+            };
+            let temp = self.emit_get_type_size3(n.w[6]) as u16;
+            self.emit_opcode2(opcode as usize, temp);
+            return;
+        }
+        // A temporary `Variant` hands its string over instead of copying it.
+        if n.type_tag() == 0x10 && n.w[5] == 0xf && (n.w[1] >> 8) & 7 == 2 {
+            self.emit_value2(0x2fd);
+            return;
+        }
         self.emit_conversion(n.type_tag(), n.w[5] as i32);
     }
 
