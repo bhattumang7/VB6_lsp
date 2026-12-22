@@ -587,14 +587,6 @@ fn frame_slot(
         dimensions: variable.array_dims,
         bounds: bound.procs[procedure].locals[variable.local_idx].array_bounds.as_deref(),
     };
-    // A fixed array of objects keeps its interface in the frame, ahead of the descriptor; the
-    // frame layout does not leave that room.
-    if let (VbaType::Array(element), Some(_)) = (&variable.vba_type, variable.array_dims) {
-        if **element == VbaType::Object {
-            let error = KindError::Unsupported;
-            return Err(kind_error(source, error, &variable.vba_type));
-        }
-    }
     Ok(slot(variable.offset, release_kind(source, kinds, &declared)?))
 }
 

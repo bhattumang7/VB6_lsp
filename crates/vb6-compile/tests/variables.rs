@@ -5,7 +5,6 @@ mod common;
 use common::*;
 use vb6_codegen::LowerErrorKind;
 use vb6_compile::*;
-use vb6_sema::sema::VbaType;
 
 /// A table releasing one entry: `length` in all, of which `initialised` entries are prepared on
 /// entry to the procedure.
@@ -228,16 +227,33 @@ fn a_fixed_array_may_take_at_most_0xffe8_bytes() {
     }
 }
 #[test]
-fn a_local_fixed_array_of_objects_is_refused() {
-    let source = parse("Module1", &local("a(3) As Object"));
-    let expected = Unsupported::VariableType {
-        module: "Module1".to_owned(),
-        vba_type: VbaType::Array(Box::new(VbaType::Object)),
-    };
-    match compile(project(vec![source.module()])) {
-        Err(CompileError::Unsupported(part)) => assert_eq!(part, expected),
-        other => panic!("{other:?}"),
-    }
+fn a_local_fixed_array_of_objects_leads_to_the_interface_of_its_elements() {
+    let text = local("a(3) As Object");
+    let source = parse("Module1", &text);
+    let object = read(&compile(project(vec![source.module()])).unwrap());
+    let section = object.section(".text");
+    // The frame holds the interface id, 16 bytes, below the 24 bytes of the descriptor.
+    let header = hex("14 00 00 00 00 00 00 00 04 00 28 00 04 00");
+    let found = section.data.windows(header.len()).filter(|bytes| *bytes == header).count();
+    assert_eq!(found, 1, "{:02x?}", section.data);
+    // The descriptor ends in a pointer to the interface id, in place of a type code.
+    let expected = hex(
+        "38 00 00 00 01 00 01 00 00 00 00 00 \
+         | 64 ff 05 00 | 00 00 00 00 | 03 00 00 00 00 00 00 00 \
+         | 01 00 56 04 04 00 00 00 00 00 00 00 00 00 00 00 04 00 00 00 00 00 00 00 | 00 00 00 00",
+    );
+    let pointer = expected.len() - 4..expected.len();
+    let found: Vec<usize> = (0..=section.data.len() - expected.len())
+        .filter(|&at| {
+            (0..expected.len()).all(|i| pointer.contains(&i) || section.data[at + i] == expected[i])
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{:02x?}", section.data);
+    let at = found[0] + pointer.start;
+    assert!(section.relocations.iter().any(|(offset, ..)| *offset == at as u32));
+    let interface = hex("00 04 02 00 00 00 00 00 c0 00 00 00 00 00 00 46");
+    let ids = section.data.windows(16).filter(|bytes| *bytes == interface).count();
+    assert_eq!(ids, 1, "{:02x?}", section.data);
 }
 
 /// The entry of a one-dimensional fixed array of records that release nothing: no type code
