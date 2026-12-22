@@ -506,7 +506,7 @@ fn the_topic_of_a_form_is_any_text_that_is_not_too_long() {
 
 #[test]
 #[should_panic(
-    expected = "leave out C, a VB.Label with the name of a control of another class"
+    expected = "store the name of the control whose name C of another class repeats"
 )]
 fn a_name_of_a_control_of_another_class_is_not_handled() {
     encode(&form(

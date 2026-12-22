@@ -42,6 +42,7 @@ struct Walk<'a> {
     form_font: StdFontRecord,
     old_format: bool,
     names: Names,
+    root: *const BeginBlock,
     tab_order: HashMap<*const BeginBlock, i16>,
     aligned: HashMap<*const BeginBlock, [i32; 4]>,
     out: Vec<u8>,
@@ -76,6 +77,7 @@ impl<'a> Node<'a> {
 
 pub fn build<'a>(
     root: &BeginBlock,
+    names: Names,
     old_format: bool,
     environment: &'a Environment,
     companions: Files<'a>,
@@ -84,9 +86,6 @@ pub fn build<'a>(
     let Some(class_identifier) = class.root_identifier() else {
         return Err(FormError::NotAForm);
     };
-    // The object itself is number zero; a control array shares one number.
-    let mut names = Names::default();
-    number(root, &mut names, environment)?;
     let highest_id = names.highest();
 
     let start_font = if old_format {
@@ -101,6 +100,7 @@ pub fn build<'a>(
         form_font,
         old_format,
         names,
+        root: std::ptr::from_ref(root),
         tab_order: tab_order(root, environment, companions)?,
         aligned: HashMap::new(),
         out: Vec::new(),
@@ -244,18 +244,6 @@ fn tab_order(
 }
 
 /// Number the names in the order the designer section introduces them.
-fn number(
-    block: &BeginBlock,
-    names: &mut Names,
-    environment: &Environment,
-) -> Result<(), FormError> {
-    names.add(&block.name, &block.control_type, environment)?;
-    block
-        .children
-        .iter()
-        .try_for_each(|child| number(child, names, environment))
-}
-
 impl Walk<'_> {
     /// Create the control of `block` in `container`, then read the blocks inside
     /// it. A control that holds none leaves those to its container, and each time
@@ -348,7 +336,12 @@ impl Walk<'_> {
         let class = class_of(block);
         let mut out = std::mem::take(&mut self.out);
         let context = self.context(block, container, node.moved)?;
-        let (id, name) = self.names.find(&block.name, self.environment)?;
+        // The object itself is number zero.
+        let (id, name) = if std::ptr::eq(block, self.root) {
+            (0, block.name.as_str())
+        } else {
+            self.names.find(&block.name, self.environment)?
+        };
         record::write(&mut out, class, id, name, block, &context)?;
         self.out = out;
 

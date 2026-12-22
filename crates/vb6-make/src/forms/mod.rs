@@ -17,6 +17,7 @@ mod coerce;
 #[cfg(windows)]
 mod faces;
 mod format;
+mod loading;
 mod names;
 mod number;
 mod record;
@@ -426,14 +427,14 @@ pub fn encode_form(
         code_page: environment.code_page,
         capitals: &environment.capitals,
     };
-    let mut root = root.clone();
+    let (mut root, names) = loading::load(root, environment, files)?;
     shorten_members(&mut root, environment.code_page)?;
     if environment.decimal_symbol != '.' {
         localize(&mut root, environment.decimal_symbol)?;
     }
     normalized(&mut root, environment)?;
     let root = &measured(&root, environment);
-    let tree = tree::build(root, old_format, environment, files)?;
+    let tree = tree::build(root, names, old_format, environment, files)?;
 
     let mdi_child = value::find(root, "MDIChild", files)
         .map(|v| v.boolean())

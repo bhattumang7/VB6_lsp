@@ -29,8 +29,8 @@ pub(super) fn same(a: &str, b: &str, environment: &Environment) -> Result<bool, 
     matches(&key(a, environment)?, &key(b, environment)?, environment)
 }
 
-/// The names of a form's controls, numbered in the order they come in; each keeps the
-/// spelling it came in with.
+/// The names of a form's controls, numbered from 1 in the order they come in. The
+/// form's own name is apart from them; its number is 0.
 #[derive(Default)]
 pub(super) struct Names {
     entries: Vec<Entry>,
@@ -41,6 +41,14 @@ struct Entry {
     spelling: String,
     /// The class of the control that brought the name in.
     control_type: String,
+    /// Whether that control is an element of a control array.
+    array: bool,
+}
+
+/// What is known of the control that has a name already.
+pub(super) struct Holder {
+    pub(super) same_class: bool,
+    pub(super) array: bool,
 }
 
 impl Names {
@@ -54,40 +62,48 @@ impl Names {
         Ok(None)
     }
 
-    /// Give the name the next number, unless it has one. 255 means no number. The
-    /// controls of one name are all of one class.
+    /// Give the name the next number, unless it has one, in which case say whose it
+    /// is. 255 means no number.
     pub(super) fn add(
         &mut self,
         name: &str,
         control_type: &str,
+        array: bool,
+        environment: &Environment,
+    ) -> Result<Option<Holder>, FormError> {
+        if let Some(at) = self.position(name, environment)? {
+            let held = &self.entries[at];
+            return Ok(Some(Holder {
+                same_class: held.control_type.eq_ignore_ascii_case(control_type),
+                array: held.array,
+            }));
+        }
+        if self.entries.len() + 1 >= usize::from(u8::MAX) {
+            return Err(FormError::TooManyControls);
+        }
+        self.entries.push(Entry {
+            key: key(name, environment)?,
+            spelling: name.to_string(),
+            control_type: control_type.to_string(),
+            array,
+        });
+        Ok(None)
+    }
+
+    /// Store the name of a control with a number as it is spelled here.
+    pub(super) fn respell(
+        &mut self,
+        name: &str,
         environment: &Environment,
     ) -> Result<(), FormError> {
-        match self.position(name, environment)? {
-            Some(at) => {
-                if !self.entries[at]
-                    .control_type
-                    .eq_ignore_ascii_case(control_type)
-                {
-                    unimplemented!(
-                        "leave out {name}, a {control_type} with the name of a control of another class"
-                    )
-                }
-            }
-            None => {
-                if self.entries.len() >= usize::from(u8::MAX) {
-                    return Err(FormError::TooManyControls);
-                }
-                self.entries.push(Entry {
-                    key: key(name, environment)?,
-                    spelling: name.to_string(),
-                    control_type: control_type.to_string(),
-                });
-            }
+        if let Some(at) = self.position(name, environment)? {
+            self.entries[at].spelling = name.to_string();
         }
         Ok(())
     }
 
-    /// The number of a name that has been added, and the spelling it is stored with.
+    /// The number of a control's name that has been added, and the spelling it is
+    /// stored with.
     pub(super) fn find(
         &self,
         name: &str,
@@ -96,12 +112,12 @@ impl Names {
         let at = self
             .position(name, environment)?
             .expect("every control's name is numbered");
-        let number = u8::try_from(at).map_err(|_| FormError::TooManyControls)?;
+        let number = u8::try_from(at + 1).map_err(|_| FormError::TooManyControls)?;
         Ok((number, &self.entries[at].spelling))
     }
 
     pub(super) fn highest(&self) -> u8 {
-        u8::try_from(self.entries.len().saturating_sub(1)).unwrap_or(u8::MAX)
+        u8::try_from(self.entries.len()).unwrap_or(u8::MAX)
     }
 }
 

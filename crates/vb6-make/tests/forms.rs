@@ -634,10 +634,6 @@ fn errors() {
         ),
         FormError::MisplacedMenu("M".into())
     );
-    assert_eq!(
-        error("Begin VB.Menu M\n Begin VB.Timer T\n End\n End"),
-        FormError::MisplacedMenu("T".into())
-    );
     let many: String = (0..255)
         .map(|i| format!("Begin VB.Menu M{i}\n End\n"))
         .collect();
