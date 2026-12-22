@@ -10,6 +10,7 @@ const I4: ProjectType = TypeDesc::Simple(3);
 const BSTR: ProjectType = TypeDesc::Simple(8);
 const OBJECT: ProjectType = TypeDesc::Simple(9);
 const VARIANT: ProjectType = TypeDesc::Simple(12);
+const VT_VOID: u16 = 24;
 
 fn ptr(ty: ProjectType) -> ProjectType {
     TypeDesc::Pointer(Box::new(ty))
@@ -271,7 +272,7 @@ fn a_function_is_published_without_a_name_for_its_result() {
             _ => None,
         })
         .collect();
-    assert_eq!(names, vec![vec!["F".to_string(), "x".to_string()]]);
+    assert_eq!(names, vec![vec!["F".to_string(), "x".to_string(), String::new()]]);
 }
 
 fn earlier(member: Member) -> EarlierMember {
@@ -290,8 +291,10 @@ fn old_let(name: &str, id: i32, slot: u16) -> EarlierMember {
     earlier(signature(name, id, InvokeKind::PropertyLet, vec![("v", element(I4, 1))], slot))
 }
 
+/// An event as the events interface of a library records it: it returns nothing.
 fn old_event(name: &str, id: i32) -> EarlierMember {
-    earlier(Member { kind: FunctionKind::Dispatch, ..signature(name, id, InvokeKind::Method, vec![], 0) })
+    let result = element(TypeDesc::Simple(VT_VOID), 0);
+    earlier(Member { kind: FunctionKind::Dispatch, result, ..signature(name, id, InvokeKind::Method, vec![], 0) })
 }
 
 fn event(name: &str, member_id: Option<i32>) -> EventDeclaration {

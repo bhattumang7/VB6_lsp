@@ -66,6 +66,7 @@ fn old_interface(name: &str, id: u128) -> EarlierType {
         version: (1, 4),
         size: 32,
         members: vec![EarlierMember { member: method("A", 0x6003_0000, 28), explicit_id: false }],
+        broken_reference: false,
     };
     EarlierType { name: format!("_{name}"), flags: HIDDEN, id: guid(id), kind: EarlierKind::DispatchInterface(found) }
 }
@@ -78,7 +79,10 @@ fn old_coclass(name: &str, id: u128) -> EarlierType {
 fn old_events(members: &[&str]) -> EarlierType {
     let members = (1..)
         .zip(members)
-        .map(|(id, name)| EarlierMember { member: event(name, id), explicit_id: false })
+        .map(|(id, name)| {
+            let member = Member { result: element(TypeDesc::Simple(24), 0), ..event(name, id) };
+            EarlierMember { member, explicit_id: false }
+        })
         .collect();
     let found = EarlierDispatch {
         source_ids: Some(vec![guid(0x31), guid(0xbeef)]),
@@ -99,7 +103,7 @@ fn build(
     types: Vec<EarlierType>,
 ) -> Result<CompatibleBuild, CompatibleError> {
     let input = CompatibilityInput { project, module_types: &[], imported_interface_name: &|_| unreachable!() };
-    let earlier = EarlierLibrary { name: "Lib".into(), types };
+    let earlier = EarlierLibrary { name: "Lib".into(), unmarked: false, types };
     build_compatible_library(&input, declarations, &earlier, &mut guids())
 }
 
@@ -258,12 +262,38 @@ fn a_missing_type_is_reported_before_any_member() {
 }
 
 #[test]
-fn a_module_enumeration_is_compared_and_counts_for_the_library_version() {
-    let module_types = [colour(&[("Red", 1), ("Green", 2)])];
+fn a_module_enumeration_is_not_compared() {
+    let module_types = [colour(&[("Green", 7)])];
     let empty = project(vec![]);
     let input = CompatibilityInput { project: &empty, module_types: &module_types, imported_interface_name: &|_| unreachable!() };
-    let earlier = EarlierLibrary { name: "Lib".into(), types: vec![old_colour()] };
+    let earlier = EarlierLibrary { name: "Lib".into(), unmarked: false, types: vec![old_colour()] };
     let found = build_compatible_library(&input, &[], &earlier, &mut guids()).unwrap();
+    // The library's one type is more than the project is expected to publish.
     let expected = Project { version: (2, 2), ..project(vec![]) };
     assert_eq!(found, CompatibleBuild { project: expected, records: vec![], calls: None });
+}
+
+#[test]
+fn a_member_or_field_type_that_cannot_be_found_ends_the_build() {
+    let unresolved = Err(CompatibleError::Compatibility(CompatibilityError::UnresolvedReference));
+    let widget = project(vec![class("Widget")]);
+    for name in ["_Widget", "__Widget"] {
+        let mut types = old_widget();
+        types.push(old_events(&["E"]));
+        for ty in &mut types {
+            if let (true, EarlierKind::DispatchInterface(found)) = (ty.name == name, &mut ty.kind) {
+                found.broken_reference = true;
+            }
+        }
+        assert_eq!(build(&widget, &[subs(&["A"])], types), unresolved);
+    }
+
+    let point = UserType { name: "Point".into(), id: None, body: UserTypeBody::Record(vec![]) };
+    let kind = EarlierKind::BrokenRecord(MissingType::Type);
+    let old = EarlierType { name: "Point".into(), flags: 0, id: guid(1), kind };
+    let declaring = project(vec![Class { types: vec![point], ..class("Widget") }]);
+    let mut types = old_widget();
+    types.push(old);
+    let field = CompatibilityError::UnresolvedFieldType(MissingType::Type);
+    assert_eq!(build(&declaring, &[subs(&["A"])], types), Err(CompatibleError::Compatibility(field)));
 }

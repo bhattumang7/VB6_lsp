@@ -79,7 +79,8 @@ pub fn build_compatible_library(
     new_guid: &mut dyn FnMut() -> Guid,
 ) -> Result<CompatibleBuild, CompatibleError> {
     assert_eq!(declarations.len(), input.project.classes.len(), "one set of declarations for each class");
-    let (matching, contents) = match_type_names(input, earlier)?;
+    let raises: Vec<bool> = declarations.iter().map(|declared| !declared.events.is_empty()).collect();
+    let (matching, contents) = match_type_names(input, &raises, earlier)?;
     let mut project = input.project.clone();
     let mut records = vec![InterfaceRecord::default(); project.classes.len()];
     let mut changed_library = matching.new_minor_version;
@@ -91,6 +92,11 @@ pub fn build_compatible_library(
             let old = &earlier.types[*at as usize];
             (ids, old.id, dispatch(earlier, *at))
         });
+        let broken = interface.is_some_and(|(_, _, old)| old.broken_reference)
+            || events.is_some_and(|(_, _, old)| old.broken_reference);
+        if broken {
+            return Err(CompatibilityError::UnresolvedReference.into());
+        }
         let members = EarlierMembers {
             interface_size: interface.map_or(0, |(_, _, old)| old.size),
             interface: interface.map_or_else(Vec::new, |(_, _, old)| old.members.clone()),
@@ -113,7 +119,7 @@ pub fn build_compatible_library(
         let mut gained_constants = false;
         let own_types = &input.project.classes[index].types;
         for content in contents.iter().filter(|c| own_types.iter().any(|own| std::ptr::eq(own, c.new))) {
-            gained_constants |= content.compare().map_err(CompatibilityError::Incompatible)?;
+            gained_constants |= content.compare()?;
         }
 
         class.variables = found.signatures.variables;
@@ -178,10 +184,6 @@ pub fn build_compatible_library(
         }
     }
 
-    // Enums and records that no class of the project declares.
-    for content in contents.iter().filter(|c| input.module_types.iter().any(|own| std::ptr::eq(own, c.new))) {
-        changed_library |= content.compare().map_err(CompatibilityError::Incompatible)?;
-    }
     if changed_library {
         project.version.1 = project.version.1.wrapping_add(1);
     }

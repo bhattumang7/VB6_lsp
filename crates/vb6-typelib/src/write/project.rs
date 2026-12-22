@@ -22,6 +22,32 @@ pub struct ImportedType {
     pub file: String,
     pub type_guid: Guid,
     pub kind: ImportedKind,
+    pub shape: TypeShape,
+}
+
+/// Where a type of another library is in it and how it is laid out there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TypeShape {
+    /// Its place among the types of its library.
+    pub index: u32,
+    /// The size and alignment of a value of the type.
+    pub size: u32,
+    pub alignment: u16,
+    pub flags: u16,
+    /// What an interface, or the interface side of a dual one, gives to those derived from it.
+    pub interface: Option<InterfaceShape>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InterfaceShape {
+    /// How many interfaces it derives from, and how many functions they have.
+    pub depth: u16,
+    pub inherited: u16,
+    /// Its own functions.
+    pub functions: u16,
+    pub table_size: u16,
+    /// The member ids of its members and of everything it derives from.
+    pub member_ids: Vec<i32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

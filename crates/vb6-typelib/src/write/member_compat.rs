@@ -15,6 +15,8 @@ const PARAMFLAG_FOPT: u16 = 0x10;
 const PARAMFLAG_FHASDEFAULT: u16 = 0x20;
 const FUNCFLAG_FRESTRICTED: u16 = 0x1;
 const VT_I4: u16 = 3;
+const VT_DISPATCH: u16 = 9;
+const VT_INT: u16 = 22;
 
 /// A function of the earlier version's interface or event set.
 #[derive(Debug, Clone, PartialEq)]
@@ -185,12 +187,13 @@ fn difference(
     if (old.optional_params == -1) != (new.optional_params == -1) {
         return Some(MemberDifference::ParamArray);
     }
-    if !same_type(returned(old), returned(new), same_named) {
+    if !same_type(returned(old), &published(returned(new)), same_named) {
         return Some(MemberDifference::ReturnType);
     }
     for (index, (a, b)) in before.into_iter().zip(after).enumerate() {
         let differs = |flag| (a.flags ^ b.flags) & flag != 0;
-        if matches!(a.ty, TypeDesc::Pointer(_)) != matches!(b.ty, TypeDesc::Pointer(_)) {
+        let b_type = published(&b.ty);
+        if matches!(a.ty, TypeDesc::Pointer(_)) != matches!(b_type, TypeDesc::Pointer(_)) {
             return Some(MemberDifference::Passing(index));
         }
         if differs(PARAMFLAG_FOPT) {
@@ -200,7 +203,7 @@ fn difference(
         if optional && differs(PARAMFLAG_FHASDEFAULT) {
             return Some(MemberDifference::HasDefault(index));
         }
-        if !same_type(&a.ty, &b.ty, same_named) {
+        if !same_type(&a.ty, &b_type, same_named) {
             return Some(MemberDifference::ParameterType(index));
         }
         if optional && a.flags & PARAMFLAG_FHASDEFAULT != 0 {
@@ -214,6 +217,21 @@ fn difference(
         }
     }
     None
+}
+
+/// A type of the project as its library publishes it: an object of the development environment
+/// is `Object`, whether or not a pointer to it is declared.
+fn published(ty: &ProjectType) -> ProjectType {
+    let host = TypeDesc::Named(NamedType::HostObject);
+    match ty {
+        TypeDesc::Simple(VT_INT) => TypeDesc::Simple(VT_I4),
+        TypeDesc::Pointer(inner) if **inner == host => TypeDesc::Simple(VT_DISPATCH),
+        TypeDesc::Pointer(inner) => TypeDesc::Pointer(Box::new(published(inner))),
+        TypeDesc::SafeArray(inner) => TypeDesc::SafeArray(Box::new(published(inner))),
+        TypeDesc::FixedArray(inner, bounds) => TypeDesc::FixedArray(Box::new(published(inner)), bounds.clone()),
+        other if *other == host => TypeDesc::Simple(VT_DISPATCH),
+        other => other.clone(),
+    }
 }
 
 fn is_enum(name: &NamedType) -> bool {

@@ -20,6 +20,8 @@ const IMPLTYPEFLAG_DEFAULT: u16 = 0x1;
 #[derive(Debug, Clone, PartialEq)]
 pub struct EarlierLibrary {
     pub name: String,
+    /// The library lacks the mark of the tool that makes these components.
+    pub unmarked: bool,
     /// Its types in library order.
     pub types: Vec<EarlierType>,
 }
@@ -39,6 +41,8 @@ pub enum EarlierKind {
     Enum(Vec<(String, i32)>),
     /// Names and types. A type of the earlier library itself is named as that library names it.
     Record(Vec<(String, ProjectType)>),
+    /// A record with a field of a type that cannot be found.
+    BrokenRecord(MissingType),
     Module,
     Interface,
     DispatchInterface(EarlierDispatch),
@@ -61,6 +65,8 @@ pub struct EarlierDispatch {
     /// The size of the interface's table of functions, in bytes.
     pub size: u16,
     pub members: Vec<EarlierMember>,
+    /// A member names a type that cannot be found; it is not listed.
+    pub broken_reference: bool,
 }
 
 /// An interface a coclass lists.
@@ -82,7 +88,8 @@ pub struct InterfaceIdentity {
 /// What the project says about itself beyond its [`Project`] description.
 pub struct CompatibilityInput<'a> {
     pub project: &'a Project,
-    /// The public enums and user-defined types declared outside object modules.
+    /// The public enums and user-defined types declared outside object modules. They continue
+    /// earlier ones by name; what they hold is not compared.
     pub module_types: &'a [UserType],
     /// The name of an interface of another library that a class implements.
     pub imported_interface_name: &'a dyn Fn(&ImportedType) -> String,
@@ -161,6 +168,15 @@ pub enum Incompatibility {
     },
 }
 
+/// What is missing when a type of another library cannot be found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MissingType {
+    /// The library cannot be loaded.
+    Library,
+    /// The library no longer describes the type.
+    Type,
+}
+
 /// Why matching stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompatibilityError {
@@ -169,6 +185,25 @@ pub enum CompatibilityError {
     MissingInformation,
     /// An implemented interface of the earlier component cannot be found.
     BadImplementsReference,
+    /// A type a member of the earlier component names cannot be found.
+    UnresolvedReference,
+    /// A type a field of an earlier record names cannot be found.
+    UnresolvedFieldType(MissingType),
+}
+
+impl CompatibilityError {
+    /// The error number a command-line make reports. An incompatibility is reported as such;
+    /// the failure of the compilation that follows it is not reported a second time.
+    pub fn number(&self) -> u32 {
+        match self {
+            CompatibilityError::Incompatible(_) => 0x800a_c457,
+            CompatibilityError::MissingInformation => 0x800a_9da6,
+            CompatibilityError::BadImplementsReference => 0x800a_9db5,
+            CompatibilityError::UnresolvedReference => 0x800a_9db6,
+            CompatibilityError::UnresolvedFieldType(MissingType::Library) => 0x800a_0030,
+            CompatibilityError::UnresolvedFieldType(MissingType::Type) => 0x800a_9db3,
+        }
+    }
 }
 
 /// What an object module continues. Indexes are into [`EarlierLibrary::types`].
@@ -234,11 +269,11 @@ struct Reading<'a> {
     class_like: bool,
 }
 
-fn read_name(earlier: &EarlierType, control_project: bool) -> Reading<'_> {
+fn read_name(earlier: &EarlierType, unmarked: bool) -> Reading<'_> {
     let underscored = earlier.name.starts_with('_');
     let dispatch = matches!(earlier.kind, EarlierKind::DispatchInterface(_));
     let plain = |class_like| Reading { name: &earlier.name, underscored, event: false, class_like };
-    if !dispatch || !(underscored || control_project) {
+    if !dispatch || !(underscored || unmarked) {
         return plain(matches!(earlier.kind, EarlierKind::CoClass { .. }));
     }
     if let Some(name) = earlier.name.strip_prefix("__") {
@@ -289,9 +324,13 @@ fn user_type<'a>(input: &CompatibilityInput<'a>, name: &str, record: bool) -> Op
 
 /// Compares the contents of an enum or record with the earlier one's. `Ok(true)` when the
 /// enumeration has gained constants.
-fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, Incompatibility> {
+fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, CompatibilityError> {
     let name = || new.name.clone();
+    let incompatible = |what| Err(CompatibilityError::Incompatible(what));
     match (old, &new.body) {
+        (EarlierKind::BrokenRecord(missing), UserTypeBody::Record(_)) => {
+            Err(CompatibilityError::UnresolvedFieldType(*missing))
+        }
         (EarlierKind::Enum(before), UserTypeBody::Enum(after)) => {
             let kept = before.len() <= after.len()
                 && before.iter().all(|(constant, value)| {
@@ -299,7 +338,7 @@ fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, Incompat
                 });
             match kept {
                 true => Ok(after.len() > before.len()),
-                false => Err(Incompatibility::EnumChanged { name: name() }),
+                false => incompatible(Incompatibility::EnumChanged { name: name() }),
             }
         }
         (EarlierKind::Record(before), UserTypeBody::Record(after)) => {
@@ -310,7 +349,7 @@ fn compare_user_type(old: &EarlierKind, new: &UserType) -> Result<bool, Incompat
                     .all(|((a, x), (b, y))| same_name(a, b) && same_type(x, y, &same_named_type));
             match kept {
                 true => Ok(false),
-                false => Err(Incompatibility::RecordChanged { name: name() }),
+                false => incompatible(Incompatibility::RecordChanged { name: name() }),
             }
         }
         _ => unreachable!("an enum or record continues one of its own kind"),
@@ -322,10 +361,13 @@ pub fn match_earlier_types(
     input: &CompatibilityInput,
     earlier: &EarlierLibrary,
 ) -> Result<Matching, CompatibilityError> {
-    let (mut matching, contents) = match_type_names(input, earlier)?;
+    let raises: Vec<bool> = input.project.classes.iter().map(|class| class.events.is_some()).collect();
+    let (mut matching, contents) = match_type_names(input, &raises, earlier)?;
+    let published: Vec<&UserType> =
+        input.project.classes.iter().filter(|class| is_public(&class.kind)).flat_map(|class| &class.types).collect();
     let mut gained_constants = false;
-    for content in &contents {
-        gained_constants |= content.compare().map_err(CompatibilityError::Incompatible)?;
+    for content in contents.iter().filter(|c| published.iter().any(|own| std::ptr::eq(*own, c.new))) {
+        gained_constants |= content.compare()?;
     }
     matching.new_minor_version |= gained_constants;
     Ok(matching)
@@ -339,15 +381,17 @@ pub(super) struct Contents<'e, 'p> {
 
 impl Contents<'_, '_> {
     /// `Ok(true)` when the enumeration has gained constants.
-    pub(super) fn compare(&self) -> Result<bool, Incompatibility> {
+    pub(super) fn compare(&self) -> Result<bool, CompatibilityError> {
         compare_user_type(self.old, self.new)
     }
 }
 
 /// [`match_earlier_types`] without the comparison of what enums and records hold, which is
-/// returned in library order to be made module by module.
+/// returned in library order to be made module by module. `raises` says, for each class,
+/// whether it declares events.
 pub(super) fn match_type_names<'e, 'p>(
     input: &CompatibilityInput<'p>,
+    raises: &[bool],
     earlier: &'e EarlierLibrary,
 ) -> Result<(Matching, Vec<Contents<'e, 'p>>), CompatibilityError> {
     let project = input.project;
@@ -368,7 +412,7 @@ pub(super) fn match_type_names<'e, 'p>(
             hidden_aliases += 1;
             continue;
         }
-        let reading = read_name(old, project.control_project);
+        let reading = read_name(old, earlier.unmarked);
         let module = project.classes.iter().position(|c| same_name(&c.name, reading.name));
         let public = module.filter(|&m| is_public(&project.classes[m].kind));
         let global = public.is_some_and(|m| coclass_flags(&project.classes[m].kind) & TYPEFLAG_APPOBJECT != 0);
@@ -379,7 +423,7 @@ pub(super) fn match_type_names<'e, 'p>(
         if let Some(m) = public {
             let class = &project.classes[m];
             let creatable = coclass_flags(&class.kind) & TYPEFLAG_CANCREATE != 0;
-            let lost_creation = could_create && !project.control_project && !creatable;
+            let lost_creation = could_create && !earlier.unmarked && !creatable;
             let direct = !lost_creation && ((coclass && !reading.event) || reading.class_like);
             match &old.kind {
                 EarlierKind::DispatchInterface(found) if reading.event => {
@@ -410,7 +454,7 @@ pub(super) fn match_type_names<'e, 'p>(
             }
         }
 
-        let record = matches!(old.kind, EarlierKind::Record(_));
+        let record = matches!(old.kind, EarlierKind::Record(_) | EarlierKind::BrokenRecord(_));
         let enumeration = matches!(old.kind, EarlierKind::Enum(_));
         if !matched && (record || enumeration) {
             if let Some(found) = user_type(input, reading.name, record) {
@@ -423,7 +467,7 @@ pub(super) fn match_type_names<'e, 'p>(
         let reported = !matched
             && (!reading.class_like
                 || coclass
-                || (project.control_project
+                || (earlier.unmarked
                     && matches!(old.kind, EarlierKind::DispatchInterface(_))
                     && !reading.underscored));
         let lost_global = old.flags & TYPEFLAG_APPOBJECT != 0 && !global;
@@ -456,8 +500,9 @@ pub(super) fn match_type_names<'e, 'p>(
     let expected: usize = project
         .classes
         .iter()
-        .filter(|class| is_public(&class.kind))
-        .map(|class| 2 + usize::from(class.events.is_some()) + class.types.len())
+        .zip(raises)
+        .filter(|(class, _)| is_public(&class.kind))
+        .map(|(class, &raises)| 2 + usize::from(raises) + class.types.len())
         .sum();
     let new_minor_version = earlier.types.len() - hidden_aliases != expected;
     Ok((Matching { classes, user_types, new_minor_version }, contents))

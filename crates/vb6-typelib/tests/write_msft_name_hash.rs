@@ -28,7 +28,11 @@ fn each_locale_folds_the_same_bytes_by_its_own_rules() {
     ];
     for (locale, hash) in expected {
         assert_eq!(name_hash_ansi(name, locale), hash, "{locale:#x}");
-        assert_eq!(name_hash("Name_Wy/é", locale, WINDOWS_1252), hash, "{locale:#x}");
+        assert_eq!(
+            name_hash("Name_Wy/é", locale, WINDOWS_1252),
+            hash,
+            "{locale:#x}"
+        );
     }
 }
 
@@ -38,7 +42,10 @@ fn case_is_dropped_and_the_name_ends_at_a_zero() {
     assert_eq!(name_hash_ansi(b"IDispatch", 0x409), 0x0010_83d9);
     assert_eq!(name_hash_ansi(b"idispatch", 0x409), 0x0010_83d9);
     assert_eq!(name_hash_ansi(b"IDispatch\0more", 0x409), 0x0010_83d9);
-    assert_eq!(name_hash("IDispatch\0more", 0x409, WINDOWS_1252), 0x0010_83d9);
+    assert_eq!(
+        name_hash("IDispatch\0more", 0x409, WINDOWS_1252),
+        0x0010_83d9
+    );
     assert_eq!(name_hash_ansi(b"stdole", 0x409), 0x0010_6093);
 }
 

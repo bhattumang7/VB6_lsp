@@ -37,7 +37,17 @@ fn old_record(fields: Vec<(&str, ProjectType)>) -> EarlierKind {
 }
 
 fn library(types: Vec<EarlierType>) -> EarlierLibrary {
-    EarlierLibrary { name: "Lib".into(), types }
+    EarlierLibrary { name: "Lib".into(), unmarked: false, types }
+}
+
+/// The result for an earlier library that lacks the mark of the tool that makes components.
+fn run_unmarked(project: &Project, types: Vec<EarlierType>) -> Result<Matching, CompatibilityError> {
+    let input = CompatibilityInput {
+        project,
+        module_types: &[],
+        imported_interface_name: &|_| "IOutside".to_string(),
+    };
+    match_earlier_types(&input, &EarlierLibrary { unmarked: true, ..library(types) })
 }
 
 fn run_with(
@@ -161,10 +171,9 @@ fn creation_may_be_added() {
 }
 
 #[test]
-fn a_control_project_does_not_hold_a_class_to_creation() {
-    let mut control = project(vec![widget(Instancing::PublicNotCreatable)]);
-    control.control_project = true;
-    let matched = run(&control, plain_pair(CANCREATE)).unwrap();
+fn an_unmarked_library_does_not_hold_a_class_to_creation() {
+    let project = project(vec![widget(Instancing::PublicNotCreatable)]);
+    let matched = run_unmarked(&project, plain_pair(CANCREATE)).unwrap();
     assert_eq!(matched.classes[0].coclass, Some((1, guid(0x10))));
 }
 
@@ -212,13 +221,11 @@ fn an_events_interface_needs_its_recorded_source_ids() {
 }
 
 #[test]
-fn an_unhidden_interface_of_a_control_project_that_is_gone_is_reported() {
+fn an_unhidden_interface_of_an_unmarked_library_that_is_gone_is_reported() {
     let types = vec![earlier("_Widget", 0, 0x20, EarlierKind::DispatchInterface(EarlierDispatch::default()))];
     assert_eq!(run(&project(vec![]), types), broken(Incompatibility::MissingInterface { name: "_Widget".into() }));
-    let mut control = project(vec![]);
-    control.control_project = true;
     let types = vec![earlier("Widget", 0, 0x20, EarlierKind::DispatchInterface(EarlierDispatch::default()))];
-    assert_eq!(run(&control, types), broken(Incompatibility::MissingClass { name: "Widget".into() }));
+    assert_eq!(run_unmarked(&project(vec![]), types), broken(Incompatibility::MissingClass { name: "Widget".into() }));
 }
 
 #[test]
@@ -274,6 +281,7 @@ fn imported() -> NamedType {
         file: "outside.dll".into(),
         type_guid: guid(0x501),
         kind: ImportedKind::Interface,
+        shape: Default::default(),
     })
 }
 
@@ -322,22 +330,15 @@ fn a_creatable_module_that_is_not_published_is_reported_as_now_creatable() {
 }
 
 #[test]
-fn a_control_project_matches_an_unhidden_interface_without_an_underscore() {
-    let mut control = project(vec![widget(Instancing::MultiUse)]);
-    control.control_project = true;
+fn an_unmarked_library_matches_an_unhidden_interface_without_an_underscore() {
+    let project = project(vec![widget(Instancing::MultiUse)]);
     let types = vec![earlier("Widget", 0, 0x20, EarlierKind::DispatchInterface(EarlierDispatch::default()))];
-    let matched = run(&control, types).unwrap();
+    let matched = run_unmarked(&project, types).unwrap();
     assert_eq!(matched.classes[0].interface, Some((0, guid(0x20))));
 }
 
 /// The result for a library of one declaration, continued by one declaration outside object
 /// modules. The library then holds as many types as expected: none.
-fn continued(old: EarlierKind, new: UserType) -> Result<bool, CompatibilityError> {
-    let none = project(vec![]);
-    let name = new.name.clone();
-    run_with(&none, &[new], vec![earlier(&name, 0, 1, old)]).map(|matched| matched.new_minor_version)
-}
-
 fn incompatible<T>(what: Incompatibility) -> Result<T, CompatibilityError> {
     Err(CompatibilityError::Incompatible(what))
 }
@@ -345,12 +346,11 @@ fn incompatible<T>(what: Incompatibility) -> Result<T, CompatibilityError> {
 #[test]
 fn an_enumeration_keeps_its_constants_and_their_values() {
     let old = || old_enum(&[("Red", 1), ("Green", 2)]);
-    let now = |constants: &[(&str, i32)]| continued(old(), enum_type("Colour", constants));
+    let now = |constants: &[(&str, i32)]| with_type(old(), "Colour", enum_type("Colour", constants));
     let changed = || incompatible(Incompatibility::EnumChanged { name: "Colour".into() });
 
-    // The one library type is more than the none expected, with or without new constants.
-    assert_eq!(now(&[("Red", 1), ("Green", 2)]), Ok(true));
-    assert_eq!(now(&[("GREEN", 2), ("red", 1)]), Ok(true));
+    assert_eq!(now(&[("Red", 1), ("Green", 2)]), Ok(false));
+    assert_eq!(now(&[("GREEN", 2), ("red", 1)]), Ok(false));
     assert_eq!(now(&[("Red", 1), ("Green", 3)]), changed());
     assert_eq!(now(&[("Red", 1), ("Blue", 2)]), changed());
     assert_eq!(now(&[("Red", 1)]), changed());
@@ -376,6 +376,51 @@ fn an_enumeration_with_more_constants_calls_for_a_new_minor_version() {
     let more = enum_type("Colour", &[("Blue", 0), ("Red", 1)]);
     assert_eq!(with_type(old(), "Colour", same), Ok(false));
     assert_eq!(with_type(old(), "Colour", more), Ok(true));
+}
+
+#[test]
+fn what_an_enum_or_record_outside_object_modules_holds_is_not_compared() {
+    let outside = [enum_type("Colour", &[("Blue", 7)]), record_type("Point", vec![])];
+    let types = vec![
+        earlier("Colour", 0, 1, old_enum(&[("Red", 1)])),
+        earlier("Point", 0, 2, EarlierKind::BrokenRecord(MissingType::Library)),
+    ];
+    let matched = run_with(&project(vec![]), &outside, types).unwrap();
+    assert_eq!(
+        matched,
+        Matching {
+            classes: vec![],
+            user_types: vec![
+                UserTypeMatch { name: "Colour".into(), earlier: 0 },
+                UserTypeMatch { name: "Point".into(), earlier: 1 },
+            ],
+            // Neither is among the types the project is expected to publish.
+            new_minor_version: true,
+        }
+    );
+}
+
+#[test]
+fn a_record_with_a_field_of_a_missing_type_reports_what_is_missing() {
+    for missing in [MissingType::Library, MissingType::Type] {
+        let found = with_type(EarlierKind::BrokenRecord(missing), "Point", record_type("Point", vec![]));
+        assert_eq!(found, Err(CompatibilityError::UnresolvedFieldType(missing)));
+    }
+}
+
+#[test]
+fn each_failure_has_the_number_a_command_line_make_reports() {
+    let changed = Incompatibility::MissingClass { name: "Widget".into() };
+    let numbers = [
+        CompatibilityError::Incompatible(changed),
+        CompatibilityError::MissingInformation,
+        CompatibilityError::BadImplementsReference,
+        CompatibilityError::UnresolvedReference,
+        CompatibilityError::UnresolvedFieldType(MissingType::Library),
+        CompatibilityError::UnresolvedFieldType(MissingType::Type),
+    ]
+    .map(|error| error.number());
+    assert_eq!(numbers, [0x800a_c457, 0x800a_9da6, 0x800a_9db5, 0x800a_9db6, 0x800a_0030, 0x800a_9db3]);
 }
 
 #[test]
@@ -408,6 +453,10 @@ fn named_types_are_the_same_by_name_in_the_project_and_by_id_outside_it() {
     let moved = ImportedType { file: "p.tlb".into(), ..outside.clone() };
     let other = ImportedType { type_guid: guid(0x999), ..outside.clone() };
     assert!(same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(moved.clone())));
+    // Another version of the library, in which the type is laid out differently.
+    let mut later = ImportedType { major: outside.major + 1, minor: outside.minor + 1, ..outside.clone() };
+    later.shape.size += 4;
+    assert!(same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(later)));
     assert!(!same_named_type(&NamedType::Imported(outside.clone()), &NamedType::Imported(other.clone())));
     assert!(same_named_type(&NamedType::ObjectAlias(outside.clone()), &NamedType::ObjectAlias(moved)));
     assert!(!same_named_type(&NamedType::ObjectAlias(outside), &NamedType::ObjectAlias(other)));

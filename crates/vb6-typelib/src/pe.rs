@@ -45,74 +45,109 @@ pub fn type_library_bytes(data: &[u8], index: Option<u32>) -> Result<&[u8], Loca
     if data.get(..4) == Some(MSFT_MAGIC) {
         return Ok(data);
     }
-    if data.get(..2) != Some(b"MZ") {
-        return Err(LocateError::NotAnImage);
-    }
-    let pe = u32_at(data, 0x3C).ok_or(LocateError::Damaged("DOS header"))? as usize;
-    if data.get(pe..pe + 4) != Some(b"PE\0\0") {
-        return Err(LocateError::NotAnImage);
-    }
-    let coff = pe + 4;
-    let section_count = u16_at(data, coff + 2).ok_or(LocateError::Damaged("file header"))? as usize;
-    let optional_size = u16_at(data, coff + 16).ok_or(LocateError::Damaged("file header"))? as usize;
-    let optional = coff + 20;
-    let directories = match u16_at(data, optional) {
-        Some(0x10b) => optional + 96,
-        Some(0x20b) => optional + 112,
-        _ => return Err(LocateError::Damaged("optional header")),
-    };
-    let resource_rva = u32_at(data, directories + 2 * 8).ok_or(LocateError::Damaged("data directories"))?;
-    if resource_rva == 0 {
-        return Err(LocateError::NoTypeLibrary);
-    }
-    let table = optional + optional_size;
-    let mut sections = Vec::with_capacity(section_count);
-    for i in 0..section_count {
-        let at = table + i * 40;
-        sections.push(Section {
-            virtual_size: u32_at(data, at + 8).ok_or(LocateError::Damaged("section table"))?,
-            virtual_address: u32_at(data, at + 12).ok_or(LocateError::Damaged("section table"))?,
-            raw_size: u32_at(data, at + 16).ok_or(LocateError::Damaged("section table"))?,
-            raw_offset: u32_at(data, at + 20).ok_or(LocateError::Damaged("section table"))?,
-        });
-    }
-    let file_offset = |rva: u32| -> Option<usize> {
-        sections.iter().find_map(|s| {
-            let span = s.virtual_size.max(s.raw_size);
-            (rva >= s.virtual_address && rva - s.virtual_address < span)
-                .then(|| s.raw_offset as usize + (rva - s.virtual_address) as usize)
-        })
-    };
-    let root = file_offset(resource_rva).ok_or(LocateError::Damaged("resource directory"))?;
-
+    let resources = Resources::of(data)?.ok_or(LocateError::NoTypeLibrary)?;
     // Level 1: resource type. `TYPELIB` is named.
-    let type_entry = directory_entries(data, root, root)?
+    let type_entry = resources
+        .types()?
         .into_iter()
         .find(|e| e.name.as_deref() == Some("TYPELIB"))
         .ok_or(LocateError::NoTypeLibrary)?;
     // Level 2: resource name or id; level 3: language.
-    let names = directory_entries(data, root, root + type_entry.target as usize)?;
+    let names = resources.entries(type_entry.target)?;
     let wanted = index.filter(|&i| i != 0).unwrap_or(1);
     let chosen = names
         .iter()
         .find(|e| e.name.is_none() && e.id == wanted)
         .or(if index.is_none() { names.first() } else { None })
         .ok_or(LocateError::NoTypeLibrary)?;
-    let languages = directory_entries(data, root, root + chosen.target as usize)?;
-    let leaf = languages.first().ok_or(LocateError::NoTypeLibrary)?;
-    let entry = root + leaf.target as usize;
-    let rva = u32_at(data, entry).ok_or(LocateError::Damaged("resource data entry"))?;
-    let size = u32_at(data, entry + 4).ok_or(LocateError::Damaged("resource data entry"))? as usize;
-    let start = file_offset(rva).ok_or(LocateError::Damaged("resource data"))?;
+    let (start, size) = resources.first_language(chosen.target)?.ok_or(LocateError::NoTypeLibrary)?;
     data.get(start..start.checked_add(size).ok_or(LocateError::Damaged("resource data"))?)
         .ok_or(LocateError::Damaged("resource data"))
 }
 
-struct Entry {
-    id: u32,
-    name: Option<String>,
+/// The resource directory of a PE image.
+pub(crate) struct Resources<'d> {
+    data: &'d [u8],
+    /// File offset of the resource section's directory.
+    root: usize,
+    sections: Vec<Section>,
+}
+
+impl<'d> Resources<'d> {
+    /// `None` when the image has no resources.
+    pub(crate) fn of(data: &'d [u8]) -> Result<Option<Self>, LocateError> {
+        if data.get(..2) != Some(b"MZ") {
+            return Err(LocateError::NotAnImage);
+        }
+        let pe = u32_at(data, 0x3C).ok_or(LocateError::Damaged("DOS header"))? as usize;
+        if data.get(pe..pe + 4) != Some(b"PE\0\0") {
+            return Err(LocateError::NotAnImage);
+        }
+        let coff = pe + 4;
+        let section_count = u16_at(data, coff + 2).ok_or(LocateError::Damaged("file header"))? as usize;
+        let optional_size = u16_at(data, coff + 16).ok_or(LocateError::Damaged("file header"))? as usize;
+        let optional = coff + 20;
+        let directories = match u16_at(data, optional) {
+            Some(0x10b) => optional + 96,
+            Some(0x20b) => optional + 112,
+            _ => return Err(LocateError::Damaged("optional header")),
+        };
+        let resource_rva = u32_at(data, directories + 2 * 8).ok_or(LocateError::Damaged("data directories"))?;
+        if resource_rva == 0 {
+            return Ok(None);
+        }
+        let table = optional + optional_size;
+        let mut sections = Vec::with_capacity(section_count);
+        for i in 0..section_count {
+            let at = table + i * 40;
+            sections.push(Section {
+                virtual_size: u32_at(data, at + 8).ok_or(LocateError::Damaged("section table"))?,
+                virtual_address: u32_at(data, at + 12).ok_or(LocateError::Damaged("section table"))?,
+                raw_size: u32_at(data, at + 16).ok_or(LocateError::Damaged("section table"))?,
+                raw_offset: u32_at(data, at + 20).ok_or(LocateError::Damaged("section table"))?,
+            });
+        }
+        let mut found = Resources { data, root: 0, sections };
+        found.root = found.file_offset(resource_rva).ok_or(LocateError::Damaged("resource directory"))?;
+        Ok(Some(found))
+    }
+
+    fn file_offset(&self, rva: u32) -> Option<usize> {
+        self.sections.iter().find_map(|s| {
+            let span = s.virtual_size.max(s.raw_size);
+            (rva >= s.virtual_address && rva - s.virtual_address < span)
+                .then(|| s.raw_offset as usize + (rva - s.virtual_address) as usize)
+        })
+    }
+
+    /// The resource types.
+    pub(crate) fn types(&self) -> Result<Vec<Entry>, LocateError> {
+        directory_entries(self.data, self.root, self.root)
+    }
+
+    /// The entries of the subdirectory an entry leads to.
+    pub(crate) fn entries(&self, target: u32) -> Result<Vec<Entry>, LocateError> {
+        directory_entries(self.data, self.root, self.root + target as usize)
+    }
+
+    /// The file offset and size of the first language of the resource at `target`.
+    pub(crate) fn first_language(&self, target: u32) -> Result<Option<(usize, usize)>, LocateError> {
+        let Some(leaf) = self.entries(target)?.into_iter().next() else {
+            return Ok(None);
+        };
+        let entry = self.root + leaf.target as usize;
+        let rva = u32_at(self.data, entry).ok_or(LocateError::Damaged("resource data entry"))?;
+        let size = u32_at(self.data, entry + 4).ok_or(LocateError::Damaged("resource data entry"))? as usize;
+        let start = self.file_offset(rva).ok_or(LocateError::Damaged("resource data"))?;
+        Ok(Some((start, size)))
+    }
+}
+
+pub(crate) struct Entry {
+    pub(crate) id: u32,
+    pub(crate) name: Option<String>,
     /// Offset from the start of the resource section: a subdirectory, or (for a leaf) a data entry.
-    target: u32,
+    pub(crate) target: u32,
 }
 
 /// The entries of the resource directory at `at`; `root` is the start of the resource section.

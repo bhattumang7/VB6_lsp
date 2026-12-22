@@ -58,7 +58,7 @@ fn names_of(member: &Member) -> Vec<String> {
 }
 
 /// A member as a dispatch interface of events declares it.
-fn as_event(member: &Member) -> Member {
+pub(super) fn as_event(member: &Member) -> Member {
     let mut event = member.clone();
     event.kind = FunctionKind::Dispatch;
     event.result.flags &= !PARAMFLAG_FRETVAL;
@@ -193,9 +193,11 @@ impl Builder<'_> {
             let mut member = procedure.member.clone();
             member.kind = FunctionKind::PureVirtual;
             let mut names = names_of(&member);
-            // The result of a procedure has no name.
+            // The result of a procedure has an empty name, which is no name.
             if member.params.last().is_some_and(|p| p.1.flags & PARAMFLAG_FRETVAL != 0) {
-                names.truncate(member.params.len());
+                if let Some(result) = names.get_mut(member.params.len()) {
+                    result.clear();
+                }
             }
             self.add_function(ty, next, &member, names)?;
             next += 1;

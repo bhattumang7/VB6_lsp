@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use super::members::{holds_objects, is_object_type, is_variant, variable_accessors, VariableList};
+use super::members::{as_event, holds_objects, is_object_type, is_variant, variable_accessors, VariableList};
 use super::*;
 
 const PARAMFLAG_FIN: u16 = 0x1;
@@ -476,8 +476,9 @@ pub fn continued_signatures(
     let matched = match_members(interface, MemberSet::Interface, &earlier.interface, &current, same_named)
         .map_err(ContinueError::Compatibility)?;
 
-    let current: Vec<CurrentMember> = draft
-        .events
+    // Earlier events are read from a dispatch interface, so the current ones take that form too.
+    let as_published: Vec<Member> = draft.events.iter().map(as_event).collect();
+    let current: Vec<CurrentMember> = as_published
         .iter()
         .zip(events)
         .map(|(member, declaration)| {

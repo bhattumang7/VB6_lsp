@@ -303,7 +303,7 @@ impl Reader<'_, '_> {
             let (type_name, by_ref) = self.param_type(p.datatype());
             let optional = flags & PARAMFLAG_FOPT != 0;
             let default = if flags & PARAMFLAG_FHASDEFAULT != 0 {
-                f.default_value_offset(i).and_then(|o| self.default_constant(o)).and_then(|v| default_text(&v))
+                f.default_value_offset(i).and_then(|o| default_constant(self.lib, o)).and_then(|v| default_text(&v))
             } else {
                 None
             };
@@ -389,22 +389,6 @@ impl Reader<'_, '_> {
         names
     }
 
-    /// The value of a parameter default, when it is one the system would read. A value packed
-    /// into its own field keeps the bits of its type in the low 26 bits.
-    fn default_constant<'v>(&'v self, offs_value: i32) -> Option<ConstValue<'v>> {
-        if offs_value < 0 {
-            let vt = (((offs_value as u32) & 0x7C00_0000) >> 26) as u16;
-            let bits = (offs_value as u32) & 0x03FF_FFFF;
-            match vt {
-                4 => return Some(ConstValue::R4(f32::from_bits(bits))),
-                5 => return Some(ConstValue::R8(f64::from_bits(bits as u64))),
-                _ if !INLINE_VTS.contains(&vt) => return None,
-                _ => {}
-            }
-        }
-        self.lib.const_value(offs_value)
-    }
-
     fn variable(
         &self,
         ti: &TypeInfoEntry<'_>,
@@ -431,6 +415,22 @@ impl Reader<'_, '_> {
             value,
         }
     }
+}
+
+/// The value of a parameter default, when it is one the system would read. A value packed
+/// into its own field keeps the bits of its type in the low 26 bits.
+pub(crate) fn default_constant<'v>(lib: &'v TypeLib<'_>, offs_value: i32) -> Option<ConstValue<'v>> {
+    if offs_value < 0 {
+        let vt = (((offs_value as u32) & 0x7C00_0000) >> 26) as u16;
+        let bits = (offs_value as u32) & 0x03FF_FFFF;
+        match vt {
+            4 => return Some(ConstValue::R4(f32::from_bits(bits))),
+            5 => return Some(ConstValue::R8(f64::from_bits(bits as u64))),
+            _ if !INLINE_VTS.contains(&vt) => return None,
+            _ => {}
+        }
+    }
+    lib.const_value(offs_value)
 }
 
 /// The integer a constant's value holds, when it holds one.
