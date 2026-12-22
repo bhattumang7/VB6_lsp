@@ -323,10 +323,12 @@ fn lower_binop_assign(
     let stmt = assign_node(&mut ea, r, operation);
     let body = block_node(&mut ea, vec![stmt]);
 
-    let types = match result_type {
-        Some(ty) => types_of(&[(operation, ty)]),
-        None => HashMap::new(),
-    };
+    let types = types_of(&[
+        (a, locals[0].vba_type.clone()),
+        (b, locals[1].vba_type.clone()),
+        // A comparison's result is a `Boolean`.
+        (operation, result_type.unwrap_or(VbaType::Boolean)),
+    ]);
     let module = BoundModule {
         procs: vec![make_proc(locals, vec![], body)],
         resolutions: resolutions_of(&[(a, local(0)), (b, local(1)), (r, local(2))]),
@@ -353,6 +355,7 @@ fn lower_read_into_long_local(
         procs: vec![make_proc(vec![long_var(1)], params, body)],
         module_vars,
         resolutions: resolutions_of(&[(p, source_res), (r, local(0))]),
+        types: types_of(&[(p, VbaType::Long)]),
         ..BoundModule::default()
     };
     lower_ok(&module, &ea)
@@ -365,8 +368,10 @@ fn lower_udt_field(store: bool) -> Vec<u8> {
     let t = name_ref(&mut ea, 0);
     let field_x = member_access_node(&mut ea, t, 10 /* sym for X */);
     let mut resolutions = vec![(t, local(0))];
+    let mut types = vec![(field_x, VbaType::Long)];
     let (stmt, locals) = if store {
         let one = int_lit_node(&mut ea, 1);
+        types.push((one, VbaType::Integer));
         (assign_node(&mut ea, field_x, one), vec![udt_var(0, 100)])
     } else {
         let y = name_ref(&mut ea, 1);
@@ -379,7 +384,7 @@ fn lower_udt_field(store: bool) -> Vec<u8> {
         procs: vec![make_proc(locals, vec![], body)],
         type_decls: vec![point_type_decl(100, 10, 11)],
         resolutions: resolutions_of(&resolutions),
-        types: types_of(&[(field_x, VbaType::Long)]),
+        types: types_of(&types),
         ..BoundModule::default()
     };
     lower_ok(&module, &ea)
@@ -475,6 +480,7 @@ fn lower_two_sequential_assigns() {
         procs: vec![make_proc(vec![long_var(0), long_var(1)], vec![], body)],
         // b = a: load a (local 0), store b (local 1); a = b: load b (local 1), store a (local 0)
         resolutions: resolutions_of(&[(a0, local(0)), (b0, local(1)), (b1, local(1)), (a1, local(0))]),
+        types: types_of(&[(a0, VbaType::Long), (b1, VbaType::Long)]),
         ..BoundModule::default()
     };
 
@@ -581,7 +587,11 @@ fn class_field_store_then_load_exact_bytes() {
             (field_f_load.0, resolved_f),
         ]),
         resolutions: resolutions_of(&[(o, local(0)), (o2, local(0)), (x, local(1))]),
-        types: types_of(&[(field_f_store, VbaType::Long), (field_f_load, VbaType::Long)]),
+        types: types_of(&[
+            (field_f_store, VbaType::Long),
+            (field_f_load, VbaType::Long),
+            (one, VbaType::Integer),
+        ]),
         ..BoundModule::default()
     };
 

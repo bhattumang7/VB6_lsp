@@ -1048,9 +1048,9 @@ impl<'a> Emitter<'a> {
     }
 
     /// Call site. Assemble a `CallDescriptor` from the bound call node and
-    /// dispatch to `emit_call`. The convention kind and by-reference mode are
+    /// dispatch to `emit_call`. The convention kind and callee symbol kind are
     /// resolved by the binder and carried on the node: `word[2]` = kind,
-    /// `word[3]` = byref. The remaining fields mirror the call node — `word[0]`
+    /// `word[3]` = callee symbol kind. The remaining fields mirror the call node — `word[0]`
     /// type/region, `word[1]` flags, `word[5]` arg list, `word[6]` callee,
     /// `word[7]` low half the member-dispatch id, `word[8]` the callee's type
     /// descriptor (resolved to a size only when the dispatch record asks for
@@ -1059,7 +1059,7 @@ impl<'a> Emitter<'a> {
     fn op_call_site(&mut self, n: &RawNode, context: u32) -> Step {
         let desc = CallDescriptor {
             kind: n.w[2] as i32,
-            byref: n.w[3] as i32,
+            symbol_kind: n.w[3] as i32,
             flags: n.w[1],
             node_word0: n.w[0],
             callee: NodeRef(n.w[6]),

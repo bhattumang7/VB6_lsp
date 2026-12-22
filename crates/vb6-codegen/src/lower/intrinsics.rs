@@ -107,8 +107,10 @@ fn emit_coerced_expr_bytes(
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
-    let root = lower_expr_coerced(ctx, expr, expr_arena, &mut arena, coerce)?;
-    let root = coerce_assign_value(ctx, expr, root, coerce, &mut arena);
+    let mut root = lower_expr(ctx, expr, expr_arena, &mut arena)?;
+    if let Some(tag) = coerce {
+        root = coerce_assign_value(ctx, expr, root, tag, &mut arena)?;
+    }
     let mut emitter = Emitter::new(&arena);
     // An argument goes on the stack. A floating-point literal is pushed there
     // directly; any other floating-point value is computed on the FPU and then
@@ -210,7 +212,7 @@ fn build_byval_call_arg(
         emit_sized_value_load(static_var_size(ty), off, &mut buf);
         return Ok(buf);
     }
-    let coerce = pty.and_then(vba_type_to_node_tag);
+    let coerce = pty.and_then(conversion_tag);
     emit_coerced_expr_bytes(ctx, arg, coerce, pty, expr_arena)
 }
 
@@ -291,8 +293,11 @@ pub(super) fn lower_class_method_call(
     let (stage_slot, _buckets, result_slot) =
         bucket_method_call_slots(&plan.params, &needs_staging, result_ctx)?;
 
-    let result_temp = result_slot.map(|(ctx_, idx)| {
-        let off = ctx.class_member_slot(ctx_, idx);
+    // The temporaries are created in parameter order, the result's last.
+    let arg_temps: Vec<Option<i16>> =
+        stage_slot.iter().map(|slot| slot.map(|(ctx_, _)| ctx.take_temp(ctx_, true))).collect();
+    let result_temp = result_slot.map(|(ctx_, _)| {
+        let off = ctx.take_temp(ctx_, true);
         out.push(0x04);
         out.extend_from_slice(&off.to_le_bytes());
         off
@@ -308,7 +313,7 @@ pub(super) fn lower_class_method_call(
             ty,
             by_val: *by_val,
             needs_staging: needs_staging[i],
-            stage_slot: stage_slot[i],
+            temp: arg_temps[i],
         };
         push_class_arg(ctx, expr_arena, &arg, &mut releases, out)?;
     }
@@ -374,7 +379,8 @@ struct ClassArg<'a> {
     ty: &'a VbaType,
     by_val: bool,
     needs_staging: bool,
-    stage_slot: Option<(usize, usize)>,
+    /// The temporary the argument is staged through.
+    temp: Option<i16>,
 }
 
 /// Temps awaiting release after a class-member call.
@@ -503,7 +509,7 @@ fn push_class_arg(
     {
         return Ok(());
     }
-    let coerce = vba_type_to_node_tag(arg.ty);
+    let coerce = conversion_tag(arg.ty);
     out.extend(emit_coerced_expr_bytes(ctx, arg.node, coerce, None, expr_arena)?);
 
     if !arg.needs_staging {
@@ -511,7 +517,7 @@ fn push_class_arg(
         // value directly — no staging.
         return Ok(());
     }
-    emit_arg_stage_store(ctx, arg, releases, out);
+    emit_arg_stage_store(arg, releases, out);
     Ok(())
 }
 
@@ -553,8 +559,7 @@ fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Code) -> Result<(), 
     let src_off = arg_var_offset(ctx, arg.node).ok_or(LowerError::UnsupportedNode)?;
     out.push(0x04);
     out.extend_from_slice(&src_off.to_le_bytes());
-    let (arg_ctx, arg_idx) = arg.stage_slot.expect("Array args always need staging");
-    let temp_off = ctx.class_member_slot(arg_ctx, arg_idx);
+    let temp_off = arg.temp.expect("Array args always need staging");
     out.push(0x59);
     out.extend_from_slice(&temp_off.to_le_bytes());
     Ok(())
@@ -583,8 +588,7 @@ fn push_lazy_object_arg(
     out.extend_from_slice(&src_off.to_le_bytes());
     out.push(0x56);
     out.push_constant(Constant::ClassDescriptor(src_class));
-    let (arg_ctx, arg_idx) = arg.stage_slot.expect("Object args always need staging");
-    let temp_off = ctx.class_member_slot(arg_ctx, arg_idx);
+    let temp_off = arg.temp.expect("Object args always need staging");
     if arg.by_val {
         // The loaded value feeds the same `fd 9c` staging store as any other
         // ByVal Object argument — only the value computation differs, not the
@@ -610,13 +614,11 @@ fn push_lazy_object_arg(
 
 /// Store a computed argument value into its staging temp, by type.
 fn emit_arg_stage_store(
-    ctx: &LowerCtx,
     arg: &ClassArg,
     releases: &mut ClassArgReleases,
     out: &mut Code,
 ) {
-    let (arg_ctx, arg_idx) = arg.stage_slot.expect("needs_staging implies a stage slot");
-    let temp_off = ctx.class_member_slot(arg_ctx, arg_idx);
+    let temp_off = arg.temp.expect("needs_staging implies a temporary");
     match arg.ty {
         // No release afterward: unlike the `As New`-class-typed-source
         // lazy-fetch shape, a plain `Object`-typed variable's staged value
@@ -774,22 +776,18 @@ pub(super) fn emit_rtc_string_call(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(i16, Vec<i16>), LowerError> {
-    let sig = match ctx.module.builtins.get(&call_id.0) {
-        Some(BuiltinCall::RtcString { args }) => args.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
-    };
-    let base = reserve_rtc_temps(ctx, &sig);
-    emit_rtc_string_call_at(ctx, call_id, base, expr_arena, out)
+    emit_rtc_string_call_at(ctx, call_id, None, expr_arena, out)
 }
 
-/// Emit a String-returning runtime call using temps pre-reserved at slot `base`
-/// (relative to `string_rtc_base`). Leaves nothing on the stack. Returns
+/// Emit a String-returning runtime call, using the temporaries already taken for
+/// it (see [`reserve_rtc_temps`]) or taking them after those the arguments
+/// themselves need. Leaves nothing on the stack. Returns
 /// `(result_temp, variant_temps_to_free)` — the owned variant temps (any
 /// Missing-variant temps and the result temp), in allocation order.
 pub(super) fn emit_rtc_string_call_at(
     ctx: &LowerCtx,
     call_id: NodeId,
-    base: usize,
+    reserved: Option<&[i16]>,
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(i16, Vec<i16>), LowerError> {
@@ -812,9 +810,27 @@ pub(super) fn emit_rtc_string_call_at(
     if arg_ids.len() != supplied {
         return Err(LowerError::UnsupportedNode);
     }
-    let n_temps = runtime_call_temp_count(&sig) - 1;
-    let base = ctx.string_rtc_base + base;
-    let result_temp = ctx.local_slots[base + n_temps].frame_offset;
+    // Every argument is evaluated before any of them is converted for the call.
+    let mut arg_values: Vec<Code> = Vec::with_capacity(arg_ids.len());
+    for (mode, &arg) in sig.iter().filter(|a| !matches!(a, RtcArg::MissingVariant)).zip(&arg_ids) {
+        let mut value = Code::new();
+        if let RtcArg::ByVal(ty) = mode {
+            let mut a = NodeArena::new();
+            let mut root = lower_expr(ctx, arg, expr_arena, &mut a)?;
+            if let Some(tag) = conversion_tag(ty) {
+                root = coerce_assign_value(ctx, arg, root, tag, &mut a)?;
+            }
+            let mut em = Emitter::new(&a);
+            em.emit_expr(root, 2);
+            value.append(&em.into_code());
+        }
+        arg_values.push(value);
+    }
+    let temps = match reserved {
+        Some(temps) => temps.to_vec(),
+        None => reserve_rtc_temps(ctx, &sig),
+    };
+    let result_temp = *temps.last().ok_or(LowerError::UnsupportedNode)?;
 
     let mut pushes: Vec<Code> = Vec::with_capacity(sig.len());
     let mut arg_bytes: u16 = 0;
@@ -825,21 +841,14 @@ pub(super) fn emit_rtc_string_call_at(
         let mut p = Code::new();
         match mode {
             RtcArg::ByVal(ty) => {
-                let arg = arg_ids[arg_cursor];
+                p.append(&arg_values[arg_cursor]);
                 arg_cursor += 1;
-                let coerce = vba_type_to_node_tag(ty);
-                let mut a = NodeArena::new();
-                let root = lower_expr_coerced(ctx, arg, expr_arena, &mut a, coerce)?;
-                let root = coerce_assign_value(ctx, arg, root, coerce, &mut a);
-                let mut em = Emitter::new(&a);
-                em.emit_expr(root, 2);
-                p.append(&em.into_code());
                 arg_bytes += call_arg_bytes(ty);
             }
             RtcArg::Boxed => {
                 let arg = arg_ids[arg_cursor];
                 arg_cursor += 1;
-                let temp = ctx.local_slots[base + slot_k].frame_offset;
+                let temp = temps[slot_k];
                 slot_k += 1;
                 let src = arg_var_offset(ctx, arg).ok_or(LowerError::UnsupportedNode)?;
                 let arg_ty = ctx.module.types.get(&arg.0).ok_or(LowerError::UnsupportedNode)?;
@@ -853,7 +862,7 @@ pub(super) fn emit_rtc_string_call_at(
             }
             RtcArg::MissingVariant => {
                 slot_k += 1;
-                let temp = ctx.local_slots[base + slot_k].frame_offset;
+                let temp = temps[slot_k];
                 slot_k += 1;
                 missing_temps.push(temp);
                 p.push(0x27);
@@ -889,13 +898,13 @@ pub(super) fn emit_rtc_string_call_at(
 pub(super) fn materialize_owned_concat_operand(
     ctx: &LowerCtx,
     op: NodeId,
-    runtime_base: Option<usize>,
+    reserved: Option<&[i16]>,
     expr_arena: &ExprArena,
     out: &mut Code,
     runtime_owned: &mut Vec<i16>,
 ) -> Result<(), LowerError> {
-    if let Some(base) = runtime_base {
-        let (result_temp, free) = emit_rtc_string_call_at(ctx, op, base, expr_arena, out)?;
+    if let Some(temps) = reserved {
+        let (result_temp, free) = emit_rtc_string_call_at(ctx, op, Some(temps), expr_arena, out)?;
         runtime_owned.extend(free);
         out.push(0x04);
         out.extend_from_slice(&result_temp.to_le_bytes());
@@ -903,7 +912,7 @@ pub(super) fn materialize_owned_concat_operand(
     }
     match expr_arena.get(op) {
         ExprNode::Literal { lit: AstLit::Str(s) } => {
-            let temp = alloc_string_rtc_temp(ctx);
+            let temp = ctx.take_temp(10, false);
             out.push(0x3a);
             out.extend_from_slice(&temp.to_le_bytes());
             out.push_constant(Constant::Str(s.to_string()));
@@ -913,7 +922,7 @@ pub(super) fn materialize_owned_concat_operand(
             if matches!(ctx.module.types.get(&op.0), Some(VbaType::String)) =>
         {
             let off = arg_var_offset(ctx, op).ok_or(LowerError::UnsupportedNode)?;
-            let temp = alloc_string_rtc_temp(ctx);
+            let temp = ctx.take_temp(10, false);
             out.push(0x6c);
             out.extend_from_slice(&off.to_le_bytes());
             out.push(0x46);
@@ -944,7 +953,7 @@ pub(super) fn lower_owned_concat(
         return Err(LowerError::UnsupportedNode);
     }
     // Reserve each rtc operand's temps up front, in source order.
-    let runtime_bases: Vec<Option<usize>> = ops
+    let runtime_temps: Vec<Option<Vec<i16>>> = ops
         .iter()
         .map(|&op| match ctx.module.builtins.get(&op.0) {
             Some(BuiltinCall::RtcString { args }) => Some(reserve_rtc_temps(ctx, args)),
@@ -954,10 +963,10 @@ pub(super) fn lower_owned_concat(
 
     let mut runtime_owned: Vec<i16> = Vec::new();
     let mut concat_owned: Vec<i16> = Vec::new();
-    materialize_owned_concat_operand(ctx, ops[0], runtime_bases[0], expr_arena, out, &mut runtime_owned)?;
+    materialize_owned_concat_operand(ctx, ops[0], runtime_temps[0].as_deref(), expr_arena, out, &mut runtime_owned)?;
     for (i, &op) in ops.iter().enumerate().skip(1) {
-        materialize_owned_concat_operand(ctx, op, runtime_bases[i], expr_arena, out, &mut runtime_owned)?;
-        let result = alloc_string_rtc_temp(ctx);
+        materialize_owned_concat_operand(ctx, op, runtime_temps[i].as_deref(), expr_arena, out, &mut runtime_owned)?;
+        let result = ctx.take_temp(10, true);
         concat_owned.push(result);
         out.extend_from_slice(&[0xfb, 0xef]);
         out.extend_from_slice(&result.to_le_bytes());
@@ -990,7 +999,7 @@ pub(super) fn lower_owned_len(
     let (result_temp, free) = emit_rtc_string_call(ctx, arg, expr_arena, out)?;
     out.push(0x04);
     out.extend_from_slice(&result_temp.to_le_bytes());
-    let scratch = alloc_string_rtc_temp(ctx);
+    let scratch = ctx.take_temp(10, false);
     out.extend_from_slice(&[0xfb, 0xeb]);
     out.extend_from_slice(&scratch.to_le_bytes());
     out.extend_from_slice(&[0xfc, 0x22]);
@@ -1017,7 +1026,7 @@ pub(super) fn lower_owned_compare(
     };
     let cmp = owned_string_compare_op(op).ok_or(LowerError::UnsupportedNode)?;
     let ops = [lhs, rhs];
-    let runtime_bases: Vec<Option<usize>> = ops
+    let runtime_temps: Vec<Option<Vec<i16>>> = ops
         .iter()
         .map(|&o| match ctx.module.builtins.get(&o.0) {
             Some(BuiltinCall::RtcString { args }) => Some(reserve_rtc_temps(ctx, args)),
@@ -1026,13 +1035,13 @@ pub(super) fn lower_owned_compare(
         .collect();
     let mut runtime_owned: Vec<i16> = Vec::new();
     for (i, &op_id) in ops.iter().enumerate() {
-        materialize_owned_concat_operand(ctx, op_id, runtime_bases[i], expr_arena, out, &mut runtime_owned)?;
+        materialize_owned_concat_operand(ctx, op_id, runtime_temps[i].as_deref(), expr_arena, out, &mut runtime_owned)?;
         // The owned marker follows the non-owned (plain) operand's materialization.
-        if runtime_bases[i].is_none() {
+        if runtime_temps[i].is_none() {
             out.push(0x5d);
         }
     }
-    let cmp_temp = alloc_string_rtc_temp(ctx);
+    let cmp_temp = ctx.take_temp(10, false);
     // The text form of a comparison follows the binary one by two.
     out.extend_from_slice(&[0xfb, if ctx.compares_text() { cmp + 2 } else { cmp }]);
     out.extend_from_slice(&cmp_temp.to_le_bytes());

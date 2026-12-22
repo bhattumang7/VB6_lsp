@@ -25,7 +25,7 @@ fn frame(result: FrameVariable, parameters_end: i16) -> FrameInfo {
         frame_low: result.offset,
         result: Some(result),
         locals: Vec::new(),
-        unlisted_temporaries: false,
+        temporaries: Vec::new(),
         line_labels: Vec::new(),
         wide_operands: Vec::new(),
     }

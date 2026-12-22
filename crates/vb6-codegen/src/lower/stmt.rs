@@ -47,6 +47,7 @@ pub(super) fn lower_tracked_stmt(
         ctx.line_markers.borrow_mut().push(out.len());
         out.extend_from_slice(&[0x00, 0x00]);
     }
+    ctx.temps.borrow_mut().end_statement();
     lower_stmt(ctx, id, expr_arena, out)
 }
 
@@ -532,7 +533,7 @@ fn lower_on_go(
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, expr, expr_arena, &mut arena)?;
     // The selector is converted to Integer (e.g. Long selector → 0xe4).
-    let root = coerce_operand(ctx, expr, root, Some(6), expr_arena, &mut arena);
+    let root = coerce_assign_value(ctx, expr, root, 6, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
     out.append(&emitter.into_code());
@@ -772,6 +773,8 @@ pub(super) fn lower_do_inner(
             let loop_start = out.len() as u16;
 
             lower_block(ctx, body_id, expr_arena, out)?;
+            // The condition is a statement of its own.
+            ctx.temps.borrow_mut().end_statement();
 
             let cond_bytes = lower_expr_to_bytes(ctx, cond, expr_arena)?;
             out.append(&cond_bytes);
@@ -786,6 +789,8 @@ pub(super) fn lower_do_inner(
             let loop_start = out.len() as u16;
 
             lower_block(ctx, body_id, expr_arena, out)?;
+            // The condition is a statement of its own.
+            ctx.temps.borrow_mut().end_statement();
 
             // `Loop Until cond` = `Loop While Not cond`: negated comparison +
             // BranchTrue back to start (mirrors PostWhile).
@@ -821,7 +826,10 @@ pub(super) fn lower_expr_to_bytes_coerced(
     coerce_tag: Option<u16>,
 ) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
-    let root = lower_expr_coerced(ctx, node_id, expr_arena, &mut arena, coerce_tag)?;
+    let mut root = lower_expr_coerced(ctx, node_id, expr_arena, &mut arena, coerce_tag)?;
+    if let Some(tag) = coerce_tag {
+        root = coerce_assign_value(ctx, node_id, root, tag, &mut arena)?;
+    }
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 0);
     Ok(emitter.into_code())
@@ -837,22 +845,64 @@ pub(super) struct ForParts {
     pub(super) body_id: NodeId,
 }
 
+/// The type class that selects a `For` loop's instructions, or `None` for a type
+/// that cannot count.
+fn for_counter_class(ty: &VbaType) -> Option<usize> {
+    Some(match ty {
+        VbaType::Byte => 0,
+        VbaType::Integer => 1,
+        VbaType::Long => 2,
+        VbaType::Single => 3,
+        VbaType::Double | VbaType::Date => 4,
+        VbaType::Currency => 5,
+        VbaType::Variant => 6,
+        _ => return None,
+    })
+}
+
+/// A start, limit or step value converted to the counter's type.
+fn lower_for_value(
+    ctx: &LowerCtx,
+    value_id: NodeId,
+    tag: u16,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerError> {
+    let mut arena = NodeArena::new();
+    let root = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
+    let root = coerce_assign_value(ctx, value_id, root, tag, &mut arena)?;
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(root, 2);
+    Ok(emitter.into_code())
+}
+
+/// The start, limit and step of a `Variant` counter, each placed in a temporary.
+/// The temporaries are created for the step, then the limit, then the start; a
+/// loop without `Step` still creates the one for its implied step.
+fn lower_for_variant_values(
+    ctx: &LowerCtx,
+    parts: &ForParts,
+    expr_arena: &ExprArena,
+) -> Result<(Code, Code, Option<Code>), LowerError> {
+    let step_temp = ctx.take_temp(10, false);
+    let limit_temp = ctx.take_temp(10, false);
+    let start_temp = ctx.take_temp(10, false);
+    let value = |id: NodeId, temp: i16| -> Result<Code, LowerError> {
+        let mut code = Code::default();
+        emit_variant_temp_init(ctx, id, temp, expr_arena, &mut code)?;
+        Ok(code)
+    };
+    let start = value(parts.start_id, start_temp)?;
+    let limit = value(parts.end_id, limit_temp)?;
+    let step = parts.step_id.map(|id| value(id, step_temp)).transpose()?;
+    Ok((start, limit, step))
+}
+
 /// `For var = start To end [Step step] ... Next`
 ///
-/// Opcode layout (shown for a Long counter, no step):
-///   <start bytes>
-///   0x04 [2-byte frame_var]              ; LdAddr: push address of counter var
-///   <end bytes>
-///   0xfe 0x64 [frame_hidden] [exit_off]  ; ForInit no-step
-///   <body bytes>
-///   0x04 [2-byte frame_var]              ; LdAddr again for ForNext
-///   0x66 [frame_hidden] [body_start]     ; ForNext no-step; back_offset = body start
-///
-/// With-step replaces 0xfe 0x64 with 0xfe 0x6c and 0x66 with 0x67, and pushes
-/// the step value between end and ForInit.
-///
-/// frame_hidden: the second of two Long hidden frame slots pre-allocated for
-/// this For loop (user_local_count + 2*pair + 1).
+/// The start value, the counter's address, the limit and the step are pushed,
+/// then the loop is entered; `Next` pushes the counter's address again. Each
+/// loop holds a temporary for the limit and one for the step, and the
+/// instructions name the second.
 pub(super) fn lower_for(
     ctx: &LowerCtx,
     parts: &ForParts,
@@ -860,72 +910,61 @@ pub(super) fn lower_for(
     out: &mut Code,
 ) -> Result<(), LowerError> {
     let ForParts { var_id, start_id, end_id, step_id, body_id } = *parts;
-    // Resolve counter variable to its frame offset and type.
     let resolution = ctx
         .module
         .resolutions
         .get(&var_id.0)
         .ok_or(LowerError::Unresolved)?;
-    let (frame_var, coerce_tag) = match resolution {
-        NameResolution::Local { local_idx, .. } => {
-            let slot = &ctx.local_slots[*local_idx];
-            let tag = vba_type_to_node_tag(ctx.local_type(*local_idx));
-            (slot.frame_offset, tag)
-        }
-        _ => return Err(LowerError::UnsupportedNode),
+    let (counter, ty) = variable_slot(ctx, resolution)?;
+    let class = for_counter_class(ty).ok_or(LowerError::UnsupportedType)?;
+    let frame_ctx = type_ctx(ty).ok_or(LowerError::UnsupportedType)?;
+
+    let (start, limit, step) = if *ty == VbaType::Variant {
+        lower_for_variant_values(ctx, parts, expr_arena)?
+    } else {
+        let tag = vba_type_to_node_tag(ty).ok_or(LowerError::UnsupportedType)?;
+        (
+            lower_for_value(ctx, start_id, tag, expr_arena)?,
+            lower_for_value(ctx, end_id, tag, expr_arena)?,
+            step_id.map(|id| lower_for_value(ctx, id, tag, expr_arena)).transpose()?,
+        )
     };
 
-    // Claim the hidden-slot pair for this For loop.
-    let pair = ctx.for_next_pair.get();
-    ctx.for_next_pair.set(pair + 1);
-    let hidden_idx = ctx.user_local_count + 2 * pair + 1;
-    let frame_hidden = ctx.local_slots[hidden_idx].frame_offset;
-
+    let temporary = {
+        let mut temps = ctx.temps.borrow_mut();
+        temps.hold(frame_ctx);
+        temps.hold(frame_ctx)
+    };
     let has_step = step_id.is_some();
 
-    // Emit start value (coerced to counter type).
-    out.append(&lower_expr_to_bytes_coerced(ctx, start_id, expr_arena, coerce_tag)?);
-
-    // LdAddr: push address of counter variable (opcode 0x04 + 2-byte frame offset).
-    out.push(0x04);
-    out.extend_from_slice(&frame_var.to_le_bytes());
-
-    // Emit limit value (coerced to counter type).
-    out.append(&lower_expr_to_bytes_coerced(ctx, end_id, expr_arena, coerce_tag)?);
-
-    // If with-step: emit step value.
-    if let Some(s_id) = step_id {
-        out.append(&lower_expr_to_bytes_coerced(ctx, s_id, expr_arena, coerce_tag)?);
+    out.append(&start);
+    counter.emit_address(ctx, out);
+    out.append(&limit);
+    if let Some(step) = step {
+        out.append(&step);
     }
 
-    // ForInit: 2-byte opcode + 2-byte frame_hidden + 2-byte exit_offset placeholder.
-    let forinit_byte2: u8 = if has_step { 0x6c } else { 0x64 };
-    out.push(0xfe);
-    out.push(forinit_byte2);
-    out.extend_from_slice(&frame_hidden.to_le_bytes());
+    let arena = NodeArena::new();
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_for_init(class, has_step, temporary);
+    out.append(&emitter.into_code());
     let exit_patch = out.len();
-    out.push(0x00);
-    out.push(0x00);
+    out.extend_from_slice(&[0, 0]);
 
-    // Body starts immediately after ForInit.
     let body_start = out.len() as u16;
 
     // Open an Exit-For patch scope for this loop's body.
     ctx.exit_stack.borrow_mut().push(Vec::new());
     lower_block(ctx, body_id, expr_arena, out)?;
 
-    // LdAddr counter again before ForNext.
-    out.push(0x04);
-    out.extend_from_slice(&frame_var.to_le_bytes());
-
-    // ForNext: 1-byte opcode + 2-byte frame_hidden + 2-byte back_offset.
-    let fornext_opcode: u8 = if has_step { 0x67 } else { 0x66 };
-    out.push(fornext_opcode);
-    out.extend_from_slice(&frame_hidden.to_le_bytes());
+    counter.emit_address(ctx, out);
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_for_next(class, has_step, temporary);
+    out.append(&emitter.into_code());
     out.extend_from_slice(&body_start.to_le_bytes());
 
-    // Backpatch ForInit exit_offset to current position, and every `Exit For`
-    // jump emitted inside the body to the same loop-end offset.
+    // Backpatch the loop's exit offset, and every `Exit For` jump emitted inside
+    // the body to the same place.
     let exit_offset = out.len() as u16;
     out[exit_patch..exit_patch + 2].copy_from_slice(&exit_offset.to_le_bytes());
     let exits = ctx.exit_stack.borrow_mut().pop().unwrap_or_default();
@@ -943,16 +982,22 @@ pub(super) fn emit_clause_test(
     ctx: &LowerCtx,
     clause_id: NodeId,
     subj_tag: u16,
+    conv_tag: u16,
     lctx: usize,
     temp_offset: i16,
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
     let temp_load = build_frame_load_node(&mut arena, 0x74, subj_tag, lctx, temp_offset);
+    // Every value of a `Case` is converted to the subject's type.
+    let value = |id: NodeId, arena: &mut NodeArena| -> Result<NodeRef, LowerError> {
+        let root = lower_expr(ctx, id, expr_arena, arena)?;
+        coerce_assign_value(ctx, id, root, conv_tag, arena)
+    };
     match expr_arena.get(clause_id) {
         ExprNode::RangeTo { lo, hi } => {
-            let lo_r = lower_expr_coerced(ctx, *lo, expr_arena, &mut arena, Some(subj_tag))?;
-            let hi_r = lower_expr_coerced(ctx, *hi, expr_arena, &mut arena, Some(subj_tag))?;
+            let lo_r = value(*lo, &mut arena)?;
+            let hi_r = value(*hi, &mut arena)?;
             let mut em = Emitter::new(&arena);
             em.emit_expr(temp_load, 0);
             em.emit_expr(lo_r, 0);
@@ -961,7 +1006,7 @@ pub(super) fn emit_clause_test(
             Ok(em.into_code())
         }
         ExprNode::CaseIs { op, rhs } => {
-            let rhs_r = lower_expr_coerced(ctx, *rhs, expr_arena, &mut arena, Some(subj_tag))?;
+            let rhs_r = value(*rhs, &mut arena)?;
             let opcode = binop_node_opcode(*op).ok_or(LowerError::UnsupportedNode)?;
             let cmp = ctx.alloc_comparison(&mut arena, opcode, 0, temp_load, rhs_r);
             let mut em = Emitter::new(&arena);
@@ -969,7 +1014,7 @@ pub(super) fn emit_clause_test(
             Ok(em.into_code())
         }
         _ => {
-            let v = lower_expr_coerced(ctx, clause_id, expr_arena, &mut arena, Some(subj_tag))?;
+            let v = value(clause_id, &mut arena)?;
             let eq = ctx.alloc_comparison(&mut arena, 0x26, 0, temp_load, v);
             let mut em = Emitter::new(&arena);
             em.emit_expr(eq, 0);
@@ -989,16 +1034,14 @@ pub(super) fn lower_select(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerError> {
-    let sel = ctx.select_next.get();
-    ctx.select_next.set(sel + 1);
-    let temp_offset = ctx.local_slots[ctx.select_base + sel].frame_offset;
-
     let subj_ty = ctx
         .module
         .types
         .get(&subject_id.0)
         .ok_or(LowerError::Unresolved)?;
     let subj_tag = vba_type_to_node_tag(subj_ty).ok_or(LowerError::UnsupportedType)?;
+    let subj_frame = crate::bridge::type_ctx(subj_ty).ok_or(LowerError::UnsupportedType)?;
+    let temp_offset = ctx.temps.borrow_mut().hold(subj_frame);
     let lctx = load_store_ctx(subj_ty).ok_or(LowerError::UnsupportedType)?;
 
     // Evaluate the subject once and store it to the hidden temp.
@@ -1011,7 +1054,8 @@ pub(super) fn lower_select(
         out.append(&emitter.into_code());
     }
 
-    let subject = SelectSubject { tag: subj_tag, lctx, temp_offset };
+    let conv = conversion_tag(subj_ty).ok_or(LowerError::UnsupportedType)?;
+    let subject = SelectSubject { tag: subj_tag, conv, lctx, temp_offset };
     let mut end_patches = Vec::new();
     let case_count = cases.len();
     for (case_idx, &case_id) in cases.iter().enumerate() {
@@ -1031,6 +1075,7 @@ pub(super) fn lower_select(
 /// and load/store context of the subject's type.
 struct SelectSubject {
     tag: u16,
+    conv: u16,
     lctx: usize,
     temp_offset: i16,
 }
@@ -1048,6 +1093,8 @@ fn lower_select_case(
 ) -> Result<Option<usize>, LowerError> {
     match expr_arena.get(case_id) {
         ExprNode::CaseBlock { test, body } => {
+            // Each `Case` is a statement of its own.
+            ctx.temps.borrow_mut().end_statement();
             // `test` is an ArgList of clauses (values / ranges / `Is` tests).
             // A match on ANY clause enters the body: every clause but the last
             // branches TRUE to the body; the last branches FALSE to the next
@@ -1094,12 +1141,12 @@ fn lower_case_clauses(
     let last = clauses.len() - 1;
     for &clause in &clauses[..last] {
         out.append(&emit_clause_test(
-            ctx, clause, subject.tag, subject.lctx, subject.temp_offset, expr_arena,
+            ctx, clause, subject.tag, subject.conv, subject.lctx, subject.temp_offset, expr_arena,
         )?);
         body_patches.push(emit_branch_placeholder(out, 0x1d));
     }
     out.append(&emit_clause_test(
-        ctx, clauses[last], subject.tag, subject.lctx, subject.temp_offset, expr_arena,
+        ctx, clauses[last], subject.tag, subject.conv, subject.lctx, subject.temp_offset, expr_arena,
     )?);
     let next_patch = emit_branch_placeholder(out, 0x1c);
     Ok((body_patches, next_patch))

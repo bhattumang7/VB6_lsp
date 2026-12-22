@@ -307,11 +307,11 @@ fn name_moves_a_file() {
 }
 
 #[test]
-fn channel_constant_out_of_range() {
-    rejects("Close #100000", LowerError::UnsupportedType);
+fn a_channel_constant_of_another_type_is_converted() {
+    // the Long is narrowed, overflowing when it runs
+    check("Close #100000", "f5 a0 86 01 00 e4 fd 3d 14");
+    check("Close #1.5", "fa 00 00 00 00 00 00 f8 3f e5 fd 3d 14");
 }
-
-not_implemented!(channel_non_integer_constant, "non-integer constant", "Close #1.5");
 
 // ── Other operand forms ──────────────────────────────────────────────────────
 

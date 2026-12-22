@@ -45,6 +45,21 @@ impl<'a> Emitter<'a> {
         self.stream.emit_word(value);
     }
 
+    // ── Counted loops ────────────────────────────────────────────────────────
+
+    /// Enter a `For` loop. `class` is the counter's type class, `temporary` the
+    /// loop's state; the caller appends the offset of the loop's end.
+    pub(crate) fn emit_for_init(&mut self, class: usize, has_step: bool, temporary: i16) {
+        let base = if has_step { 0x36a } else { 0x362 };
+        self.emit_opcode2(base + class, temporary as u16);
+    }
+
+    /// Advance a `For` loop; the caller appends the offset of the loop's body.
+    pub(crate) fn emit_for_next(&mut self, class: usize, has_step: bool, temporary: i16) {
+        let base = if has_step { 0x380 } else { 0x378 };
+        self.emit_opcode2(base + class, temporary as u16);
+    }
+
     // ── Statement-list walks ─────────────────────────────────────────────────
 
     /// Walk a forward-linked statement list (opcodes `0x37` / `0x33`), emitting

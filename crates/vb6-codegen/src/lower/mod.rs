@@ -10,7 +10,7 @@
 //! Unhandled constructs return [`LowerError::UnsupportedNode`] or
 //! [`LowerError::UnsupportedType`] — never a silently wrong byte.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 use vb6_sema::sema::{
@@ -28,6 +28,7 @@ use crate::module_data::DataBlock;
 use crate::node::{NodeArena, NodeRef};
 
 mod assign;
+mod coerce;
 mod data;
 mod decl;
 mod expr;
@@ -37,11 +38,14 @@ mod intrinsics;
 mod objects;
 mod project;
 mod result;
+mod temps;
+
+pub use temps::{TemporaryKind, TemporaryList};
 mod set;
 mod stmt;
 
-use decl::*;
 use stmt::*;
+use coerce::{coerce_assign_value, conversion_tag};
 use result::{exit_code, ResultKind};
 pub use data::{ModuleData, ModuleVariable, StaticData, StaticVariable};
 use project::{names_procedure, Home};
@@ -141,31 +145,6 @@ fn is_comparison_op(op: BinOpKind) -> bool {
         BinOpKind::Eq | BinOpKind::Ne | BinOpKind::Lt | BinOpKind::Le | BinOpKind::Gt | BinOpKind::Ge
             | BinOpKind::Like
     )
-}
-
-/// Count the number of For loops directly or indirectly in an AST subtree.
-/// Each For loop needs 2 hidden Long slots in the frame.
-fn count_for_loops(node_id: NodeId, expr_arena: &ExprArena) -> usize {
-    let node = expr_arena.get(node_id);
-    let own = usize::from(matches!(node, ExprNode::For { .. }));
-    own + nested_stmts(node)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|id| count_for_loops(id, expr_arena))
-        .sum::<usize>()
-}
-
-/// Collect, in statement order, the subject expression of every `Select Case` in
-/// a subtree. Each needs one hidden frame slot (typed as the subject) to hold the
-/// evaluated subject across the per-case comparisons.
-fn collect_select_subjects(node_id: NodeId, expr_arena: &ExprArena, out: &mut Vec<NodeId>) {
-    let node = expr_arena.get(node_id);
-    if let ExprNode::SelectCase { subject, .. } = node {
-        out.push(*subject);
-    }
-    for id in nested_stmts(node).unwrap_or_default() {
-        collect_select_subjects(id, expr_arena, out);
-    }
 }
 
 /// Lower a single `BoundProc` to its P-code byte vector.
@@ -343,72 +322,16 @@ fn lower_body<'m>(
 ) -> Result<LoweredBody, LowerError> {
     let proc = module.procs.get(proc_idx).ok_or(LowerError::ProcIndexOutOfRange)?;
 
-    let user_local_count = proc.locals.len();
-
     // Build the local frame directly so `Const` locals can be skipped: a const
     // occupies NO frame space (VB6 folds it to a literal at each use site), but
     // keeps an index-aligned placeholder slot so `NameResolution::Local`'s
-    // `local_idx` still maps directly. For-loop hidden slots and Select-subject
-    // temps are declared on the same frame, after the user locals.
+    // `local_idx` still maps directly.
     let mut frame = ProcFrame::new();
-    let LocalLayout { slots: mut local_slots, udts, classes, static_offsets, statics, static_block } =
+    let LocalLayout { slots: local_slots, udts, classes, static_offsets, statics, static_block } =
         layout_user_locals(module, proc_idx, &mut frame, static_block)?;
     let mut locals = frame::frame_variables(proc, &local_slots, &udts);
     let result_kind = result::ResultKind::of(module, proc)?;
     let result = frame::take_result(&mut locals, result_kind.is_some());
-    let locals_low = frame.low();
-
-    // 2 Long hidden slots per For loop.
-    let for_count = count_for_loops(NodeId(proc.body), expr_arena);
-    push_hidden_slots(&mut local_slots, &mut frame, 2, for_count * 2);
-
-    // One hidden slot per Select Case, typed as its subject.
-    let select_base = local_slots.len();
-    let mut select_subjects = Vec::new();
-    collect_select_subjects(NodeId(proc.body), expr_arena, &mut select_subjects);
-    for &subj in &select_subjects {
-        let ty = module.types.get(&subj.0).cloned().unwrap_or(VbaType::Long);
-        let tctx = type_ctx(&ty).ok_or(LowerError::UnsupportedType)?;
-        local_slots.push(frame.declare_anon(tctx));
-    }
-
-    // One hidden 16-byte Variant temp per Variant-target assignment.
-    let variant_base = local_slots.len();
-    let variant_temps = count_variant_assigns(module, NodeId(proc.body), expr_arena);
-    push_hidden_slots(&mut local_slots, &mut frame, 10, variant_temps);
-
-    // One hidden 4-byte string temp per intermediate result in a concat chain.
-    let concat_base = local_slots.len();
-    let concat_temps = count_concat_temps(module, proc, NodeId(proc.body), expr_arena);
-    push_hidden_slots(&mut local_slots, &mut frame, 5, concat_temps);
-
-    // One hidden 16-byte string-result temp per String-returning runtime intrinsic
-    // call (Chr/Space), used to receive the runtime function's result.
-    let string_rtc_base = local_slots.len();
-    let string_rtc_temps = count_string_rtc_temps(module, NodeId(proc.body), expr_arena);
-    push_hidden_slots(&mut local_slots, &mut frame, 10, string_rtc_temps);
-
-    // One hidden 4-byte BSTR temp per runtime-string call argument (the owned result
-    // copied for a ByVal String parameter), placed after the 16-byte string temps.
-    let owned_copy_base = local_slots.len();
-    let owned_copy_temps = count_owned_copy_temps(module, NodeId(proc.body), expr_arena);
-    push_hidden_slots(&mut local_slots, &mut frame, 5, owned_copy_temps);
-
-    // Hidden scratch temps for the proc's class-member vtable dispatch use:
-    // a Get access (`x = o.F`/`x = o.P`) writes its out-parameter through
-    // one, a Property-Let call (`o.P = v`) stages its argument through one
-    // (`0x59 <offset>`) before the vtable call, a Property-Set call stages
-    // its argument through one (`fd 9c <offset>`), and a class-method call
-    // stages each of its own arguments (plus a Function's result, in value
-    // position) through one apiece — a plain-field store needs no staging.
-    // One region per distinct frame type context (`ClassMemberRegion`): different
-    // contexts never share an area, repeated accesses of one context reuse its
-    // slots - see `decl::class_member_regions`.
-    let mut class_member_bases: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-    for region in class_member_regions(module, NodeId(proc.body), expr_arena)? {
-        class_member_bases.insert(region.type_ctx, local_slots.len());
-        push_hidden_slots(&mut local_slots, &mut frame, region.type_ctx, region.slots);
-    }
 
     // `ParamArray` is the variadic inter-procedure-call argument mechanism (the
     // callee receives a packed array of the caller's trailing arguments); it
@@ -441,9 +364,6 @@ fn lower_body<'m>(
         global_offsets[variable.var_idx] = Some(variable.offset);
     }
 
-    let frame_low = frame.low();
-    let unlisted_temporaries = frame_low != locals_low;
-
     let ctx = LowerCtx {
         module,
         proc,
@@ -452,19 +372,7 @@ fn lower_body<'m>(
         local_classes: classes,
         param_slots,
         global_offsets,
-        user_local_count,
-        for_next_pair: Cell::new(0),
-        select_base,
-        select_next: Cell::new(0),
-        variant_base,
-        variant_next: Cell::new(0),
-        concat_base,
-        concat_next: Cell::new(0),
-        string_rtc_base,
-        string_rtc_next: Cell::new(0),
-        owned_copy_base,
-        owned_copy_next: Cell::new(0),
-        class_member_bases,
+        temps: RefCell::new(temps::TempPool::new(frame)),
         redimmed_arrays: RefCell::new(std::collections::HashSet::new()),
         labels: RefCell::new(Vec::new()),
         goto_patches: RefCell::new(Vec::new()),
@@ -502,6 +410,10 @@ fn lower_body<'m>(
     // two (`Sub Main() : Exit Sub : End Sub` is `14 14`).
     out.extend_from_slice(result::exit_code(result_kind));
 
+    let (frame_low, temporaries) = {
+        let temps = ctx.temps.borrow();
+        (temps.frame_low(), temps.lists())
+    };
     let frame = frame::procedure_frame(
         &ctx,
         FrameInfo {
@@ -509,7 +421,7 @@ fn lower_body<'m>(
             parameters_end,
             frame_low,
             locals,
-            unlisted_temporaries,
+            temporaries,
             line_labels: Vec::new(),
             wide_operands: Vec::new(),
         },
@@ -561,13 +473,6 @@ fn patch_goto_jumps(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
         out[*patch..*patch + 2].copy_from_slice(&off.to_le_bytes());
     }
     Ok(())
-}
-
-/// Declare `count` anonymous frame slots of the given type context.
-fn push_hidden_slots(slots: &mut Vec<LocalVar>, frame: &mut ProcFrame, type_ctx: usize, count: usize) {
-    for _ in 0..count {
-        slots.push(frame.declare_anon(type_ctx));
-    }
 }
 
 /// The user-declared locals' frame bindings, all parallel to the procedure's
@@ -737,37 +642,8 @@ struct LowerCtx<'m> {
     param_slots: Vec<ParamVar>,
     /// Data offset of each module variable; `None` for a `Const`.
     global_offsets: Vec<Option<u16>>,
-    /// Number of user-declared locals (hidden For-loop slots come after).
-    user_local_count: usize,
-    /// Which hidden-slot pair the next For loop should use.
-    for_next_pair: Cell<usize>,
-    /// Frame index of the first Select-subject temp slot.
-    select_base: usize,
-    /// Which Select-subject temp slot the next Select Case should use.
-    select_next: Cell<usize>,
-    /// Frame index of the first Variant-assignment temp slot.
-    variant_base: usize,
-    /// Which Variant temp slot the next Variant assignment should use.
-    variant_next: Cell<usize>,
-    /// Frame index of the first concat-chain string temp slot.
-    concat_base: usize,
-    /// Which concat temp slot the next concat-chain intermediate should use.
-    concat_next: Cell<usize>,
-    /// Frame index of the first String-returning-runtime-intrinsic result temp.
-    string_rtc_base: usize,
-    /// Which string-result temp slot the next such intrinsic should use.
-    string_rtc_next: Cell<usize>,
-    /// Frame index of the first 4-byte owned-string call-argument copy temp.
-    owned_copy_base: usize,
-    /// Which owned-copy temp slot the next runtime-string call argument should use.
-    owned_copy_next: Cell<usize>,
-    /// Frame index of each class-member vtable-dispatch scratch REGION's
-    /// first slot, keyed by frame type-context (`crate::bridge::type_ctx`'s
-    /// index space) — see `decl::ClassMemberRegion` and the allocation
-    /// comment in `lower_proc`. One entry per distinct context the proc
-    /// actually needs; absent entirely when the proc has no class-member
-    /// access at all.
-    class_member_bases: std::collections::HashMap<usize, usize>,
+    /// The frame cursor past the locals and the temporaries taken from it.
+    temps: RefCell<temps::TempPool>,
     /// Array-local indices that have already had a `ReDim` (Preserve or not)
     /// lowered earlier in this procedure (textual/tree-walk order). A
     /// `ReDim Preserve` reaching the same local again pushes an explicit
@@ -849,19 +725,9 @@ impl<'m> LowerCtx<'m> {
         self.global_offsets[idx].ok_or(LowerError::Unresolved)
     }
 
-    /// The frame offset of a class-member scratch region's FIRST slot for
-    /// the given frame type-context — see `class_member_bases`. Every call
-    /// site that reaches this has already had its own need for this exact
-    /// context counted by `decl::class_member_regions` during frame
-    /// construction, so the region is always present; a missing entry is an
-    /// internal inconsistency between the counting pass and the emission
-    /// pass, not a reachable user-facing error.
-    pub(super) fn class_member_slot(&self, type_ctx: usize, index: usize) -> i16 {
-        let base = *self
-            .class_member_bases
-            .get(&type_ctx)
-            .expect("class_member_regions did not reserve a region for a context an emitter needed");
-        self.local_slots[base + index].frame_offset
+    /// A temporary for the current statement; see [`temps::TempPool::take`].
+    pub(super) fn take_temp(&self, type_ctx: usize, owns: bool) -> i16 {
+        self.temps.borrow_mut().take(type_ctx, owns)
     }
 }
 

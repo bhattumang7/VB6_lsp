@@ -312,10 +312,10 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
     let ty = ctx.local_type(local_idx).clone();
     let store_op = static_store_op(&ty).ok_or(LowerError::UnsupportedType)?;
     let off = ctx.static_offsets[local_idx];
-    let coerce_tag = vba_type_to_node_tag(&ty);
+    let coerce_tag = conversion_tag(&ty).ok_or(LowerError::UnsupportedType)?;
     let mut arena = NodeArena::new();
-    let root = lower_expr_coerced(ctx, site.value_id, site.expr_arena, &mut arena, coerce_tag)?;
-    let root = coerce_assign_value(ctx, site.value_id, root, coerce_tag, &mut arena);
+    let root = lower_expr(ctx, site.value_id, site.expr_arena, &mut arena)?;
+    let root = coerce_assign_value(ctx, site.value_id, root, coerce_tag, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
     out.append(&emitter.into_code());
@@ -357,9 +357,7 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
         return Ok(false);
     }
     let (target, _) = site.variable()?;
-    let vi = ctx.variant_next.get();
-    ctx.variant_next.set(vi + 1);
-    let temp_off = ctx.local_slots[ctx.variant_base + vi].frame_offset;
+    let temp_off = ctx.take_temp(10, false);
     emit_variant_temp_init(ctx, site.value_id, temp_off, site.expr_arena, out)?;
     match target {
         Slot::Frame(offset) => {
@@ -383,7 +381,7 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
 }
 
 /// Initialize a hidden Variant temp from the assigned value.
-fn emit_variant_temp_init(
+pub(super) fn emit_variant_temp_init(
     ctx: &LowerCtx,
     value_id: NodeId,
     temp_off: i16,
@@ -397,6 +395,17 @@ fn emit_variant_temp_init(
             out.push(0x28);
             out.extend_from_slice(&temp_off.to_le_bytes());
             out.extend_from_slice(&(*n as i16).to_le_bytes());
+        }
+        // A negated integer literal is one constant.
+        ExprNode::UnOp { op: UnOpKind::Neg, operand }
+            if matches!(expr_arena.get(*operand), ExprNode::Literal { lit: AstLit::Int(_) }) =>
+        {
+            let ExprNode::Literal { lit: AstLit::Int(n) } = expr_arena.get(*operand) else {
+                return Err(LowerError::UnsupportedNode);
+            };
+            out.push(0x28);
+            out.extend_from_slice(&temp_off.to_le_bytes());
+            out.extend_from_slice(&(-*n as i16).to_le_bytes());
         }
         // Long variable: load it, then convert Long->Variant into the temp
         // (0xfd 0x69 = value-emitter index 0x269).
@@ -439,7 +448,7 @@ fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
         return Err(LowerError::UnsupportedNode);
     }
     let (target, ty) = site.variable()?;
-    let target_tag = vba_type_to_node_tag(ty).ok_or(LowerError::UnsupportedType)?;
+    let target_tag = conversion_tag(ty).ok_or(LowerError::UnsupportedType)?;
     let store_ctx = store_ctx_of(ty, false)?;
     source.emit_address(ctx, out);
     let arena = NodeArena::new();
@@ -611,16 +620,19 @@ fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerErro
     let ctx = site.ctx;
     let (value_id, expr_arena) = (site.value_id, site.expr_arena);
     let coerce_tag = match site.resolution {
-        NameResolution::Local { local_idx, .. } => vba_type_to_node_tag(ctx.local_type(*local_idx)),
-        NameResolution::Param { param_idx, .. } => vba_type_to_node_tag(ctx.param_type(*param_idx)),
+        NameResolution::Local { local_idx, .. } => conversion_tag(ctx.local_type(*local_idx)),
+        NameResolution::Param { param_idx, .. } => conversion_tag(ctx.param_type(*param_idx)),
         other => ctx
             .module_variable(other)
-            .and_then(|(var, _)| vba_type_to_node_tag(&var.vba_type)),
+            .and_then(|(var, _)| conversion_tag(&var.vba_type)),
     };
 
     let mut arena = NodeArena::new();
-    let value_root = lower_expr_coerced(ctx, value_id, expr_arena, &mut arena, coerce_tag)?;
-    let value_root = coerce_assign_value(ctx, value_id, value_root, coerce_tag, &mut arena);
+    let mut value_root = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
+    // A target without a type is refused by its store.
+    if let Some(tag) = coerce_tag {
+        value_root = coerce_assign_value(ctx, value_id, value_root, tag, &mut arena)?;
+    }
     let value_is_fresh_string = value_is_fresh_string(ctx, value_id, expr_arena, &arena, value_root);
 
     let mut emitter = Emitter::new(&arena);
@@ -804,7 +816,7 @@ fn lower_set_class_get_to_specific_class_target(
     }
     let get_slot = field.get_slot.ok_or(LowerError::UnsupportedNode)?;
     let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
-    let temp_off = ctx.class_member_slot(frame_ctx, 0);
+    let temp_off = ctx.take_temp(frame_ctx, true);
 
     out.push(0x04);
     out.extend_from_slice(&temp_off.to_le_bytes());
@@ -905,8 +917,8 @@ fn lower_udt_field_store(
     // literal-retype-in-place vs. explicit-conversion distinction; skipping
     // it here was a bug: an Integer literal into a Double field must emit
     // `eb` (Int->Double) before the store, not fold the literal in place).
-    let rhs = lower_expr_coerced(ctx, value_id, expr_arena, &mut arena, Some(field.type_tag))?;
-    let rhs = coerce_assign_value(ctx, value_id, rhs, Some(field.type_tag), &mut arena);
+    let rhs = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
+    let rhs = coerce_assign_value(ctx, value_id, rhs, field.conv_tag, &mut arena)?;
 
     // 0x2c assignment statement node: w4 = LHS, w5 = RHS, region 0 (not the
     // 0x20000 array/special-LHS region).

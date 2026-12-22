@@ -114,26 +114,8 @@ fn lower_numeric(
         unimplemented!("file statement number: keep a call's string or Variant result in a temporary");
     }
     let mut arena = NodeArena::new();
-    let root = lower_expr_coerced(ctx, node, expr_arena, &mut arena, Some(target))?;
-    let raw = *arena.get(root);
-    let root = match raw.opcode() {
-        // An integer constant takes the operand's type directly.
-        1 => {
-            let value = raw.w[4] as i32;
-            if target == INTEGER && i16::try_from(value).is_err() {
-                return Err(LowerError::UnsupportedType);
-            }
-            arena.alloc(NodeArena::node(1, target, value as u32, 0, 0, 0))
-        }
-        // A constant of any other type is converted at compile time.
-        2 | 3 | 0x79 => unimplemented!("convert a non-integer constant to the operand's type at compile time"),
-        _ => {
-            if !ctx.module.types.contains_key(&node.0) {
-                return Err(LowerError::UnsupportedType);
-            }
-            coerce_assign_value(ctx, node, root, Some(target), &mut arena)
-        }
-    };
+    let root = lower_expr(ctx, node, expr_arena, &mut arena)?;
+    let root = coerce_assign_value(ctx, node, root, target, &mut arena)?;
     Ok(emit_tree(ctx, &arena, root))
 }
 
@@ -165,31 +147,6 @@ fn string_operand_temps(
         concat_chain_temps(module, proc, &ops) + 1
     } else {
         usize::from(converts && !matches!(module.types.get(&node.0), Some(VbaType::String) | None))
-    }
-}
-
-/// The string temporaries a file statement takes.
-pub(super) fn file_io_string_temps(
-    module: &BoundModule,
-    proc: &BoundProc,
-    node_id: NodeId,
-    expr_arena: &ExprArena,
-) -> usize {
-    let ExprNode::FileIoStmt { kind, args, .. } = expr_arena.get(node_id) else {
-        return 0;
-    };
-    let count = |node: NodeId, converts| string_operand_temps(module, proc, node, expr_arena, converts);
-    match kind {
-        FileIoKind::Open => args.first().map_or(0, |&path| count(path, true)),
-        FileIoKind::Name => args.iter().map(|&path| count(path, true)).sum(),
-        FileIoKind::Print | FileIoKind::Write => args
-            .iter()
-            .map(|&item| match expr_arena.get(item) {
-                ExprNode::PrintItem { kind: PrintItemKind::Value, value: Some(value), .. } => count(*value, false),
-                _ => 0,
-            })
-            .sum(),
-        _ => 0,
     }
 }
 
@@ -555,20 +512,22 @@ fn lower_output(
         .collect::<Result<_, _>>()?;
 
     // Temporaries are assigned in source order, though the code runs last first.
-    let mut temp_bases = Vec::with_capacity(items.len());
-    let mut next_temp = ctx.concat_next.get();
+    let mut reserved = Vec::with_capacity(items.len());
     for item in &items {
-        temp_bases.push(next_temp);
-        if let (Some((value, _)), false) = (item.value, item.position) {
-            next_temp += string_operand_temps(ctx.module, ctx.proc, value, expr_arena, false);
-        }
+        let count = match (item.value, item.position) {
+            (Some((value, _)), false) => {
+                string_operand_temps(ctx.module, ctx.proc, value, expr_arena, false)
+            }
+            _ => 0,
+        };
+        reserved.push((0..count).map(|_| ctx.take_temp(5, true)).collect::<Vec<_>>());
     }
     let mut temps = vec![Vec::new(); items.len()];
     for (i, item) in items.iter().enumerate().rev() {
         let Some((value, _)) = item.value else {
             continue;
         };
-        ctx.concat_next.set(temp_bases[i]);
+        ctx.temps.borrow_mut().queue(5, true, std::mem::take(&mut reserved[i]));
         let ty = ctx.module.types.get(&value.0);
         let bytes = if item.position {
             lower_numeric(ctx, value, INTEGER, expr_arena)?
@@ -581,7 +540,6 @@ fn lower_output(
         };
         out.extend(bytes);
     }
-    ctx.concat_next.set(next_temp);
     out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
 
     let codes: Vec<u8> = items.iter().flat_map(|item| item.codes.iter().copied()).collect();

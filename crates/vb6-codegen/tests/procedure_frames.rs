@@ -1,6 +1,7 @@
 //! What is returned with each procedure's code for its descriptor.
 
 use vb6_codegen::{
+    TemporaryKind, TemporaryList, 
     lower_module, FrameInfo, FrameVariable, LineLabel, LowerError, ModuleCode, ProcedureFrame,
 };
 use vb6_sema::frontend::ast::ExprArena;
@@ -54,13 +55,17 @@ fn plain(local_idx: usize, sym_id: u32, offset: i16, vba_type: VbaType) -> Frame
     }
 }
 
+fn list(kind: TemporaryKind, held: bool, offsets: &[i16]) -> TemporaryList {
+    TemporaryList { kind, held, offsets: offsets.to_vec() }
+}
+
 fn empty_frame() -> FrameInfo {
     FrameInfo {
         result: None,
         parameters_end: 0x0C,
         frame_low: -0x84,
         locals: Vec::new(),
-        unlisted_temporaries: false,
+        temporaries: Vec::new(),
         line_labels: Vec::new(),
         wide_operands: Vec::new(),
     }
@@ -176,13 +181,13 @@ fn marker_distance_beyond_a_byte_becomes_a_wide_value() {
 }
 
 #[test]
-fn temporaries_are_flagged_as_unlisted() {
+fn a_temporary_is_listed_by_what_it_holds() {
     let mut lowered = lower("Sub S()\nDim v As Variant\nv = 1\nEnd Sub\n");
     let v = lowered.name("v");
     let expected = FrameInfo {
         frame_low: -164,
         locals: vec![plain(0, v, -148, VbaType::Variant)],
-        unlisted_temporaries: true,
+        temporaries: vec![list(TemporaryKind::PlainVariant, false, &[-164])],
         ..empty_frame()
     };
     assert_eq!(lowered.module().frames, [ProcedureFrame::Laid(expected)]);

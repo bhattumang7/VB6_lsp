@@ -44,20 +44,19 @@ mod ops;
 mod reference;
 mod stmt;
 
-/// Compute the call type-code for a call site: index [`RT_CALL_TYPECODE`] by the
-/// reference-vs-value path.
+/// Compute the call type-code for a call site from [`RT_CALL_TYPECODE`].
 ///
-/// * value path (`is_ref` false): index `(callee_type != 1) + (mask) * 2` → 0..3.
-/// * reference path (`is_ref` true): index `(callee_type != 1) + 4` → 4..5.
+/// * callee is a procedure symbol: index `(callee_type != 1) + mask * 2` → 0..3.
+/// * any other callee: index `(callee_type != 1) + 4` → 4..5.
 ///
 /// `callee_type` and `mask` come from the callee's resolved descriptor (the
 /// symbol-table model supplies them); this kernel is a pure function of its
 /// inputs and the opcode table.
-pub fn call_type_code(callee_type: i32, is_ref: bool, mask: bool) -> u16 {
-    let idx = if is_ref {
-        (callee_type != 1) as usize + 4
-    } else {
+pub fn call_type_code(callee_type: i32, is_procedure: bool, mask: bool) -> u16 {
+    let idx = if is_procedure {
         (callee_type != 1) as usize + (mask as usize) * 2
+    } else {
+        (callee_type != 1) as usize + 4
     };
     RT_CALL_TYPECODE[idx]
 }
@@ -113,7 +112,8 @@ enum Operand {
 ///
 /// * `kind` — the callee's call-convention kind (4..8); selects the dispatch
 ///   record and the call type-code.
-/// * `byref` — 0 = by-value / value-returning, 1 = by-reference (method/Sub).
+/// * `symbol_kind` — the kind of symbol the callee resolves to: 1 = procedure,
+///   0 = not a symbol.
 /// * `flags` — the call node's flag word (`word[1]`): bits `0x8000` / `0x800` /
 ///   `0x2000` / `0x1000` / `0x200` select the emission path; byte 1 carries the
 ///   `0x20` / `0x40` sub-flags.
@@ -131,7 +131,7 @@ enum Operand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CallDescriptor {
     pub kind: i32,
-    pub byref: i32,
+    pub symbol_kind: i32,
     pub flags: u32,
     pub node_word0: u32,
     pub callee: NodeRef,

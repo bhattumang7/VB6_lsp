@@ -259,6 +259,10 @@ fn lower_convert_operand(
 ) -> Result<NodeRef, LowerError> {
     let dest = vba_type_to_node_tag(target).ok_or(LowerError::UnsupportedType)?;
     let src = recorded_type_tag(ctx, arg).ok_or(LowerError::UnsupportedType)?;
+    // A `Boolean` becomes "True" or "False", which this node does not produce.
+    if dest == 0x10 && matches!(ctx.module.types.get(&arg.0), Some(VbaType::Boolean)) {
+        return Err(LowerError::UnsupportedNode);
+    }
     const OK: &[u16] = &[6, 8, 0xa, 0xb, 0xd, 0x10];
     if !OK.contains(&dest) || !matches!(src, 6 | 8 | 0xa | 0xb | 0xd) {
         return Err(LowerError::UnsupportedNode);
@@ -534,6 +538,8 @@ pub(super) struct UdtFieldRef {
     pub field_size: i16,
     /// The field's VBA6 type tag (`vba_type_to_node_tag`), e.g. `8` for Long.
     pub type_tag: u16,
+    /// The tag a value is converted to before it is stored in the field.
+    pub conv_tag: u16,
 }
 
 /// Resolve `base.member` to its combined frame offset and a `SymbolContext`
@@ -568,6 +574,8 @@ pub(super) fn resolve_udt_field(
         .ok_or(LowerError::Unresolved)?;
     let type_tag = vba_type_to_node_tag(&decl.members[field_index].vba_type)
         .ok_or(LowerError::UnsupportedType)?;
+    let conv_tag = conversion_tag(&decl.members[field_index].vba_type)
+        .ok_or(LowerError::UnsupportedType)?;
 
     let udt = ctx.local_udt(local_idx).ok_or(LowerError::UnsupportedNode)?;
     let offset = udt.field_offset(field_index);
@@ -597,7 +605,7 @@ pub(super) fn resolve_udt_field(
         binding: Some((4, 0)),
     };
 
-    Ok(UdtFieldRef { sym, offset, field_size, type_tag })
+    Ok(UdtFieldRef { sym, offset, field_size, type_tag, conv_tag })
 }
 
 /// Lower `t.X` (read position): a `0x60` reference node whose `word[7]`
@@ -652,6 +660,8 @@ pub(super) struct ClassFieldRef {
     /// types with no node tag - fine for `Set`, which never numerically coerces its
     /// value; Get/Let callers require it.
     pub type_tag: Option<u16>,
+    /// The tag a value is converted to before it is stored.
+    pub conv_tag: Option<u16>,
     /// The field's/property's `load_store_ctx` — selects the Get-temp's
     /// read-back opcode from `RT_LOAD_BY_CTX` (distinct per type: `Long` reads its
     /// temp back with `0x6c`, `Double` with `0x6f`). `None` for a type with no simple
@@ -751,6 +761,7 @@ pub(super) fn resolve_class_field(
         let_slot: resolved.let_slot,
         set_slot: resolved.set_slot,
         type_tag,
+        conv_tag: conversion_tag(member_ty),
         load_ctx,
         frame_ctx,
         is_string,
@@ -797,7 +808,7 @@ pub(super) fn lower_class_field_get(
         op
     };
     let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
-    let temp_offset = ctx.class_member_slot(frame_ctx, 0);
+    let temp_offset = ctx.take_temp(frame_ctx, true);
 
     let mut bytes = Code::new();
     bytes.push(0x04);
@@ -837,18 +848,18 @@ pub(super) fn lower_class_field_store(
     }
     let field = resolve_class_field(ctx, base, access_id)?;
     let let_slot = field.let_slot.ok_or(LowerError::UnsupportedNode)?;
-    let type_tag = field.type_tag.ok_or(LowerError::UnsupportedType)?;
+    let conv_tag = field.conv_tag.ok_or(LowerError::UnsupportedType)?;
 
     let mut arena = NodeArena::new();
-    let root = lower_expr_coerced(ctx, value_id, expr_arena, &mut arena, Some(type_tag))?;
-    let root = coerce_assign_value(ctx, value_id, root, Some(type_tag), &mut arena);
+    let root = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
+    let root = coerce_assign_value(ctx, value_id, root, conv_tag, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
     out.append(&emitter.into_code());
 
     let staged_temp_offset = if field.is_property {
         let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
-        let temp_offset = ctx.class_member_slot(frame_ctx, 0);
+        let temp_offset = ctx.take_temp(frame_ctx, true);
         if field.is_string {
             // A String Let argument is staged differently from every other supported
             // type: the pushed value is copy-stored (`0x43`, the same refcounted
@@ -954,7 +965,7 @@ pub(super) fn lower_class_field_set(
     // A Property Set argument is unconditionally `Object`-typed (checked
     // above), so its scratch region is always the `Object` frame context.
     let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
-    let temp_offset = ctx.class_member_slot(frame_ctx, 0);
+    let temp_offset = ctx.take_temp(frame_ctx, true);
     out.push(0xfd);
     out.push(0x9c);
     out.extend_from_slice(&(temp_offset as u16).to_le_bytes());
@@ -1000,6 +1011,72 @@ pub(super) fn build_global_load_node(
     arena.alloc(NodeArena::node(0x77, 0, packed, ctx as u32, 0, 0))
 }
 
+/// The tag both operands of a binary operator are converted to. Operand pairs
+/// whose conversions are not implemented are refused.
+fn binary_operand_tag(
+    op: BinOpKind,
+    lhs: Option<&VbaType>,
+    rhs: Option<&VbaType>,
+) -> Result<Option<u16>, LowerError> {
+    if op != BinOpKind::Cat {
+        let is = |ty: VbaType| [lhs, rhs].iter().filter(|t| **t == Some(&ty)).count();
+        // A string with a number, and a `Boolean` with a `Byte`, are computed
+        // in a type that neither operand has.
+        let mixed_string = is(VbaType::String) == 1 && is(VbaType::Variant) == 0;
+        if mixed_string || (is(VbaType::Boolean) == 1 && is(VbaType::Byte) == 1) {
+            return Err(LowerError::UnsupportedType);
+        }
+    }
+    Ok(wider_numeric_tag(lhs, rhs))
+}
+
+/// The value of an operator on two whole-number constants, computed now. An
+/// operator whose result does not fit its type, or that divides by zero, is
+/// left to run.
+fn fold_constants(
+    op: BinOpKind,
+    lhs: NodeRef,
+    rhs: NodeRef,
+    result_tag: Option<u16>,
+    arena: &mut NodeArena,
+) -> Option<NodeRef> {
+    let constant = |node: NodeRef| {
+        let raw = arena.get(node);
+        (raw.opcode() == 1).then_some(i64::from(raw.w[4] as i32))
+    };
+    let (a, b) = (constant(lhs)?, constant(rhs)?);
+    let truth = |holds: bool| if holds { -1 } else { 0 };
+    let comparison = is_comparison_op(op);
+    let value: i64 = match op {
+        BinOpKind::Add => a + b,
+        BinOpKind::Sub => a - b,
+        BinOpKind::Mul => a * b,
+        BinOpKind::Mod if b != 0 => a % b,
+        BinOpKind::IDiv if b != 0 => a / b,
+        BinOpKind::Imp => !a | (a & b),
+        BinOpKind::Eqv => !(a ^ b),
+        BinOpKind::Or => a | b,
+        BinOpKind::Xor => a ^ b,
+        BinOpKind::And => a & b,
+        BinOpKind::Eq => truth(a == b),
+        BinOpKind::Ne => truth(a != b),
+        BinOpKind::Le => truth(a <= b),
+        BinOpKind::Ge => truth(a >= b),
+        BinOpKind::Lt => truth(a < b),
+        BinOpKind::Gt => truth(a > b),
+        _ => return None,
+    };
+    // A comparison's result is a `Boolean`.
+    let tag = if comparison { 6 } else { result_tag? };
+    let fits = match tag {
+        5 => (0..=255).contains(&value),
+        6 => i16::try_from(value).is_ok(),
+        8 => i32::try_from(value).is_ok(),
+        _ => false,
+    };
+    fits.then(|| arena.alloc(NodeArena::node(1, tag, value as u32, 0, 0, 0)))
+}
+
 pub(super) fn lower_binop(
     ctx: &LowerCtx,
     node_id: NodeId,
@@ -1016,21 +1093,32 @@ pub(super) fn lower_binop(
     // integer literals in Long expressions are promoted to Long.
     let lhs_ty = ctx.module.types.get(&lhs_id.0);
     let rhs_ty = ctx.module.types.get(&rhs_id.0);
-    let mut operand_coerce = wider_numeric_tag(lhs_ty, rhs_ty);
+    let mut operand_coerce = binary_operand_tag(op, lhs_ty, rhs_ty)?;
     // Floating division (`/`) widens its operands to the operation (result) type.
     // For Currency operands that is Double (Currency is divided in Double), not
     // the operands' common Currency type. Exponentiation (`^`) always computes in
-    // Double regardless of operand type, so it widens the same way.
-    if matches!(op, BinOpKind::Div | BinOpKind::Pow) {
+    // Double regardless of operand type, so it widens the same way. `&` converts
+    // both operands to the result's type.
+    if matches!(op, BinOpKind::Div | BinOpKind::Pow | BinOpKind::Cat) {
         if let Some(rt) = ctx.module.types.get(&node_id.0).and_then(vba_type_to_node_tag) {
             operand_coerce = Some(rt);
         }
     }
 
-    let lhs_ref = lower_expr_coerced(ctx, lhs_id, expr_arena, arena, operand_coerce)?;
-    let lhs_ref = coerce_operand(ctx, lhs_id, lhs_ref, operand_coerce, expr_arena, arena);
-    let rhs_ref = lower_expr_coerced(ctx, rhs_id, expr_arena, arena, operand_coerce)?;
-    let rhs_ref = coerce_operand(ctx, rhs_id, rhs_ref, operand_coerce, expr_arena, arena);
+    let operand = |id: NodeId, arena: &mut NodeArena| -> Result<NodeRef, LowerError> {
+        let root = lower_expr_coerced(ctx, id, expr_arena, arena, operand_coerce)?;
+        match operand_coerce {
+            Some(tag) => coerce_assign_value(ctx, id, root, tag, arena),
+            None => Ok(root),
+        }
+    };
+    let lhs_ref = operand(lhs_id, arena)?;
+    let rhs_ref = operand(rhs_id, arena)?;
+
+    let result_tag = ctx.module.types.get(&node_id.0).and_then(vba_type_to_node_tag);
+    if let Some(folded) = fold_constants(op, lhs_ref, rhs_ref, result_tag, arena) {
+        return Ok(folded);
+    }
 
     // Power (`^`) is its own bound-node opcode (0x1a) and always yields Double;
     // both operands are already widened to Double above via `operand_coerce`.
@@ -1057,98 +1145,6 @@ pub(super) fn lower_binop(
 ///
 /// Integer *literals* are already widened in place by `lower_lit_coerced`, so
 /// they need no conversion node (VB6 folds the literal to the wider type).
-/// Insert an assignment-value coercion node when the source type differs from the
-/// assignment target type. VB6 computes the rvalue in its natural type and then
-/// converts it to the destination type before storing.
-///
-/// The conversion is omitted in two cases: when the types already match, and when
-/// both source and destination are floating-point (Single/Double) — there the
-/// typed load pushes the common float representation and the typed store
-/// narrows/widens, so no separate conversion opcode appears. Every other cross-type
-/// pair (integer<->integer, ->/<- Currency, ->/<- Date, ->/<- Byte) carries an
-/// explicit conversion opcode, emitted by the value-emitter for the 0x78 node.
-///
-/// Literals are skipped: integer literals are already lowered in the destination
-/// type by `lower_lit_coerced`, so wrapping them would double-convert.
-pub(super) fn coerce_assign_value(
-    ctx: &LowerCtx,
-    value_id: NodeId,
-    value_root: NodeRef,
-    target_tag: Option<u16>,
-    arena: &mut NodeArena,
-) -> NodeRef {
-    let Some(target) = target_tag else {
-        return value_root;
-    };
-    match arena.get(value_root).opcode() {
-        // 8-byte (Currency/Date), floating-point, and pooled-string literals are
-        // already their final type — wrapping would double-convert.
-        2 | 3 | 0x79 => return value_root,
-        // An integer literal is retyped in place for an integer target (no
-        // conversion); for a float/Currency target it keeps its natural type and
-        // needs an explicit Int→T conversion, emitted below.
-        1 if matches!(target, 5 | 6 | 8) => return value_root,
-        _ => {}
-    }
-    let Some(src_tag) = ctx.module.types.get(&value_id.0).and_then(vba_type_to_node_tag) else {
-        return value_root;
-    };
-    if src_tag == target {
-        return value_root;
-    }
-    let is_float = |t: u16| t == 10 || t == 11;
-    if is_float(src_tag) && is_float(target) {
-        return value_root;
-    }
-    arena.alloc(NodeArena::node(0x78, target, value_root.0, 0, 0, 0))
-}
-
-pub(super) fn coerce_operand(
-    ctx: &LowerCtx,
-    operand_id: NodeId,
-    operand_ref: NodeRef,
-    target_tag: Option<u16>,
-    expr_arena: &ExprArena,
-    arena: &mut NodeArena,
-) -> NodeRef {
-    let Some(target) = target_tag else {
-        return operand_ref;
-    };
-    // An integer literal is retyped in place by `lower_lit_coerced` for an integer
-    // operation type (no conversion); for a float/Currency operation type it keeps
-    // its natural type and needs an explicit conversion, emitted below. Every other
-    // literal is already its final type.
-    if let ExprNode::Literal { lit } = expr_arena.get(operand_id) {
-        let is_int_lit = matches!(lit, AstLit::Int(_) | AstLit::Long(_) | AstLit::Bool(_));
-        if !is_int_lit || matches!(target, 5 | 6 | 8) {
-            return operand_ref;
-        }
-    }
-    let Some(src_ty) = ctx.module.types.get(&operand_id.0) else {
-        return operand_ref;
-    };
-    let Some(src_tag) = vba_type_to_node_tag(src_ty) else {
-        return operand_ref;
-    };
-    if src_tag == target {
-        return operand_ref;
-    }
-    // VB6 emits an explicit widening conversion opcode only for an integer-typed
-    // operand (Integer / Long / Byte). A floating-point operand widened to a
-    // wider float (e.g. Single -> Double) carries no conversion opcode — the
-    // operation consumes the value directly. (The complete per-type-pair gate
-    // lives in the value-emitter; in the widening cases reached here the
-    // operand type is never wider than the operation type, so this
-    // integer-source rule is exact.)
-    if !matches!(
-        src_ty,
-        VbaType::Integer | VbaType::Long | VbaType::Byte | VbaType::Boolean | VbaType::Currency
-    ) {
-        return operand_ref;
-    }
-    arena.alloc(NodeArena::node(0x78, target, operand_ref.0, 0, 0, 0))
-}
-
 pub(super) fn lower_unop(
     ctx: &LowerCtx,
     node_id: NodeId,

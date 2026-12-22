@@ -26,8 +26,8 @@ pub struct FrameInfo {
     pub frame_low: i16,
     /// The local variables held in the frame, in declaration order.
     pub locals: Vec<FrameVariable>,
-    /// The frame also holds temporaries, which are not listed here.
-    pub unlisted_temporaries: bool,
+    /// The hidden temporaries, grouped by list.
+    pub temporaries: Vec<super::TemporaryList>,
     /// Numeric labels: the one first mentioned last comes first.
     pub line_labels: Vec<LineLabel>,
     /// The values that operands too wide for their instruction index.

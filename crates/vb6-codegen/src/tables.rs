@@ -342,8 +342,8 @@ pub const RT_CALL_SPECIAL_RECORD: [u8; 30] = [
 ];
 
 /// Type-code table for the call-opcode computation, indexed 0..5 by
-/// `(callee_type != 1) + (mask != 0) * 2` (value path) or `(callee_type != 1) + 4`
-/// (reference path). The result is mapped to a call opcode by the inline
+/// `(callee_type != 1) + (mask != 0) * 2` (procedure callee) or
+/// `(callee_type != 1) + 4` (any other callee). The result is mapped to a call opcode by the inline
 /// type-code map.
 pub const RT_CALL_TYPECODE: [u16; 6] = [
     0x340, 0x310, 0x350, 0x300, 0x330, 0x320,

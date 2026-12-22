@@ -205,7 +205,7 @@ fn sized_w5_bytes(op: u16, w1: u32, size: u16) -> Vec<u8> {
 }
 
 /// A by-reference call descriptor (convention kind 4) with no size.
-fn byref_call_desc(
+fn procedure_call_desc(
     callee: NodeRef,
     arg_list: NodeRef,
     flags: u32,
@@ -213,7 +213,7 @@ fn byref_call_desc(
     member_id: u16,
     node9: u32,
 ) -> CallDescriptor {
-    CallDescriptor { kind: 4, byref: 1, flags, node_word0, callee, arg_list, member_id, size: 0, node9 }
+    CallDescriptor { kind: 4, symbol_kind: 1, flags, node_word0, callee, arg_list, member_id, size: 0, node9 }
 }
 
 /// Symbol context whose member record classifies to resolver category 4
@@ -1829,14 +1829,16 @@ fn pow_double_emits_operands_then_0xcf() {
 #[test]
 fn call_type_code_value_and_reference_paths() {
     use crate::emit::call_type_code;
-    // value path: index (callee_type != 1) + mask*2.
-    assert_eq!(call_type_code(1, false, false), 0x340); // idx 0
-    assert_eq!(call_type_code(2, false, false), 0x310); // idx 1
-    assert_eq!(call_type_code(1, false, true), 0x350); // idx 2
-    assert_eq!(call_type_code(2, false, true), 0x300); // idx 3
-    // reference path: index (callee_type != 1) + 4.
-    assert_eq!(call_type_code(1, true, false), 0x330); // idx 4
-    assert_eq!(call_type_code(2, true, true), 0x320); // idx 5
+    // procedure callee: index (callee_type != 1) + mask*2.
+    assert_eq!(call_type_code(1, true, false), 0x340); // idx 0
+    assert_eq!(call_type_code(2, true, false), 0x310); // idx 1
+    assert_eq!(call_type_code(1, true, true), 0x350); // idx 2
+    assert_eq!(call_type_code(2, true, true), 0x300); // idx 3
+    // any other callee: index (callee_type != 1) + 4, whatever the mask.
+    assert_eq!(call_type_code(1, false, false), 0x330); // idx 4
+    assert_eq!(call_type_code(2, false, false), 0x320); // idx 5
+    assert_eq!(call_type_code(1, false, true), 0x330);
+    assert_eq!(call_type_code(2, false, true), 0x320);
 }
 
 #[test]
@@ -1852,26 +1854,26 @@ fn map_call_type_code_covers_every_entry() {
     assert_eq!(map_call_type_code(0x000), 0x446);
 }
 
-// ── Call site: common (emit_mode 0) by-reference path + finalize ─────────────
+// ── Call site: common (emit_mode 0) procedure path + finalize ─────────────
 //
-// A by-reference method/Sub call (convention kind 4, ByRef) whose callee node
+// A procedure call (convention kind 4, procedure symbol) whose callee node
 // carries the 0x20000 type region: emit the callee with context 6, the call
-// opcode (base 0x320 from RT_CALL_TYPECODE[5], + 0xc for the 0x20000 region =
-// 0x32c), then the finalize step's trailing member-id word. The selected
+// opcode (base 0x310 from RT_CALL_TYPECODE[1], + 0xc for the 0x20000 region =
+// 0x31c), then the finalize step's trailing member-id word. The selected
 // dispatch record's 0x08 bit drives a per-type validation that emits nothing
 // for a type-tag-2 operation, so the call site ends at the member word.
 
 #[test]
-fn emit_call_byref_common_path_emits_callee_opcode_then_member_word() {
+fn emit_call_procedure_common_path_emits_callee_opcode_then_member_word() {
     let (mut a, null) = arena_with_null();
     let callee = global_long_load(&mut a, 0); // emits GL0 (context-independent)
     // region 0x20000, type tag 2; index 0 → no argument list
-    let desc = byref_call_desc(callee, null, 0, 0x0002_0000, 0x0007, 0);
+    let desc = procedure_call_desc(callee, null, 0, 0x0002_0000, 0x0007, 0);
     let mut e = Emitter::new(&a);
     e.emit_call(&desc, 0);
 
-    // call opcode 0x320 + 0xc, then the finalize trailing member-id word
-    assert_eq!(e.into_bytes(), cat(&[&GL0, &v2(0x32c), &[0x07, 0x00]]));
+    // call opcode 0x310 + 0xc, then the finalize trailing member-id word
+    assert_eq!(e.into_bytes(), cat(&[&GL0, &v2(0x31c), &[0x07, 0x00]]));
 }
 
 // The finalize step's type-node path (call node type region 0x140000) builds a
@@ -1883,7 +1885,7 @@ fn emit_call_finalize_type_node_region_is_gated() {
     let (mut a, null) = arena_with_null();
     let callee = global_long_load(&mut a, 0);
     // region 0x140000 → gated type-node path
-    let desc = byref_call_desc(callee, null, 0, 0x0014_0000, 1, 0);
+    let desc = procedure_call_desc(callee, null, 0, 0x0014_0000, 1, 0);
     Emitter::new(&a).emit_call(&desc, 0);
 }
 
@@ -1901,13 +1903,13 @@ fn emit_call_dispatch_finalize_word_is_type_pool_index_of_node9() {
     let (mut a, null) = arena_with_null();
     let callee = global_long_load(&mut a, 0);
     // flags 0x8000: dispatch path → emit_mode 1; region 0x20000, type tag 2
-    let desc = byref_call_desc(callee, null, 0x8000, 0x0002_0000, 0x0005, 0x1234);
+    let desc = procedure_call_desc(callee, null, 0x8000, 0x0002_0000, 0x0005, 0x1234);
     let mut e = Emitter::new(&a);
     e.emit_call(&desc, 0);
 
-    // map_call_type_code(RT_CALL_TYPECODE[5] = 0x320); member-id word; trailing:
+    // map_call_type_code(RT_CALL_TYPECODE[1] = 0x310); member-id word; trailing:
     // type-pool index 0 (first intern)
-    assert_eq!(e.into_bytes(), cat(&[&GL0, &v2(0x34f), &[0x05, 0x00], &[0x00, 0x00]]));
+    assert_eq!(e.into_bytes(), cat(&[&GL0, &v2(0x169), &[0x05, 0x00], &[0x00, 0x00]]));
 }
 
 // A repeat call with the same `node9` type value reuses the first-seen
@@ -1919,9 +1921,9 @@ fn emit_call_dispatch_finalize_word_dedups_across_call_sites() {
     let (mut a, null) = arena_with_null();
     let callee_a = global_long_load(&mut a, 0);
     let callee_b = global_long_load(&mut a, 4);
-    let desc_a = byref_call_desc(callee_a, null, 0x8000, 0x0002_0000, 1, 0x1234);
+    let desc_a = procedure_call_desc(callee_a, null, 0x8000, 0x0002_0000, 1, 0x1234);
     // distinct type value → next index
-    let desc_b = byref_call_desc(callee_b, null, 0x8000, 0x0002_0000, 2, 0x5678);
+    let desc_b = procedure_call_desc(callee_b, null, 0x8000, 0x0002_0000, 2, 0x5678);
     let desc_c = CallDescriptor {
         node9: 0x1234, // repeat of desc_a's value → dedups to index 0
         member_id: 3,
@@ -1933,7 +1935,7 @@ fn emit_call_dispatch_finalize_word_dedups_across_call_sites() {
     e.emit_call(&desc_b, 0);
     e.emit_call(&desc_c, 0);
 
-    let call_op = v2(0x34f);
+    let call_op = v2(0x169);
     let expected = cat(&[
         &GL0, &call_op, &[0x01, 0x00], // desc_a member id
         &[0x00, 0x00], // desc_a trailing: index 0 (first seen)
@@ -1949,9 +1951,9 @@ fn emit_call_dispatch_finalize_word_dedups_across_call_sites() {
 }
 
 // A 0x61 call node routed through emit_expr assembles the CallDescriptor from
-// its words (word[2]=kind, word[3]=byref, word[5]=arg list, word[6]=callee,
+// its words (word[2]=kind, word[3]=callee symbol kind, word[5]=arg list, word[6]=callee,
 // word[7]=member id) and must produce the same bytes as the equivalent direct
-// emit_call (kind 4, ByRef, region 0x20000, member 7).
+// emit_call (kind 4, procedure, region 0x20000, member 7).
 #[test]
 fn case_0x61_call_node_assembles_descriptor_and_dispatches() {
     let (mut a, _null) = arena_with_null();
@@ -1959,11 +1961,11 @@ fn case_0x61_call_node_assembles_descriptor_and_dispatches() {
     // node(opcode, type_tag, w4, w5=arglist, w6=callee, w7=member)
     let mut raw = NodeArena::node(0x61, 2, 0, 0, callee.0, 7); // type tag 2 → region 0x20000
     raw.w[2] = 4; // convention kind
-    raw.w[3] = 1; // by-reference
+    raw.w[3] = 1; // procedure symbol
     let n = a.alloc(raw);
 
-    // call opcode 0x320 + 0xc; finalize trailing member-id word
-    assert_eq!(emit(&a, n), cat(&[&GL0, &v2(0x32c), &[0x07, 0x00]]));
+    // call opcode 0x310 + 0xc; finalize trailing member-id word
+    assert_eq!(emit(&a, n), cat(&[&GL0, &v2(0x31c), &[0x07, 0x00]]));
 }
 
 // ── Type coercion / conversion cases ─────────────────────────────────────────
@@ -2725,4 +2727,24 @@ fn a_range_test_follows_the_operand_type_and_the_mode() {
         emitter.emit_range_test(tag, text);
         assert_eq!(emitter.into_bytes(), [0xfb, second], "{tag:x} {text}");
     }
+}
+
+// Only a procedure symbol is emitted; a callee that is no symbol, or a symbol of
+// another kind, is refused rather than encoded as a procedure call.
+#[test]
+#[should_panic(expected = "not a symbol")]
+fn emit_call_of_a_non_symbol_callee_is_refused() {
+    let (mut a, null) = arena_with_null();
+    let callee = global_long_load(&mut a, 0);
+    let desc = CallDescriptor { symbol_kind: 0, ..procedure_call_desc(callee, null, 0, 0x0002_0000, 1, 0) };
+    Emitter::new(&a).emit_call(&desc, 0);
+}
+
+#[test]
+#[should_panic(expected = "symbol of another kind")]
+fn emit_call_of_another_symbol_kind_is_refused() {
+    let (mut a, null) = arena_with_null();
+    let callee = global_long_load(&mut a, 0);
+    let desc = CallDescriptor { symbol_kind: 2, ..procedure_call_desc(callee, null, 0, 0x0002_0000, 1, 0) };
+    Emitter::new(&a).emit_call(&desc, 0);
 }

@@ -186,9 +186,7 @@ impl<'a> Emitter<'a> {
     /// (byte 0xec).
     pub(super) fn emit_coerce_node(&mut self, n: &RawNode) {
         self.emit_expr(NodeRef(n.w[4]), 2);
-        let target_tag = n.type_tag();
-        let src_tag = self.arena.get(NodeRef(n.w[4])).type_tag();
-        self.emit_conversion(target_tag, src_tag);
+        self.emit_conversion(n.type_tag(), n.w[5] as i32);
     }
 
     /// Emit the runtime conversion opcode that converts a value of `src_tag` to
@@ -213,6 +211,19 @@ impl<'a> Emitter<'a> {
                 }
                 _ => {}
             }
+        }
+        // A `Boolean` source converts like an `Integer` except to `Byte` and
+        // `String`; a `Date` source has its own forms for `Variant` and `String`.
+        let special = match (src_tag, target_tag) {
+            (3, 5) => Some(0x138),
+            (3, 0x10) => Some(0x3c7),
+            (0xc, 0xf) => Some(0x2fb),
+            (0xc, 0x10) => Some(0x3c8),
+            _ => None,
+        };
+        if let Some(opcode) = special {
+            self.emit_value2(opcode);
+            return;
         }
         let opcode = Self::assign_store_base(target_tag) + Self::assign_source_adjust(src_tag);
         self.emit_value2(opcode as usize);

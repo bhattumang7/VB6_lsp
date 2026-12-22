@@ -13,10 +13,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// The behaviour-flag byte (`+0x1d`) of the dispatch record selected for a
-    /// call of the given convention kind / by-reference mode.
-    pub(super) fn call_record_flag_1d(kind: i32, byref: i32) -> u8 {
+    /// call of the given convention kind and callee symbol kind.
+    pub(super) fn call_record_flag_1d(kind: i32, symbol_kind: i32) -> u8 {
         use crate::tables::{RT_CALL_CONV_RECORDS, RT_CALL_KIND_CLASS, RT_CALL_SPECIAL_RECORD};
-        if byref == 1 && kind == 4 {
+        if symbol_kind == 1 && kind == 4 {
             RT_CALL_SPECIAL_RECORD[0x1d]
         } else {
             let class = (RT_CALL_KIND_CLASS[kind as usize] & 3) as usize;
@@ -26,22 +26,21 @@ impl<'a> Emitter<'a> {
 
     /// Emit a call site from a resolved [`CallDescriptor`].
     ///
-    /// Direct emission of the by-reference (method/Sub) call path: compute the
-    /// call opcode from the convention kind and node flags, emit the argument
-    /// list and the callee reference, then the call opcode (and the member-id
-    /// word on the dispatch path). Paths that need machinery not yet built — the
-    /// early-bound dispatch lookup, the type-expression argument path, the
-    /// value-returning (ByVal) result-type path, and the coercion sequence — are
-    /// `unimplemented!()` with what they require.
+    /// A callee that is a procedure symbol (kind 1) is emitted here: the call
+    /// opcode from the convention kind and node flags, the argument list, the
+    /// callee reference, the call opcode and the member-id word. Paths that need
+    /// machinery not yet built — the early-bound dispatch lookup, the
+    /// type-expression argument path, the other callee kinds, and the coercion
+    /// sequence — are `unimplemented!()` with what they require.
     pub fn emit_call(&mut self, desc: &CallDescriptor, context: u32) -> u32 {
         let kind = desc.kind;
-        let byref = desc.byref;
+        let symbol_kind = desc.symbol_kind;
         let flags = desc.flags;
         let byte5 = (flags >> 8) & 0xff;
-        let rec_1d = Self::call_record_flag_1d(kind, byref);
+        let rec_1d = Self::call_record_flag_1d(kind, symbol_kind);
 
         // Early-bound dispatch (byte 1 bit 0x20): needs the dispatch-type lookup.
-        if byref == 1 && flags & 0x2000 != 0 {
+        if symbol_kind == 1 && flags & 0x2000 != 0 {
             unimplemented!(
                 "call early-bound dispatch (flag 0x2000): needs the dispatch-type \
                  lookup; Phase 5"
@@ -55,14 +54,19 @@ impl<'a> Emitter<'a> {
             self.emit_opcode2(0x265, desc.size);
         }
         self.emit_call_arguments(desc, byte5);
-        // Value-returning (ByVal) calls take the result-type table path.
-        if byref != 1 {
-            unimplemented!(
-                "value-returning (ByVal) call: needs the result-type table; Phase 5"
-            );
+        match symbol_kind {
+            1 => {}
+            0 => unimplemented!(
+                "call through a callee that is not a symbol: emit the callee with \
+                 context 1 and offset the opcode by the callee's type"
+            ),
+            _ => unimplemented!(
+                "call of a symbol of another kind: needs the structure size and \
+                 member-type model"
+            ),
         }
-        // By-reference (method / Sub) call: emit the callee reference, the call
-        // opcode, then (dispatch path) the member-id word.
+        // Procedure call: emit the callee reference, the call opcode, then
+        // (dispatch path) the member-id word.
         if byte5 & 0x20 == 0 {
             self.emit_expr(desc.callee, 6);
         }
@@ -89,7 +93,7 @@ impl<'a> Emitter<'a> {
     /// The call opcode and finalize emit mode for a call descriptor.
     fn call_opcode_and_mode(desc: &CallDescriptor, rec_1d: u8) -> (i32, i32) {
         let flags = desc.flags;
-        let call_op = call_type_code(desc.kind, desc.byref == 1, flags & 0x2000 != 0) as i32;
+        let call_op = call_type_code(desc.kind, desc.symbol_kind == 1, flags & 0x2000 != 0) as i32;
         if flags & 0x8000 == 0 {
             return (Self::call_op_by_region(desc, call_op, rec_1d), 0);
         }
@@ -111,9 +115,9 @@ impl<'a> Emitter<'a> {
         }
         match desc.node_word0 & 0xffff_0000 {
             0x20000 => {
-                if flags & 0x200 != 0 && desc.byref == 1 {
+                if flags & 0x200 != 0 && desc.symbol_kind == 1 {
                     unimplemented!(
-                        "call coercion sequence (0x20000 + flag 0x200, ByRef): needs \
+                        "call coercion sequence (0x20000 + flag 0x200, procedure): needs \
                          the coercion path; Phase 5"
                     );
                 }
