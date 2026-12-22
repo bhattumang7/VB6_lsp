@@ -52,8 +52,23 @@ pub fn environment() -> Environment {
         form_windows: Vec::new(),
         character_size: (7, 16),
         half_width: None,
+        code_page: encoding_rs::WINDOWS_1252,
+        capitals: latin_capitals(),
         external_controls: Vec::new(),
     }
+}
+
+/// The letters of the Windows-1252 code page and their capitals.
+pub fn latin_capitals() -> Box<[Option<u8>; 256]> {
+    Box::new(std::array::from_fn(|index| match index as u8 {
+        byte @ b'a'..=b'z' => Some(byte - 0x20),
+        byte @ (b'A'..=b'Z' | 0x83 | 0x8A | 0x8C | 0x8E | 0x9F | 0xAA | 0xB5 | 0xBA) => Some(byte),
+        byte @ (0x9A | 0x9C | 0x9E) => Some(byte - 0x10),
+        byte @ (0xC0..=0xD6 | 0xD8..=0xDF) => Some(byte),
+        byte @ (0xE0..=0xF6 | 0xF8..=0xFE) => Some(byte - 0x20),
+        0xFF => Some(0x9F),
+        _ => None,
+    }))
 }
 
 pub fn identity() -> FormIdentity {

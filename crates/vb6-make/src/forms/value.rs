@@ -2,17 +2,27 @@
 
 use super::coerce::{self, Source};
 use super::number::Number;
+use encoding_rs::Encoding;
 use vb6_formats::frm::{BeginBlock, PropValue, Property};
 use vb6_formats::frx::records::{
     ItemDataRecord, LenPrefixedBytes, ListRecord, PictureRecord, PropertyPagesRecord,
     StdFontRecord, StringShortBytes,
 };
-use vb6_formats::frx::{self, FrxReader, FrxRef, FrxValue};
+use vb6_formats::frx::{self, FrxReader, FrxRef};
 
 use super::{syntax, FormError};
 
 /// The bytes of a companion file, by the name the designer section gives it.
 pub type Companions<'a> = dyn Fn(&str) -> Option<Vec<u8>> + 'a;
+
+/// What the lines are read with: the companion files and the ANSI code page.
+#[derive(Clone, Copy)]
+pub struct Files<'a> {
+    pub companions: &'a Companions<'a>,
+    pub code_page: &'static Encoding,
+    /// See [`super::Environment::capitals`].
+    pub capitals: &'a [Option<u8>; 256],
+}
 
 /// One property line of a control, with what is needed to report it.
 #[derive(Clone, Copy)]
@@ -20,7 +30,7 @@ pub struct Value<'a> {
     control: &'a str,
     property: &'a str,
     text: &'a str,
-    companions: &'a Companions<'a>,
+    companions: Files<'a>,
 }
 
 /// The plain (not `BeginProperty`) line named `name`, if the block has one. Of a repeated
@@ -28,7 +38,7 @@ pub struct Value<'a> {
 pub fn find<'a>(
     block: &'a BeginBlock,
     name: &str,
-    companions: &'a Companions<'a>,
+    companions: Files<'a>,
 ) -> Option<Value<'a>> {
     find_in(&block.name, &block.properties, name, companions)
 }
@@ -38,7 +48,7 @@ pub fn find_in<'a>(
     control: &'a str,
     properties: &'a [Property],
     name: &str,
-    companions: &'a Companions<'a>,
+    companions: Files<'a>,
 ) -> Option<Value<'a>> {
     properties.iter().rev().find_map(|p| match &p.value {
         PropValue::Scalar(text) if p.name.eq_ignore_ascii_case(name) => Some(Value {
@@ -52,6 +62,10 @@ pub fn find_in<'a>(
 }
 
 impl<'a> Value<'a> {
+    fn ansi(&self, text: &str) -> Result<Vec<u8>, FormError> {
+        ansi(text, self.companions.code_page)
+    }
+
     pub fn bad(&self) -> FormError {
         FormError::BadValue {
             control: self.control.to_string(),
@@ -89,7 +103,7 @@ impl<'a> Value<'a> {
 
     /// The number of a menu shortcut, which the line spells without quotes.
     pub fn shortcut(&self) -> Result<i16, FormError> {
-        super::shortcut::number(&ansi(self.text)?).ok_or_else(|| self.refused())
+        super::shortcut::number(&self.ansi(self.text)?, self.companions.capitals).ok_or_else(|| self.refused())
     }
 
     /// The bytes of a string value: quoted in the line, or held in the companion file.
@@ -113,18 +127,19 @@ impl<'a> Value<'a> {
             .strip_prefix('"')
             .and_then(|t| t.strip_suffix('"'))
             .ok_or_else(|| self.bad())?;
-        ansi(&quoted.replace("\"\"", "\""))
+        self.ansi(&quoted.replace("\"\"", "\""))
     }
 
     /// The text of a quoted value.
     pub fn characters(&self) -> Result<String, FormError> {
-        // Windows-1252 both ways, so that a companion value and a quoted one agree.
         let bytes = self.string()?;
-        let mut record = Vec::new();
-        LenPrefixedBytes::write(&bytes, &mut record);
-        match frx::decode(&record, 0, frx::PropKind::StringLong) {
-            Ok(FrxValue::Text(text)) => Ok(text),
-            _ => Err(self.bad()),
+        match self
+            .companions
+            .code_page
+            .decode_without_bom_handling_and_without_replacement(&bytes)
+        {
+            Some(text) => Ok(text.into_owned()),
+            None => unimplemented!("widen bytes that are no text of the ANSI code page"),
         }
     }
 
@@ -196,7 +211,7 @@ impl<'a> Value<'a> {
         reference: &FrxRef,
         read: impl FnOnce(&mut FrxReader<'_>) -> Result<T, frx::FrxError>,
     ) -> Result<T, FormError> {
-        let bytes = (self.companions)(&reference.file)
+        let bytes = (self.companions.companions)(&reference.file)
             .ok_or_else(|| FormError::MissingCompanion(reference.file.clone()))?;
         let mut reader = FrxReader::new(&bytes);
         reader
@@ -217,16 +232,14 @@ enum Image {
 }
 
 /// Text in the ANSI code page.
-pub fn ansi(text: &str) -> Result<Vec<u8>, FormError> {
-    let mut bytes = frx::encode(&FrxValue::Text(text.to_string()), frx::PropKind::StringLong);
-    bytes.drain(..4);
-    let mut record = Vec::new();
-    LenPrefixedBytes::write(&bytes, &mut record);
-    // A character outside the code page comes back changed; so would two-byte text.
-    match frx::decode(&record, 0, frx::PropKind::StringLong) {
-        Ok(FrxValue::Text(back)) if back == text => Ok(bytes),
-        _ => Err(FormError::Unmappable(text.to_string())),
+pub fn ansi(text: &str, code_page: &'static Encoding) -> Result<Vec<u8>, FormError> {
+    let (bytes, _, unmappable) = code_page.encode(text);
+    // A character the code page has only a substitute for comes back changed.
+    let back = code_page.decode_without_bom_handling(&bytes).0;
+    if unmappable || back != text {
+        return Err(FormError::Unmappable(text.to_string()));
     }
+    Ok(bytes.into_owned())
 }
 
 /// What a line of a property block holds, before the object converts it to the type
@@ -287,7 +300,7 @@ impl<'a> Value<'a> {
                 self.string()?;
                 return Ok(Member::Text);
             }
-            let file = (self.companions)(&reference.file)
+            let file = (self.companions.companions)(&reference.file)
                 .ok_or_else(|| FormError::MissingCompanion(reference.file.clone()))?;
             // Nothing can be held past the end of the file.
             if reference.offset as usize > file.len() {
@@ -372,7 +385,7 @@ impl<'a> Value<'a> {
         coerce::string(&number)
             .map(|units| {
                 let text = String::from_utf16(&units).map_err(|_| self.bad())?;
-                ansi(&text)
+                self.ansi(&text)
             })
             .transpose()
     }
@@ -388,6 +401,8 @@ pub fn takes_size(ten_thousandths: u64, dpi: u64) -> bool {
 
 /// The longest face name, in characters, that a font takes.
 const LONGEST_FACE: usize = 31;
+/// The most bytes of a face name that a stored font takes.
+const LONGEST_STORED_FACE: usize = 32;
 /// The largest size of a font: 65535 points, in ten-thousandths.
 const LARGEST_SIZE: u64 = 655_350_000;
 /// A font's height on the screen, in dots, stays below this.
@@ -398,7 +413,7 @@ const LARGEST_HEIGHT: u64 = 0x24_0000;
 pub fn check_members(
     control: &str,
     members: &[Property],
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<(), FormError> {
     for property in members {
         if let PropValue::Scalar(text) = &property.value {
@@ -421,7 +436,7 @@ pub fn font(
     members: &[Property],
     start: &StdFontRecord,
     dpi: u64,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<StdFontRecord, FormError> {
     // Of two members with one name, the first is read.
     let member = |name: &str| {
@@ -433,11 +448,21 @@ pub fn font(
     let mut font = start.clone();
     if let Some(name) = member("Name") {
         if let Some(face) = name.member_string()? {
-            if face.len() > LONGEST_FACE {
+            let wide = |bytes: &[u8]| {
+                companions
+                    .code_page
+                    .decode_without_bom_handling(bytes)
+                    .0
+                    .into_owned()
+            };
+            if wide(&face).encode_utf16().count() > LONGEST_FACE {
                 return Err(name.refused());
             }
+            if face.len() > LONGEST_STORED_FACE {
+                unimplemented!("store a face name longer than 32 bytes of the ANSI code page");
+            }
             // A name that differs only in case keeps the spelling the font has.
-            if !face.eq_ignore_ascii_case(&font.name) {
+            if !wide(&face).eq_ignore_ascii_case(&wide(&font.name)) {
                 font.name = face;
             }
         }

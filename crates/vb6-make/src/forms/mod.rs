@@ -26,9 +26,10 @@ mod window;
 
 use std::fmt;
 
-use vb6_formats::frm::{BeginBlock, FrmFile, PropValue};
+use vb6_formats::frm::{BeginBlock, FrmFile, PropValue, Property};
 
 use class::{Class, Syntax};
+use encoding_rs::Encoding;
 use vb6_formats::frx::FrxError;
 
 pub use scale::{
@@ -36,6 +37,7 @@ pub use scale::{
     ListWindow, Persistence, PictureSize, Scale, ScrollBarMetrics,
 };
 pub use value::Companions;
+use value::Files;
 
 /// The two identifiers made for a form each time its project is opened, as the
 /// bytes of a GUID in memory.
@@ -251,8 +253,60 @@ fn localize(block: &mut BeginBlock, symbol: char) -> Result<(), FormError> {
         .try_for_each(|child| localize(child, symbol))
 }
 
-/// The most bytes that are read of a value that is not a quoted string.
-const LONGEST_VALUE: usize = 260;
+/// The most bytes that are read of a value that is not a quoted string, and of one that
+/// has a `:` or a `\\` early enough to be a file name.
+const LONGEST_VALUE: usize = 128;
+const LONGEST_PATH: usize = 260;
+
+/// The ANSI bytes of a value that is not a quoted string, as far as it is read.
+fn read_value(text: &str, code_page: &'static Encoding) -> Result<Vec<u8>, FormError> {
+    let mut bytes = value::ansi(text, code_page)?;
+    // The longer limit holds from a `:` or `\` met before the shorter one is passed;
+    // the first byte does not count.
+    let path = bytes
+        .iter()
+        .take(LONGEST_VALUE + 1)
+        .skip(1)
+        .any(|&b| b == b':' || b == b'\\');
+    bytes.truncate(if path { LONGEST_PATH } else { LONGEST_VALUE });
+    Ok(bytes)
+}
+
+fn quoted(text: &str) -> bool {
+    text.starts_with('"') || text.starts_with("$\"")
+}
+
+/// Cut the members of property blocks to what is read of them.
+fn shorten_members(
+    block: &mut BeginBlock,
+    code_page: &'static Encoding,
+) -> Result<(), FormError> {
+    fn members(
+        properties: &mut [Property],
+        code_page: &'static Encoding,
+    ) -> Result<(), FormError> {
+        for property in properties {
+            match &mut property.value {
+                PropValue::Scalar(text) if !quoted(text) && text.len() > LONGEST_VALUE => {
+                    let bytes = read_value(text, code_page)?;
+                    *text = code_page.decode_without_bom_handling(&bytes).0.into_owned();
+                }
+                PropValue::Bag(inner) => members(inner, code_page)?,
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    for property in &mut block.properties {
+        if let PropValue::Bag(inner) = &mut property.value {
+            members(inner, code_page)?;
+        }
+    }
+    block
+        .children
+        .iter_mut()
+        .try_for_each(|child| shorten_members(child, code_page))
+}
 
 /// Rewrite the values of a designer section that are not strings as they are read:
 /// cut to their longest length; in a number with a fraction the first `.` stands for
@@ -266,17 +320,13 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
             continue;
         };
         let syntax = class.and_then(|c| c.syntax(&property.name));
-        if syntax == Some(Syntax::Text) || text.starts_with('"') || text.starts_with("$\"") {
+        if syntax == Some(Syntax::Text) || quoted(text) {
             continue;
         }
-        let written = text.clone();
-        if let Some((end, _)) = text.char_indices().nth(LONGEST_VALUE) {
-            if environment.half_width.is_none() || text.is_ascii() {
-                text.truncate(end);
-            }
-        }
+        let code_page = environment.code_page;
+        let mut bytes = read_value(text, code_page)?;
         let fraction = symbol != '.'
-            && !text.contains(':')
+            && !bytes.contains(&b':')
             && match class {
                 Some(_) => matches!(
                     syntax,
@@ -287,14 +337,17 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
                     .iter()
                     .any(|n| n.eq_ignore_ascii_case(&property.name)),
             };
+        let symbol_bytes = value::ansi(symbol.encode_utf8(&mut [0; 4]), code_page)?;
         if fraction {
-            *text = text.replacen('.', symbol.encode_utf8(&mut [0; 4]), 1);
+            if let Some(at) = bytes.iter().position(|&b| b == b'.') {
+                bytes.splice(at..=at, symbol_bytes);
+            }
         }
         if let Some(known) = &environment.half_width {
-            if !text.is_ascii() {
-                *text = known
+            if !bytes.is_ascii() {
+                bytes = known
                     .iter()
-                    .find(|h| h.text == *text)
+                    .find(|h| h.text == bytes)
                     .ok_or_else(|| FormError::MissingHalfWidth {
                         control: block.name.clone(),
                         property: property.name.clone(),
@@ -303,16 +356,19 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
                     .clone();
             }
         }
+        // A character the cut has split in two reads as no digit or letter.
+        let mut read = code_page.decode_without_bom_handling(&bytes).0.into_owned();
         if fraction {
-            if text.contains('.') {
+            if read.contains('.') {
                 return Err(FormError::Refused {
                     control: block.name.clone(),
                     property: property.name.clone(),
-                    value: written,
+                    value: text.clone(),
                 });
             }
-            *text = text.replace(symbol, ".");
+            read = read.replace(symbol, ".");
         }
+        *text = read;
     }
     block
         .children
@@ -329,15 +385,21 @@ pub fn encode_form(
 ) -> Result<Vec<u8>, FormError> {
     let root = form.root.as_ref().ok_or(FormError::NotAForm)?;
     let old_format = ["1.00", "2.00"].contains(&form.version.as_str());
+    let files = Files {
+        companions,
+        code_page: environment.code_page,
+        capitals: &environment.capitals,
+    };
     let mut root = root.clone();
+    shorten_members(&mut root, environment.code_page)?;
     if environment.decimal_symbol != '.' {
         localize(&mut root, environment.decimal_symbol)?;
     }
     normalized(&mut root, environment)?;
     let root = &measured(&root, environment);
-    let tree = tree::build(root, old_format, environment, companions)?;
+    let tree = tree::build(root, old_format, environment, files)?;
 
-    let mdi_child = value::find(root, "MDIChild", companions)
+    let mdi_child = value::find(root, "MDIChild", files)
         .map(|v| v.boolean())
         .transpose()?
         .unwrap_or(false);

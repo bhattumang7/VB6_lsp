@@ -12,14 +12,14 @@ const FIRST_FUNCTION_KEY: [i16; 4] = [27, 39, 51, 63];
 
 /// The number of the shortcut spelled `text`, in the ANSI code page; `None` for a
 /// spelling that names no shortcut.
-pub fn number(text: &[u8]) -> Option<i16> {
+pub fn number(text: &[u8], capitals: &[Option<u8>; 256]) -> Option<i16> {
     let (&first, &second) = (text.first()?, text.get(1)?);
     if first == second {
         return None;
     }
     // Ctrl with a letter.
     if first == b'^' && text.len() == 2 {
-        if let Some(upper) = upper_letter(second) {
+        if let Some(upper) = capitals[usize::from(second)] {
             return Some(i16::from(upper) - i16::from(b'@')).filter(|&n| n <= LAST);
         }
     }
@@ -52,16 +52,3 @@ pub fn number(text: &[u8]) -> Option<i16> {
 
 /// The number of Alt+Backspace, the highest there is.
 const LAST: i16 = 79;
-
-/// The capital of a letter of the Windows-1252 code page; `None` for anything else.
-fn upper_letter(byte: u8) -> Option<u8> {
-    match byte {
-        b'a'..=b'z' => Some(byte - 0x20),
-        b'A'..=b'Z' | 0x83 | 0x8A | 0x8C | 0x8E | 0x9F | 0xAA | 0xB5 | 0xBA => Some(byte),
-        0x9A | 0x9C | 0x9E => Some(byte - 0x10),
-        0xC0..=0xD6 | 0xD8..=0xDF => Some(byte),
-        0xE0..=0xF6 | 0xF8..=0xFE => Some(byte - 0x20),
-        0xFF => Some(0x9F),
-        _ => None,
-    }
-}

@@ -5,7 +5,7 @@ use vb6_formats::frm::{Property, PropValue};
 
 use super::coerce::{self, Source};
 use super::number::Number;
-use super::value::{self, Companions, Member, Value};
+use super::value::{self, Files, Member, Value};
 use super::{Environment, FormError};
 
 const SIGNATURE: u32 = 0x6B26_3850;
@@ -49,7 +49,7 @@ pub(super) fn save(
     control: &str,
     class: &str,
     members: &[Property],
-    companions: &Companions<'_>,
+    companions: Files<'_>,
     environment: &Environment,
 ) -> Result<Option<Vec<u8>>, FormError> {
     let object = load(control, members, companions, environment)?;
@@ -74,7 +74,7 @@ pub(super) fn save(
 fn load(
     control: &str,
     members: &[Property],
-    companions: &Companions<'_>,
+    companions: Files<'_>,
     environment: &Environment,
 ) -> Result<DataFormat, FormError> {
     // Of two members with one name, the first is read.

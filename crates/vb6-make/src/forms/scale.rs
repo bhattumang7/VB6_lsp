@@ -45,13 +45,18 @@ pub struct Environment {
     /// that is not a string in half-width characters: what it makes of the values
     /// that are not plain ASCII. `None` on other systems.
     pub half_width: Option<Vec<HalfWidth>>,
+    /// The ANSI code page of the system, which the text of the program is in.
+    pub code_page: &'static encoding_rs::Encoding,
+    /// For each byte of the code page the system calls a letter, its capital.
+    pub capitals: Box<[Option<u8>; 256]>,
 }
 
 /// A value of a designer line and its half-width form, as the system converts it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HalfWidth {
-    pub text: String,
-    pub narrow: String,
+    /// Both in the ANSI code page.
+    pub text: Vec<u8>,
+    pub narrow: Vec<u8>,
 }
 
 /// A control of another library or of the project: what its component is, and what

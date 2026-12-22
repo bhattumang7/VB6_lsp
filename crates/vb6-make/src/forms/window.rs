@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use super::class::Class;
 use super::record::Context;
 use super::scale::Environment;
-use super::value::{self, Companions};
+use super::value::{self, Files};
 use super::FormError;
 
 /// The furthest a window reaches, in pixels, either way from the origin.
@@ -323,7 +323,7 @@ pub fn aligned<'a>(
     block: &'a BeginBlock,
     twips: [i32; 4],
     environment: &Environment,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<Option<Aligned<'a>>, FormError> {
     if !class.knows("Align") {
         return Ok(None);

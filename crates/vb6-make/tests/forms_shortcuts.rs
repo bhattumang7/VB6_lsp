@@ -5,13 +5,17 @@ mod form_support;
 use form_support::*;
 use vb6_make::forms::{shortcut, FormError};
 
+fn shortcut_of(text: &[u8]) -> Option<i16> {
+    shortcut::number(text, &latin_capitals())
+}
+
 #[test]
 fn control_with_a_letter() {
     for (number, letter) in (b'A'..=b'Z').enumerate() {
         let number = number as i16 + 1;
-        assert_eq!(shortcut::number(&[b'^', letter]), Some(number));
+        assert_eq!(shortcut_of(&[b'^', letter]), Some(number));
         assert_eq!(
-            shortcut::number(&[b'^', letter.to_ascii_lowercase()]),
+            shortcut_of(&[b'^', letter.to_ascii_lowercase()]),
             Some(number)
         );
     }
@@ -24,13 +28,13 @@ fn function_keys_alone_and_with_control_and_shift() {
         for key in keys {
             let text = format!("{prefix}{{F{key}}}");
             assert_eq!(
-                shortcut::number(text.as_bytes()),
+                shortcut_of(text.as_bytes()),
                 Some(first + key - 1),
                 "{text}"
             );
         }
     }
-    assert_eq!(shortcut::number(b"{f12}"), Some(38));
+    assert_eq!(shortcut_of(b"{f12}"), Some(38));
 }
 
 #[test]
@@ -46,7 +50,7 @@ fn editing_keys() {
         ("%{BKSP}", 79),
         ("%{BACKSPACE}", 79),
     ] {
-        assert_eq!(shortcut::number(text.as_bytes()), Some(number), "{text}");
+        assert_eq!(shortcut_of(text.as_bytes()), Some(number), "{text}");
     }
 }
 
@@ -72,18 +76,18 @@ fn spellings_that_name_no_shortcut() {
         "x{F1}",
         "1",
     ] {
-        assert_eq!(shortcut::number(text.as_bytes()), None, "{text}");
+        assert_eq!(shortcut_of(text.as_bytes()), None, "{text}");
     }
 }
 
 #[test]
 fn letters_outside_ascii() {
     // Few of the other letters have a number low enough to be a shortcut.
-    assert_eq!(shortcut::number(&[b'^', 0x9A]), Some(74));
-    assert_eq!(shortcut::number(&[b'^', 0x8C]), Some(76));
-    assert_eq!(shortcut::number(&[b'^', 0x9E]), Some(78));
-    assert_eq!(shortcut::number(&[b'^', 0x83]), Some(67));
-    assert_eq!(shortcut::number(&[b'^', 0xE9]), None);
+    assert_eq!(shortcut_of(&[b'^', 0x9A]), Some(74));
+    assert_eq!(shortcut_of(&[b'^', 0x8C]), Some(76));
+    assert_eq!(shortcut_of(&[b'^', 0x9E]), Some(78));
+    assert_eq!(shortcut_of(&[b'^', 0x83]), Some(67));
+    assert_eq!(shortcut_of(&[b'^', 0xE9]), None);
 }
 
 fn menu(shortcut: &str) -> String {
@@ -137,4 +141,18 @@ fn a_shortcut_is_spelled_without_blanks() {
         encode_with(&menu("+^{F1}   'Ctrl+Shift+F1"), &[]),
         encode_with(&menu("+^{F1}"), &[])
     );
+}
+
+#[test]
+fn the_letters_of_ctrl_are_those_of_the_code_page() {
+    // In Windows-1251 the byte 0xE0 is a small letter whose capital is 0xC0, and 0xB8
+    // one whose capital is 0xA8.
+    let mut capitals = [None; 256];
+    capitals[0xE0] = Some(0xC0);
+    capitals[0xB8] = Some(0xA8);
+    assert_eq!(shortcut::number(&[b'^', 0xB8], &capitals), None);
+    assert_eq!(shortcut::number(&[b'^', 0xE0], &capitals), None);
+    capitals[b'a' as usize] = Some(b'A');
+    assert_eq!(shortcut::number(b"^a", &capitals), Some(1));
+    assert_eq!(shortcut::number(b"^b", &capitals), None);
 }

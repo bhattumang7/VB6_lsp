@@ -9,7 +9,7 @@ use super::class::Class;
 use super::record::{self, Context};
 use super::scale::{Environment, ExternalControl, Scale};
 use super::tables::EXTERNAL;
-use super::value::{self, Companions};
+use super::value::{self, Files};
 use super::window;
 use super::FormError;
 
@@ -37,7 +37,7 @@ pub struct Tree {
 
 struct Walk<'a> {
     environment: &'a Environment,
-    companions: &'a Companions<'a>,
+    companions: Files<'a>,
     form_font: StdFontRecord,
     old_format: bool,
     ids: HashMap<String, u8>,
@@ -77,7 +77,7 @@ pub fn build<'a>(
     root: &BeginBlock,
     old_format: bool,
     environment: &'a Environment,
-    companions: &'a Companions<'a>,
+    companions: Files<'a>,
 ) -> Result<Tree, FormError> {
     let class = class_of(root);
     let Some(class_identifier) = class.root_identifier() else {
@@ -161,7 +161,7 @@ fn is_built_in(block: &BeginBlock) -> bool {
 fn external_of<'a>(
     block: &BeginBlock,
     environment: &'a Environment,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<Option<&'a ExternalControl>, FormError> {
     if is_built_in(block) {
         return Ok(None);
@@ -192,7 +192,7 @@ fn is_menu(block: &BeginBlock) -> bool {
 fn tab_order(
     root: &BeginBlock,
     environment: &Environment,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<HashMap<*const BeginBlock, i16>, FormError> {
     /// The number of a control that is still waiting for one.
     const UNNUMBERED: i16 = i16::MAX;
@@ -200,7 +200,7 @@ fn tab_order(
     fn load<'a>(
         block: &'a BeginBlock,
         environment: &Environment,
-        companions: &Companions<'_>,
+        companions: Files<'_>,
         taken: &mut HashSet<i16>,
         order: &mut Vec<(&'a BeginBlock, i16)>,
     ) -> Result<(), FormError> {

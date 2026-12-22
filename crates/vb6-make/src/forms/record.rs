@@ -5,7 +5,7 @@ use vb6_formats::frx::{self, records::StdFontRecord};
 
 use super::class::{Class, DefaultValue, Kind, Limit, Property, Syntax};
 use super::scale::{Axis, ClientArea, Environment, ExternalControl, Scale};
-use super::value::{self, Companions, Value};
+use super::value::{self, Files, Value};
 use super::{format, syntax, window, FormError};
 
 /// The byte that ends the properties of a record.
@@ -15,7 +15,7 @@ const END_OF_PROPERTIES: u8 = 0xFF;
 #[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub environment: &'a Environment,
-    pub companions: &'a Companions<'a>,
+    pub companions: Files<'a>,
     /// The font of the root object, which every new control starts with a copy of.
     pub form_font: &'a StdFontRecord,
     /// Whether the file is of a version whose controls start with another font.
@@ -63,10 +63,16 @@ pub fn write(
     if let Some(index) = index {
         out.extend_from_slice(&index.to_le_bytes());
     }
-    string(out, &value::ansi(&block.name)?)?;
+    string(
+        out,
+        &value::ansi(&block.name, context.environment.code_page)?,
+    )?;
     out.push(class.type_code);
     if let Some(external) = context.external {
-        string(out, &value::ansi(&external.class_name)?)?;
+        string(
+            out,
+            &value::ansi(&external.class_name, context.environment.code_page)?,
+        )?;
     }
     for property in class.properties.iter().filter(|p| context.has(p.name)) {
         write_property(out, class, property, block, context)?;
@@ -1009,7 +1015,7 @@ pub fn font_of(
     block: &BeginBlock,
     start: &StdFontRecord,
     environment: &Environment,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<StdFontRecord, FormError> {
     let line = |name| value::find(block, name, companions);
     let mut font = start.clone();
@@ -1153,7 +1159,7 @@ fn write_scale_mode(
 pub fn user_scale(
     block: &BeginBlock,
     environment: &Environment,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<Scale, FormError> {
     let number = |name| {
         value::find(block, name, companions)
@@ -1189,7 +1195,7 @@ pub fn user_scale(
 fn client_area<'e>(
     block: &BeginBlock,
     environment: &'e Environment,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<Option<&'e ClientArea>, FormError> {
     let index = value::find(block, "Index", companions)
         .map(|v| v.short())
@@ -1213,7 +1219,7 @@ fn unit_factor(area: &ClientArea, environment: &Environment, axis: Axis, units: 
 pub fn own_scale(
     block: &BeginBlock,
     environment: &Environment,
-    companions: &Companions<'_>,
+    companions: Files<'_>,
 ) -> Result<Scale, FormError> {
     let Some(line) = value::find(block, "ScaleMode", companions) else {
         return Ok(Scale::TWIPS);
