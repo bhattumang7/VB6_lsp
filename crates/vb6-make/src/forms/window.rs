@@ -50,91 +50,87 @@ pub fn within_reach(pixel: i32) -> i32 {
 /// The furthest a window can be moved to, in pixels, on the far and the near side.
 const FURTHEST_MOVE: (i64, i64) = (i16::MIN as i64, i16::MAX as i64);
 
-/// How far a control was moved along one axis, in one or more steps.
-#[derive(Debug, Clone, Copy)]
-struct Travel {
-    distance: i64,
-    /// Where a window that was moved can be, after stopping at each step.
-    low: i64,
-    high: i64,
-}
+/// The moves a control went through after it was read, in pixels, in turn.
+#[derive(Debug, Clone, Default)]
+pub struct Moved(Vec<[i32; 2]>);
 
-/// The moves a control went through after it was read. What its container draws goes
-/// the whole distance; a window stops at each step no further than it can be moved to.
-#[derive(Debug, Clone, Copy)]
-pub struct Moved([Travel; 2]);
-
-impl Default for Moved {
-    fn default() -> Self {
-        let (low, high) = FURTHEST_MOVE;
-        Self(
-            [Travel {
-                distance: 0,
-                low,
-                high,
-            }; 2],
-        )
-    }
+/// Where the moves of a window end, and where it was after the last of them that it
+/// could not follow all the way.
+struct Travelled {
+    at: [i32; 2],
+    stopped: Option<[i32; 2]>,
 }
 
 impl Moved {
-    /// These moves followed by one of `by` pixels.
-    pub fn then(self, by: [i32; 2]) -> Self {
-        let (near, far) = FURTHEST_MOVE;
-        let step = |travel: Travel, by: i32| {
-            let by = i64::from(by);
-            Travel {
-                distance: travel.distance + by,
-                low: (travel.low + by).clamp(near, far),
-                high: (travel.high + by).clamp(near, far),
-            }
-        };
-        Self([step(self.0[0], by[0]), step(self.0[1], by[1])])
+    /// Add a move of `by` pixels.
+    pub fn push(&mut self, by: [i32; 2]) {
+        self.0.push(by);
     }
 
     /// Where the pixel `from` along `side` (0 across, 1 down) is after the moves.
+    /// What has a window stops at each step no further than it can be moved to;
+    /// drawn positions are 32-bit numbers that wrap.
     pub fn apply(&self, side: usize, from: i32, windowed: bool) -> i32 {
-        let travel = self.0[side];
-        let to = i64::from(from) + travel.distance;
         if windowed {
-            to.clamp(travel.low, travel.high) as i32
+            let mut at = [0; 2];
+            at[side] = from;
+            self.travel(at).at[side]
         } else {
-            // Drawn positions are 32-bit numbers that wrap.
-            to as i32
+            self.0.iter().fold(from, |at, by| at.wrapping_add(by[side]))
         }
+    }
+
+    fn travel(&self, from: [i32; 2]) -> Travelled {
+        let (near, far) = FURTHEST_MOVE;
+        let mut travelled = Travelled {
+            at: from,
+            stopped: None,
+        };
+        for by in &self.0 {
+            let asked = [0, 1].map(|side| i64::from(travelled.at[side]) + i64::from(by[side]));
+            travelled.at = asked.map(|to| to.clamp(near, far) as i32);
+            if asked != travelled.at.map(i64::from) {
+                travelled.stopped = Some(travelled.at);
+            }
+        }
+        travelled
     }
 }
 
-/// Move a control: all four numbers become whole pixels. A `windowed` control starts
-/// from the window as created, which is within reach and no larger than the reach
-/// either way, and is then moved step by step. What has no window of its own has no
-/// such bounds.
+/// Move a control while its form loads, and say whether that changed its numbers.
+///
+/// What has no window of its own takes its new place, all four numbers in whole
+/// pixels. A `windowed` control starts from the window as created, which is within
+/// reach and no larger than the reach either way, and its numbers stay as they were
+/// read for as long as the window goes where it is moved to. A move that stops short
+/// makes all four those of the window as it then is.
 pub fn move_control(
     twips: &mut [i32; 4],
     moved: &Moved,
     windowed: bool,
     environment: &Environment,
-) {
+) -> bool {
     let x = environment.twips_per_pixel_x;
     let y = environment.twips_per_pixel_y;
     let [left, top, width, height] = *twips;
-    let at = |side, value: i32| {
-        let from = if windowed { within_reach(value) } else { value };
-        moved.apply(side, from, windowed)
-    };
-    let size = |value: i32| {
-        if windowed {
-            value.min(FURTHEST_PIXEL)
-        } else {
-            value
+    let position = [pixels(left, x), pixels(top, y)];
+    let mut size = [pixels(width, x), pixels(height, y)];
+    let at = if windowed {
+        size = size.map(|s| s.min(FURTHEST_PIXEL));
+        match moved.travel(position.map(within_reach)).stopped {
+            Some(at) => at,
+            None => return false,
         }
+    } else {
+        [0, 1].map(|side| moved.apply(side, position[side], false))
     };
     *twips = [
-        at(0, pixels(left, x)).wrapping_mul(x),
-        at(1, pixels(top, y)).wrapping_mul(y),
-        size(pixels(width, x)).wrapping_mul(x),
-        size(pixels(height, y)).wrapping_mul(y),
+        at[0].wrapping_mul(x),
+        at[1].wrapping_mul(y),
+        size[0].wrapping_mul(x),
+        size[1].wrapping_mul(y),
     ];
+    true
 }
 
 /// A simple combo box, a list with `IntegralHeight` and a file list are moved once
@@ -356,6 +352,8 @@ pub struct Aligned<'a> {
     pub block: &'a BeginBlock,
     pub window: [i32; 4],
     side: Side,
+    /// Whether the window has been moved from where the control's numbers put it.
+    displaced: bool,
 }
 
 impl Aligned<'_> {
@@ -379,6 +377,7 @@ pub fn aligned<'a>(
     class: &Class,
     block: &'a BeginBlock,
     twips: [i32; 4],
+    moved_to: Option<[i32; 2]>,
     environment: &Environment,
     companions: Files<'_>,
 ) -> Result<Option<Aligned<'a>>, FormError> {
@@ -398,15 +397,13 @@ pub fn aligned<'a>(
     let x = environment.twips_per_pixel_x;
     let y = environment.twips_per_pixel_y;
     let at = |value, per_pixel| pixels(value, per_pixel).clamp(-FURTHEST_PIXEL - 1, FURTHEST_PIXEL);
-    let window = [
-        at(twips[0], x),
-        at(twips[1], y),
-        at(twips[2], x),
-        at(twips[3], y),
-    ];
+    let [left, top] = [at(twips[0], x), at(twips[1], y)];
+    let [to_left, to_top] = moved_to.unwrap_or([left, top]);
+    let window = [to_left, to_top, at(twips[2], x), at(twips[3], y)];
     Ok(Some(Aligned {
         block,
         window,
+        displaced: [to_left, to_top] != [left, top],
         side,
     }))
 }
@@ -467,6 +464,11 @@ pub fn align<'a>(
                     [right, top, width, rest]
                 }
             };
+            if a.displaced && window == a.window {
+                unimplemented!(
+                    "the numbers of a moved control that alignment leaves where it already is"
+                );
+            }
             (std::ptr::from_ref(a.block), window)
         })
         .collect())

@@ -25,7 +25,7 @@ pub struct Context<'a> {
     /// Whether the control is a menu with menus below it.
     pub has_submenu: bool,
     /// The moves of a control read inside one that holds none.
-    pub moved: Option<window::Moved>,
+    pub moved: Option<&'a window::Moved>,
     /// The window the form gives an aligned control: left, top, width, height in pixels.
     pub aligned: Option<[i32; 4]>,
     /// The place in the tab order, for the classes that have one.
@@ -652,14 +652,14 @@ fn write_property(
         | Kind::Width
         | Kind::Height => match line {
             Some(v) => match (context.moved, property.name) {
-                (Some(by), "Left" | "Top" | "IconLeft" | "IconTop") => {
+                (Some(_), "Left" | "Top" | "IconLeft" | "IconTop") => {
                     let (side, per_pixel) = if line_name == "Left" {
                         (0, context.environment.twips_per_pixel_x)
                     } else {
                         (1, context.environment.twips_per_pixel_y)
                     };
                     // `origin` includes the distance moved.
-                    let at = origin(class, block, &Context { moved: Some(by), ..*context })?;
+                    let at = origin(class, block, context)?;
                     out.push(code);
                     out.extend_from_slice(&at[side].wrapping_mul(per_pixel).to_le_bytes());
                 }
@@ -892,12 +892,30 @@ pub fn place(
         size("Width", Axis::Horizontal)?,
         size("Height", Axis::Vertical)?,
     ];
+    if let Some(by) = context.moved {
+        move_loaded(&mut twips, by, class, context);
+    }
     window::settle(&mut twips, class, block, context)?;
     window::fit_picture(&mut twips, class, block, context)?;
-    if let Some(by) = context.moved {
-        window::move_control(&mut twips, &by, windowed(class, context), context.environment);
-    }
     Ok(twips)
+}
+
+/// The numbers of a control that was moved while its form loaded.
+fn move_loaded(twips: &mut [i32; 4], by: &window::Moved, class: &Class, context: &Context<'_>) {
+    if context.external.is_some_and(ExternalControl::has_window) {
+        unimplemented!("the numbers of a moved control of another library that has a window");
+    }
+    let windowed = windowed(class, context);
+    let stopped = window::move_control(twips, by, windowed, context.environment) && windowed;
+    // The window of a list or combo box takes a height of its own.
+    if stopped
+        && matches!(
+            class.name,
+            "ComboBox" | "ListBox" | "DriveListBox" | "DirListBox" | "FileListBox"
+        )
+    {
+        unimplemented!("the height of a list or combo box window that a move stops short");
+    }
 }
 
 /// Whether moving the control moves a window made for it here: an external control

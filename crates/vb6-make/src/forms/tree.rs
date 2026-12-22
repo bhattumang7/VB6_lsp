@@ -300,11 +300,11 @@ impl Walk<'_> {
         let is_it = |n: &Node<'_>| std::ptr::eq(n.block, block);
         let window = container.windows.iter().position(is_it);
         let (moved, after_windows, after_drawn) = match window {
-            Some(at) => (container.windows[at].moved, at + 1, 0),
+            Some(at) => (container.windows[at].moved.as_ref(), at + 1, 0),
             None => {
                 let at = container.drawn.iter().position(is_it);
                 let at = at.expect("the control was created");
-                (container.drawn[at].moved, container.windows.len(), at + 1)
+                (container.drawn[at].moved.as_ref(), container.windows.len(), at + 1)
             }
         };
         let class = class_of(block);
@@ -315,7 +315,7 @@ impl Walk<'_> {
                 .iter_mut()
                 .chain(&mut container.drawn[after_drawn..]);
             for follower in followers {
-                follower.moved = Some(follower.moved.unwrap_or_default().then(by));
+                follower.moved.get_or_insert_default().push(by);
             }
         }
         if let Some(at) = window {
@@ -329,7 +329,7 @@ impl Walk<'_> {
         &'c self,
         block: &BeginBlock,
         container: Scale,
-        moved: Option<Moved>,
+        moved: Option<&'c Moved>,
     ) -> Result<Context<'c>, FormError> {
         Ok(Context {
             environment: self.environment,
@@ -350,7 +350,7 @@ impl Walk<'_> {
         let block = node.block;
         let class = class_of(block);
         let mut out = std::mem::take(&mut self.out);
-        let context = self.context(block, container, node.moved)?;
+        let context = self.context(block, container, node.moved.as_ref())?;
         // The object itself is number zero.
         let (id, name) = if std::ptr::eq(block, self.root) {
             (0, block.name.as_str())
@@ -402,16 +402,22 @@ impl Walk<'_> {
                 old_format: self.old_format,
                 container,
                 has_submenu: false,
-                moved: node.moved,
+                moved: node.moved.as_ref(),
                 aligned: None,
                 tab_index: None,
                 external,
             };
             let twips = record::place(class, child, &context)?;
+            // A window that was moved is there, whatever its numbers say.
+            let moved_to = match context.moved {
+                Some(_) if external.is_none() => Some(record::origin(class, child, &context)?),
+                _ => None,
+            };
             controls.extend(window::aligned(
                 class,
                 child,
                 twips,
+                moved_to,
                 self.environment,
                 self.companions,
             )?);

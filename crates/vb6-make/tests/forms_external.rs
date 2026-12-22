@@ -618,3 +618,14 @@ fn an_external_control_refuses_what_a_built_in_one_does_of_the_shared_lines() {
         );
     }
 }
+
+#[test]
+#[should_panic(expected = "moved control of another library that has a window")]
+fn a_moved_control_with_a_window_is_not_implemented() {
+    let inner = format!("Begin {VIEW} L\n Width = 1500\n Height = 900\n End");
+    let holder = format!(
+        "Begin VB.CommandButton P\n Left = 120\n Top = 240\n Width = 1215\n Height = 495\n \
+         {inner}\n End"
+    );
+    let _ = try_with(&form(&holder), vec![placed("L", &[])]);
+}

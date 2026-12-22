@@ -39,6 +39,8 @@ fn label(id: u8, name: &str, place: [i16; 4], tab: u8) -> Vec<u8> {
 
 /// `POSITION` as written, 8, 20 pixels in.
 const OUTER: [i16; 4] = [120, 240, 1215, 495];
+/// `INNER` as written: a window that goes where it is moved keeps its numbers.
+const KEPT: [i16; 4] = [30, 60, 1000, 500];
 
 fn check(lines: &str, highest: u8, records: &[Vec<u8>]) {
     assert_eq!(
@@ -56,12 +58,13 @@ fn a_nested_control_moves_into_the_form_and_ahead_of_its_holder() {
     ]
     .join("\n");
     // Q moves by the place of P; so does the label read before P, which is drawn by
-    // the form and therefore follows every window.
+    // the form and therefore follows every window. Only what is drawn takes new
+    // numbers.
     check(
         &lines,
         3,
         &[
-            button(3, "Q", [150, 300, 1005, 504], 2),
+            button(3, "Q", KEPT, 2),
             button(2, "P", OUTER, 1),
             label(1, "A", [150, 300, 1005, 504], 0),
         ],
@@ -84,8 +87,8 @@ fn every_nested_control_moves_what_is_drawn_once_more() {
         &lines,
         4,
         &[
-            button(3, "Q", [150, 300, 1005, 504], 2),
-            button(4, "R", [150, 300, 1005, 504], 3),
+            button(3, "Q", KEPT, 2),
+            button(4, "R", KEPT, 3),
             button(2, "P", OUTER, 1),
             label(1, "A", [270, 540, 1005, 504], 0),
         ],
@@ -117,15 +120,15 @@ fn after_a_drawn_holder_only_later_drawn_controls_move() {
 }
 
 #[test]
-fn a_control_nested_twice_is_moved_by_both_holders() {
+fn a_window_nested_twice_keeps_its_numbers() {
     let innermost = block("CommandButton", "C", INNER, "");
     let middle = block("CommandButton", "Q", INNER, &innermost);
     check(
         &block("CommandButton", "P", POSITION, &middle),
         3,
         &[
-            button(3, "C", [180, 360, 1005, 504], 2),
-            button(2, "Q", [150, 300, 1005, 504], 1),
+            button(3, "C", KEPT, 2),
+            button(2, "Q", KEPT, 1),
             button(1, "P", OUTER, 0),
         ],
     );
@@ -167,7 +170,7 @@ fn a_moved_frame_takes_its_controls_along_unchanged() {
         None,
         "Box",
         3,
-        &[vec![5], bytes([150, 300, 1005, 504]), vec![18, 1, 0]].concat(),
+        &[vec![5], bytes(KEPT), vec![18, 1, 0]].concat(),
     );
     frame.push(1);
     frame.extend(label(3, "M", [30, 60, 1000, 500], 2));
@@ -183,7 +186,17 @@ fn a_moved_frame_takes_its_controls_along_unchanged() {
 fn a_moved_control_is_aligned_to_the_form() {
     let inner = "Begin VB.PictureBox Box\n Align = 1\n Left = 300\n Top = 600\n \
                  Width = 900\n Height = 360\n End";
-    let source = form(&block("CommandButton", "P", POSITION, inner));
+    let output = aligned_output(&block("CommandButton", "P", POSITION, inner));
+    // The box is now the form's, and takes the upper edge of its client area.
+    let mut expected = text("Box");
+    expected.push(0);
+    expected.push(5);
+    expected.extend(bytes([0, 0, 4500, 360]));
+    assert_eq!(output.windows(expected.len()).filter(|w| *w == expected).count(), 1);
+}
+
+/// The bytes of a form with a client area of 300 by 200 pixels.
+fn aligned_output(lines: &str) -> Vec<u8> {
     let mut environment = environment();
     environment.client_areas = vec![ClientArea {
         control: "F".to_string(),
@@ -191,19 +204,58 @@ fn a_moved_control_is_aligned_to_the_form() {
         width: 300,
         height: 200,
     }];
-    let output = encode_form(
-        &parse_frm(&source).unwrap(),
+    encode_form(
+        &parse_frm(&form(lines)).unwrap(),
         &identity(),
         &environment,
         &|_: &str| None,
     )
-    .unwrap();
-    // The box is now the form's, and takes the upper edge of its client area.
-    let mut expected = text("Box");
-    expected.push(0);
-    expected.push(5);
-    expected.extend(bytes([0, 0, 4500, 360]));
-    assert_eq!(output.windows(expected.len()).filter(|w| *w == expected).count(), 1);
+    .unwrap()
+}
+
+fn picture(name: &str, place: &str) -> String {
+    format!("Begin VB.PictureBox {name}\n Align = 1\n {place}\n End")
+}
+
+#[test]
+fn aligned_controls_are_served_by_where_their_windows_were_moved() {
+    // The second box is at the top by its numbers, and 20 pixels down once moved.
+    let first = picture("A", "Left = 0\n Top = 120\n Width = 900\n Height = 360");
+    let second = picture("B", "Left = 0\n Top = 0\n Width = 900\n Height = 360");
+    let output = aligned_output(
+        &[first, block("CommandButton", "P", POSITION, &second)].join("\n"),
+    );
+    for (name, place) in [("A", [0, 0, 4500, 360]), ("B", [0, 360, 4500, 360])] {
+        let mut expected = text(name);
+        expected.push(0);
+        expected.push(5);
+        expected.extend(bytes(place));
+        assert_eq!(
+            output
+                .windows(expected.len())
+                .filter(|w| *w == expected)
+                .count(),
+            1,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "alignment leaves where it already is")]
+fn a_moved_control_already_in_its_aligned_place_is_not_implemented() {
+    // Moved by 8, 20 pixels onto the upper left corner, with the width of the form.
+    let inner = picture("Box", "Left = -120\n Top = -240\n Width = 4500\n Height = 360");
+    aligned_output(&block("CommandButton", "P", POSITION, &inner));
+}
+
+#[test]
+#[should_panic(expected = "height of a list or combo box window that a move stops short")]
+fn a_list_window_that_a_move_stops_short_is_not_implemented() {
+    let far = "Left = 500000\n Top = 60\n Width = 1000\n Height = 500";
+    let list = format!("Begin VB.ListBox L\n {far}\n IntegralHeight = 0\n End");
+    let b = block("CommandButton", "B", far, &list);
+    encode(&form(&block("CommandButton", "A", far, &b)));
 }
 
 /// Ends whose upper left corner is at 30, 600 twips: 2, 50 pixels in.
@@ -268,7 +320,7 @@ fn assert_once(output: &[u8], places: &[[i32; 4]]) {
 }
 
 #[test]
-fn a_moved_window_starts_within_reach_and_what_is_drawn_has_no_bound() {
+fn a_window_keeps_numbers_beyond_its_reach_and_what_is_drawn_has_no_bound() {
     // 33333 pixels across, past the furthest a window is made.
     let far = "Left = 500000\n Top = 60\n Width = 500000\n Height = 500";
     let inner = [
@@ -277,12 +329,12 @@ fn a_moved_window_starts_within_reach_and_what_is_drawn_has_no_bound() {
     ]
     .join("\n");
     let output = encode(&form(&block("CommandButton", "P", POSITION, &inner)));
-    // The button is made at pixel 16383, 16383 wide, and moved 8 on; the label is
-    // moved from pixel 33333.
+    // The button's window is made within reach and takes the move, so its numbers
+    // stay; the label is moved from pixel 33333.
     assert_once(
         &output,
         &[
-            [245_865, 300, 245_745, 504],
+            [500_000, 60, 500_000, 500],
             [500_115, 300, 499_995, 504],
         ],
     );
@@ -293,8 +345,7 @@ fn a_window_is_made_within_reach_on_the_near_side_too() {
     let far = "Left = -500000\n Top = 60\n Width = 1000\n Height = 500000";
     let inner = block("CommandButton", "Q", far, "");
     let output = encode(&form(&block("CommandButton", "P", POSITION, &inner)));
-    // Pixel -16384 and 8 on.
-    assert_once(&output, &[[-245_640, 300, 1005, 196_596]]);
+    assert_once(&output, &[[-500_000, 60, 1000, 500_000]]);
 }
 
 #[test]
@@ -306,12 +357,12 @@ fn a_holder_moves_what_it_holds_by_where_its_window_is() {
     .join("\n");
     let place = "Left = 500000\n Top = 240\n Width = 1215\n Height = 495";
     let output = encode(&form(&block("CommandButton", "P", place, &inner)));
-    // 2 pixels in and 16383 more.
-    // 2 pixels in and 16383 more, for the button and for the label alike.
-    let place = long([245_775, 300, 1005, 504]);
+    // The label goes 2 pixels in and 16383 more; the button keeps its numbers.
+    assert_once(&output, &[[245_775, 300, 1005, 504]]);
+    let kept = button(2, "Q", KEPT, 1);
     assert_eq!(
-        output.windows(place.len()).filter(|w| *w == place).count(),
-        2
+        output.windows(kept.len()).filter(|w| *w == kept).count(),
+        1
     );
 }
 
@@ -325,22 +376,11 @@ fn a_window_stops_at_each_move_no_further_than_it_can_be_moved() {
     let b = block("CommandButton", "B", &far, &c);
     let output = encode(&form(&block("CommandButton", "A", &near, &b)));
     // R moves by C to 32766, by B to 32767 and not to 49149, then by A back to 16383.
-    // C is moved by B to 32766 and by A to 16382; B by A to -1.
-    assert_once(
-        &output,
-        &[[245_730, 180, 1005, 504], [245_745, 240, 1005, 504]],
-    );
-    let expected: Vec<u8> = [-15_i16, 120, 1005, 504]
-        .iter()
-        .flat_map(|n| n.to_le_bytes())
-        .collect();
-    assert_eq!(
-        output
-            .windows(expected.len())
-            .filter(|w| *w == expected)
-            .count(),
-        1
-    );
+    // Its numbers are those of the window where it stopped short; C and B take every
+    // move and keep theirs.
+    assert_once(&output, &[[491_505, 180, 1005, 504]]);
+    let kept = long([500_000, 60, 1000, 500]);
+    assert_eq!(output.windows(kept.len()).filter(|w| *w == kept).count(), 2);
 }
 
 #[test]
@@ -349,19 +389,11 @@ fn a_window_is_moved_no_further_on_the_near_side_or_downwards() {
     let r = block("CommandButton", "R", far, "");
     let c = block("CommandButton", "C", far, &r);
     let output = encode(&form(&block("CommandButton", "B", far, &c)));
-    // C is moved by B to -32768; R by C to -32768 and by B no further. Downwards
-    // C goes to pixel 32766 and R stops at 32767.
-    let place = long([-491_520, 393_192, 1005, 504]);
-    let lower = long([-491_520, 393_204, 1005, 504]);
-    for expected in [place, lower] {
-        assert_eq!(
-            output
-                .windows(expected.len())
-                .filter(|w| *w == expected)
-                .count(),
-            1
-        );
-    }
+    // C is moved by B to -32768 and 32766, as R is by C; B then moves R no further
+    // across and only to 32767 downwards.
+    assert_once(&output, &[[-491_520, 393_204, 1005, 504]]);
+    let kept = long([-500_000, 500_000, 1000, 500]);
+    assert_eq!(output.windows(kept.len()).filter(|w| *w == kept).count(), 2);
 }
 
 #[test]
