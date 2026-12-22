@@ -36,3 +36,27 @@ fn string_still_needs_two_arguments() {
         assert_eq!(p.found.first().map(|d| (d.0, d.1)), Some((0x9c70, offset_of(&src, "String", 0))), "{text}");
     }
 }
+
+#[test]
+fn a_later_argument_of_the_other_functions_is_refused_by_name() {
+    for (text, name) in [
+        ("UBound(a, Dimension:=1)", "Dimension"),
+        ("LBound(a, Dimension:=1)", "Dimension"),
+        ("InStr(s, String2:=\"a\")", "String2"),
+        ("StrComp(s, String2:=\"a\")", "String2"),
+    ] {
+        let src = format!("Sub S()\n    x = {text}\nEnd Sub\n");
+        let p = parse(&src);
+        assert_eq!(p.found, vec![(446, offset_of(&src, name, 0), name.len() as u32)], "{text}");
+        assert_eq!(p.messages, ["Object doesn't support named arguments"], "{text}");
+    }
+}
+
+#[test]
+fn the_first_argument_of_the_other_functions_has_no_name() {
+    for text in ["InStr(String1:=s, String2:=s)", "StrComp(String1:=s, String2:=s)", "CInt(Expression:=5)", "Abs(Number:=5)"] {
+        let src = format!("Sub S()\n    x = {text}\nEnd Sub\n");
+        let p = parse(&src);
+        assert_eq!(p.found[0], (0x9c70, offset_of(&src, &text[..3], 0), text.find('(').unwrap() as u32), "{text}");
+    }
+}

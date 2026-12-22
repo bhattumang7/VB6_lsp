@@ -12,7 +12,7 @@ use vb6_syntax::frontend::token::TypeSuffix;
 const EXPECTED: u32 = 0x9c6f;
 const SYNTAX_ERROR: u32 = 0x9c70;
 const INVALID_CHARACTER: u32 = 0x9c6c;
-const TYPE_CHARACTER_MISMATCH: u32 = 0x9c86;
+const TYPE_CHARACTER_MISMATCH: u32 = 0x9ca6;
 const INVALID_OUTSIDE_PROCEDURE: u32 = 0x9c73;
 
 const HEADER_WORDS: [&str; 25] = [

@@ -7,7 +7,7 @@ mod common;
 use common::{body_shapes, offset_of, parse};
 
 const ERR_EXPECTED: u32 = 0x9c6f;
-const ERR_TOO_MANY_PIECES: u32 = 0x9c00;
+const ERR_TOO_MANY_PIECES: u32 = 0x9d00;
 const ERR_SYNTAX: u32 = 0x9c70;
 
 /// `prefix` followed by blanks up to `columns` characters.

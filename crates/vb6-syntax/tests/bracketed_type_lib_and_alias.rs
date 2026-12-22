@@ -1,30 +1,45 @@
-//! Brackets round the name of a `Type`, and round the words `Lib` and `Alias` of a `Declare`,
-//! change nothing: `Type [Point]`, `Declare Sub S [Lib] "a" [Alias] "b"`.
+//! Brackets round the words `Lib` and `Alias` of a `Declare` change nothing. Brackets round the
+//! name of a `Type` make the block an enumeration, so members with a type are refused.
 
 mod common;
 use common::{offset_of, parse, Parsed};
 use vb6_syntax::frontend::ast::{ExprNode, ProcKind};
 
-fn assert_type(src: &str, name: &str) {
+const INVALID_IN_ENUM: u32 = 0xdeff;
+
+#[test]
+fn a_block_with_a_bracketed_type_name_is_read_as_an_enumeration() {
+    let src = "Type [Level]\nLow\nHigh = 5\nEnd Enum\n";
     let p = parse(src);
-    assert_eq!(p.found, vec![], "{src}");
-    assert_eq!(p.top.len(), 1, "{src}");
-    let expected = format!("(Type {name} (item Count bounds=- type=type3 init=-))");
-    assert_eq!(p.show(p.top[0]), expected, "{src}");
+    assert_eq!(p.found, vec![]);
+    assert_eq!(p.top.len(), 1);
+    assert_eq!(
+        p.show(p.top[0]),
+        "(Enum Level (item Low const bounds=- type=- init=-) (item High const bounds=- type=- init=5%))"
+    );
 }
 
 #[test]
-fn a_type_name_may_be_bracketed() {
-    assert_type("Type [Point]\nCount As Long\nEnd Type\n", "Point");
-    assert_type("Private Type [Point]\nCount As Long\nEnd Type\n", "Point");
-    assert_type("Public Type [My Point]\nCount As Long\nEnd Type\n", "My Point");
+fn typed_members_and_end_type_are_refused_in_it() {
+    for header in ["Type [Point]", "Private Type [Point]", "Public Type [My Point]"] {
+        let src = format!("{header}\nCount As Long\nEnd Type\nDim after As Long\n");
+        let p = parse(&src);
+        assert_eq!(
+            p.found,
+            vec![(INVALID_IN_ENUM, offset_of(&src, "Count", 0), 5), (INVALID_IN_ENUM, offset_of(&src, "End", 0), 3)],
+            "{src}"
+        );
+        // Reading goes on after the block.
+        assert_eq!(p.top.len(), 2, "{src}");
+        assert_eq!(p.show(p.top[1]), "{(item after bounds=- type=type3 init=-)}", "{src}");
+    }
 }
 
 #[test]
 fn a_bracketed_type_name_takes_no_type_character() {
     let src = "Type [Point]%\nCount As Long\nEnd Type\n";
     let p = parse(src);
-    assert!(p.found.iter().any(|d| d.1 >= offset_of(src, "[", 0) && d.1 <= offset_of(src, "%", 0)), "{:?}", p.found);
+    assert_eq!((p.found[0].0, p.found[0].1), (0x9c6c, offset_of(src, "%", 0)));
 }
 
 fn declare_parts(p: &Parsed) -> (ProcKind, String, String, Option<String>, Option<String>, Option<String>) {

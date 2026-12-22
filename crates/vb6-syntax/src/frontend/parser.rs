@@ -271,6 +271,9 @@ pub struct Parser<'src> {
     last_was_eol: bool,
     /// A `:` statement separator has been consumed on the current line.
     after_colon: bool,
+    /// A line number, and a named label, that this line has begun with.
+    line_number_read: bool,
+    line_label_read: bool,
     /// A token other than a line end has been read on the current logical line: a
     /// `Name:` is a line label only as the first thing on its line.
     line_has_content: bool,
@@ -567,6 +570,8 @@ impl<'src> Parser<'src> {
             blocks: Vec::new(),
             last_was_eol: false,
             after_colon: false,
+            line_number_read: false,
+            line_label_read: false,
             line_has_content: false,
             line_started: false,
             last_consumed: TokenKind::Eol,
@@ -675,6 +680,10 @@ impl<'src> Parser<'src> {
             None    => self.peeked2.take().unwrap_or_else(|| self.next_logical()),
         };
         self.last_was_eol = tok.kind == TokenKind::Eol;
+        if self.last_was_eol {
+            self.line_number_read = false;
+            self.line_label_read = false;
+        }
         self.line_has_content = tok.kind != TokenKind::Eol;
         self.line_started = tok.kind != TokenKind::Eol;
         self.last_consumed = tok.kind.clone();
@@ -1180,7 +1189,7 @@ impl<'src> Parser<'src> {
             return base;
         }
         self.advance(); // (
-        let (args, mut bad) = self.parse_intrinsic_args(arena);
+        let (args, mut bad) = self.parse_intrinsic_args(arena, shape);
         self.expect(TokenKind::Kw(Kw::RParen), ERR_EXPECTED_RPAREN);
         if args.len() < shape.min || args.len() > shape.max {
             bad = true;
@@ -1202,8 +1211,10 @@ impl<'src> Parser<'src> {
     }
 
     /// The comma-separated arguments of an intrinsic call, after its `(`, and whether any of them
-    /// is left out or named.
-    fn parse_intrinsic_args(&mut self, arena: &mut ExprArena) -> (Vec<NodeId>, bool) {
+    /// is left out, or named where the function takes no name. `String` takes both its arguments
+    /// by name; the first argument of the others is never named, and a later one that is named
+    /// reads well but is refused for what the function is.
+    fn parse_intrinsic_args(&mut self, arena: &mut ExprArena, shape: &IntrinsicShape) -> (Vec<NodeId>, bool) {
         let mut args = Vec::new();
         let mut bad = false;
         if self.peek().kind == TokenKind::Kw(Kw::RParen) {
@@ -1214,8 +1225,16 @@ impl<'src> Parser<'src> {
                 bad = true; // an argument left out
                 break;
             }
+            let arg_span = self.current_span();
+            let reported = self.diagnostics.len();
             if let Some(named) = self.try_parse_named_arg(arena) {
-                bad = true; // a named argument
+                if !shape.takes_names {
+                    if args.is_empty() || args.len() >= shape.max {
+                        bad = true;
+                    } else if !bad && self.diagnostics.len() == reported {
+                        self.diagnostics.push(ERR_NAMED_ARGUMENTS_NOT_SUPPORTED, arg_span);
+                    }
+                }
                 args.push(named);
             } else {
                 args.push(self.parse_expr(arena, 0));
@@ -1576,7 +1595,10 @@ impl<'src> Parser<'src> {
             Some(Term::Case) => ERR_CASE_WITHOUT_SELECT,
             Some(Term::EndWith) => ERR_END_WITH_WITHOUT_WITH,
             Some(Term::EndSelect) => ERR_END_SELECT_WITHOUT_SELECT,
-            None => ERR_UNEXPECTED_TOKEN,
+            None => {
+                self.expected_and_skip_line(self.statement_start());
+                return None;
+            }
         };
         let span = self.current_span();
         self.diagnostics.push(code, span);
@@ -1956,7 +1978,7 @@ impl<'src> Parser<'src> {
                 self.parse_case_clause(arena);
             }
             None => {
-                self.error_and_skip_line(ERR_UNEXPECTED_TOKEN);
+                self.expected_and_skip_line(self.statement_start());
             }
         }
         None
@@ -2123,8 +2145,7 @@ impl<'src> Parser<'src> {
 
     /// Recover from an unexpected token at module level — skip to next line.
     fn recover_module_unexpected(&mut self) {
-        let span = self.current_span();
-        self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+        self.push_expected(self.statement_start());
         // `skip_to_stmt_end` halts *at* a statement terminator
         // (Eol/Eof/Apos/Rem) without consuming it. If the offending
         // token already is one (e.g. a stray comment), nothing is
@@ -2512,7 +2533,7 @@ impl<'src> Parser<'src> {
             TokenKind::IntLit | TokenKind::LongLit => self.parse_line_number_stmt(arena),
             // Anything else is unexpected
             _ => {
-                self.error_and_skip_to_stmt_end(ERR_UNEXPECTED_TOKEN);
+                self.expected_and_skip_to_stmt_end(self.statement_start());
                 None
             }
         }
@@ -2553,18 +2574,40 @@ impl<'src> Parser<'src> {
         Some(None)
     }
 
+    /// Reports that `what` was expected at the current token and skips the rest of the line.
+    fn expected_and_skip_line(&mut self, what: &'static str) {
+        self.push_expected(what);
+        self.skip_line();
+    }
+
+    /// Reports that `what` was expected at the current token and skips to the end of the statement.
+    fn expected_and_skip_to_stmt_end(&mut self, what: &'static str) {
+        self.push_expected(what);
+        self.skip_to_stmt_end();
+    }
+
+    /// What may stand where a statement begins: the line's number and label come before it, each
+    /// once.
+    fn statement_start(&self) -> &'static str {
+        match (self.line_number_read, self.line_label_read) {
+            (false, false) => "line number or label or statement or end of statement",
+            (true, false) => "label or statement or end of statement",
+            (false, true) => "line number or statement or end of statement",
+            (true, true) => "statement or end of statement",
+        }
+    }
+
+    /// Reports that `what` was expected at the current token.
+    fn push_expected(&mut self, what: &'static str) {
+        let span = self.current_span();
+        self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, span, what);
+    }
+
     /// Reports `code` at the current token and skips the rest of the line.
     fn error_and_skip_line(&mut self, code: u32) {
         let span = self.current_span();
         self.diagnostics.push(code, span);
         self.skip_line();
-    }
-
-    /// Reports `code` at the current token and skips to the end of the statement.
-    fn error_and_skip_to_stmt_end(&mut self, code: u32) {
-        let span = self.current_span();
-        self.diagnostics.push(code, span);
-        self.skip_to_stmt_end();
     }
 
     /// A name and a colon that start a line: a line label. The name has been checked.
@@ -2574,6 +2617,7 @@ impl<'src> Parser<'src> {
         self.after_colon = false; // the colon belongs to the label
         self.colon_on_line = false;
         let sym = name.sym.map(|s| s as u32).unwrap_or(0);
+        self.line_label_read = true;
         self.define_label(LabelRef::Name(sym), name.span);
         let id = arena.alloc(ExprNode::Label { target: LabelRef::Name(sym) });
         self.set_span(id, name.span);
@@ -2843,6 +2887,7 @@ impl<'src> Parser<'src> {
             // A line number alone does not make a later `Name:` a mid-line label.
             self.line_has_content = false;
         }
+        self.line_number_read = true;
         self.define_label(LabelRef::Line(line), tok.span);
         let id = arena.alloc(ExprNode::Label { target: LabelRef::Line(line) });
         self.set_span(id, tok.span);
@@ -3181,10 +3226,15 @@ impl<'src> Parser<'src> {
             }
             well_formed = self.peek().kind == TokenKind::Kw(Kw::RParen);
         }
+        let missing = match items.len() {
+            1 => "list separator",
+            2 => "list separator or )",
+            _ => ")",
+        };
         let args = arena.alloc(ExprNode::ArgList { args: items });
         if !well_formed {
             // The statement is abandoned at the first operand error, as the compiler does.
-            self.error_and_skip_to_stmt_end(ERR_UNEXPECTED_TOKEN);
+            self.expected_and_skip_to_stmt_end(missing);
             let value = self.parse_primary_placeholder(arena);
             return arena.alloc(ExprNode::MidAssign { byte_oriented, dollar, args, value });
         }
@@ -3311,7 +3361,8 @@ impl<'src> Parser<'src> {
             None
         };
         self.note_module_declaration(is_const, bounds.is_some());
-        self.reject_suffix_with_as(&name, "end of statement");
+        let constant = is_const && !self.in_enum_member;
+        self.reject_suffix_with_as(&name, if constant { "=" } else { "end of statement" });
         self.reject_dir_name_with_as(&name, is_const);
         self.last_item_had_as = self.peek().kind == TokenKind::Kw(Kw::As);
         if with_events && !self.last_item_had_as {
@@ -3326,7 +3377,10 @@ impl<'src> Parser<'src> {
             (false, self.type_node_from_suffix(arena, name.type_suffix))
         };
         // Only a constant has an initial value.
-        let init = if is_const { self.parse_const_value(arena, value_required, item_span) } else { None };
+        let init = if is_const { {
+            let typed = type_node.is_some();
+            self.parse_const_value(arena, value_required, typed, item_span)
+        } } else { None };
         let id = arena.alloc(ExprNode::DimItem { name: name_id, is_const, is_static, is_new, with_events, bounds, type_node, init });
         self.set_span(id, name.span);
         id
@@ -3401,7 +3455,14 @@ impl<'src> Parser<'src> {
         }
         let type_span = self.current_span();
         self.type_after_new = is_new;
-        let ty = self.parse_type_spec(arena, array_suffix_ok);
+        let what = if is_new || with_events {
+            "identifier"
+        } else if is_const {
+            "type name"
+        } else {
+            "New or type name"
+        };
+        let ty = self.parse_type_spec(arena, array_suffix_ok, what);
         // A constant has a built-in type: a class or user type name does not fit.
         if is_const && (is_new || matches!(arena.get(ty), ExprNode::UserType { .. })) {
             self.report_expected(type_span, "type name");
@@ -3426,10 +3487,13 @@ impl<'src> Parser<'src> {
     }
 
     /// The value of a constant, and the account of its size. `value_required` makes `= value`
-    /// mandatory (a `Const` declaration, as opposed to an `Enum` member).
-    fn parse_const_value(&mut self, arena: &mut ExprArena, value_required: bool, item_span: Span) -> Option<NodeId> {
+    /// mandatory (a `Const` declaration, as opposed to an `Enum` member); `typed` says that the
+    /// name has a type, so no `As` can follow.
+    fn parse_const_value(&mut self, arena: &mut ExprArena, value_required: bool, typed: bool, item_span: Span) -> Option<NodeId> {
         let value = if value_required {
-            self.expect(TokenKind::Kw(Kw::Eq), ERR_EXPECTED_EQ);
+            if !self.eat(TokenKind::Kw(Kw::Eq)) {
+                self.push_expected(if typed { "=" } else { "As or =" });
+            }
             Some(self.parse_expr(arena, 0))
         } else if self.eat(TokenKind::Kw(Kw::Eq)) {
             Some(self.parse_expr(arena, 0))
@@ -3496,64 +3560,93 @@ impl<'src> Parser<'src> {
         // array `a(i).b(...)`: everything before the last name is the base
         // it belongs to. A parenthesised list followed by `.` indexes the
         // base; the last list holds the bounds.
-        // A leading `.` names a member of the innermost `With` object.
+        // A leading `.` or `!` names a member of the innermost `With` object.
         let mut base: Option<NodeId> = None;
-        if self.peek().kind == TokenKind::Kw(Kw::Dot) {
-            let dot_span = self.current_span();
-            self.advance();
+        let mut bang = None;
+        if matches!(self.peek().kind, TokenKind::Kw(Kw::Dot) | TokenKind::Kw(Kw::Bang)) {
+            let link_span = self.current_span();
+            bang = self.advance_link();
             let with_ctx = arena.alloc(ExprNode::WithContext);
-            self.set_span(with_ctx, dot_span);
+            self.set_span(with_ctx, link_span);
             base = Some(with_ctx);
+        }
+        // `Me` stands at the start of a chain only: it is not an array itself.
+        let me = base.is_none()
+            && self.peek().kind == TokenKind::Kw(Kw::Me)
+            && matches!(self.peek2().kind, TokenKind::Kw(Kw::Dot) | TokenKind::Kw(Kw::Bang));
+        if me {
+            let me_tok = self.advance();
+            let node = arena.alloc(ExprNode::Me);
+            self.set_span(node, me_tok.span);
+            base = Some(node);
+            bang = self.advance_link();
         }
         // `ReDim` names an existing array, so a bracketed name is allowed.
         self.bracketed_name_ok = true;
-        let mut name = self.expect_decl_name();
+        let mut name = if me { self.expect_ident() } else { self.expect_decl_name() };
         self.bracketed_name_ok = false;
-        let bounds = self.parse_redim_name_chain(arena, &mut base, &mut name);
+        let bounds = self.parse_redim_name_chain(arena, &mut base, &mut name, bang);
         let name_id = name.sym.map(|s| s as u32).unwrap_or(0);
         self.reject_suffix_with_as(&name, "end of statement");
         let type_node = if self.eat(TokenKind::Kw(Kw::As)) {
-            Some(self.parse_type_spec(arena, false))
+            Some(self.parse_type_spec(arena, false, "New or type name"))
         } else { None };
         let item = arena.alloc(ExprNode::ReDimItem { preserve, base, name: name_id, bounds, type_node });
         self.set_span(item, name.span);
         item
     }
 
+    /// Reads the `.` or `!` that joins a member to what stands before it: the place of a `!`.
+    fn advance_link(&mut self) -> Option<Span> {
+        let link = self.advance();
+        (link.kind == TokenKind::Kw(Kw::Bang)).then_some(link.span)
+    }
+
     /// The name of a ReDim item is the last of a chain of members and elements; reads the chain
-    /// into `base` and `name`, and returns the bounds list that follows the last name.
-    fn parse_redim_name_chain(&mut self, arena: &mut ExprArena, base: &mut Option<NodeId>, name: &mut Token) -> Option<NodeId> {
+    /// into `base` and `name`, and returns the bounds list that follows the last name. `bang` is
+    /// the place of the `!` before `name`, if one is there: the array itself, the last name, is
+    /// never a `!` member.
+    fn parse_redim_name_chain(
+        &mut self,
+        arena: &mut ExprArena,
+        base: &mut Option<NodeId>,
+        name: &mut Token,
+        mut bang: Option<Span>,
+    ) -> Option<NodeId> {
         loop {
-            if self.peek().kind == TokenKind::Kw(Kw::LParen) {
-                self.advance();
+            let mut index = None;
+            if self.eat(TokenKind::Kw(Kw::LParen)) {
                 let list = self.parse_array_bounds(arena);
                 self.check_redim_bounds_given(arena, list);
                 self.expect(TokenKind::Kw(Kw::RParen), ERR_EXPECTED_RPAREN);
-                if self.peek().kind != TokenKind::Kw(Kw::Dot) {
+                if !matches!(self.peek().kind, TokenKind::Kw(Kw::Dot) | TokenKind::Kw(Kw::Bang)) {
+                    if let Some(span) = bang {
+                        self.diagnostics.push(ERR_SYNTAX_ERROR, span);
+                    }
                     return list;
                 }
-                // An index into the element named so far.
-                let element = self.redim_chain_node(arena, *base, name);
-                let args = list.unwrap_or_else(|| arena.alloc(ExprNode::ArgList { args: vec![] }));
-                *base = Some(arena.alloc(ExprNode::Call { func: element, args }));
-                self.advance(); // `.`
-                *name = self.expect_ident();
-            } else if self.eat(TokenKind::Kw(Kw::Dot)) {
-                *base = Some(self.redim_chain_node(arena, *base, name));
-                *name = self.expect_ident();
-            } else {
+                index = Some(list.unwrap_or_else(|| arena.alloc(ExprNode::ArgList { args: vec![] })));
+            } else if !matches!(self.peek().kind, TokenKind::Kw(Kw::Dot) | TokenKind::Kw(Kw::Bang)) {
                 self.expect(TokenKind::Kw(Kw::LParen), ERR_EXPECTED_LPAREN);
                 return None;
             }
+            let link = self.redim_chain_node(arena, *base, name, bang.is_some());
+            *base = Some(match index {
+                // An index into the element named so far.
+                Some(args) => arena.alloc(ExprNode::Call { func: link, args }),
+                None => link,
+            });
+            bang = self.advance_link();
+            *name = self.expect_ident();
         }
     }
 
-    /// The name of a link of a ReDim chain: a plain name, or a member of what stands before it.
-    fn redim_chain_node(&mut self, arena: &mut ExprArena, base: Option<NodeId>, name: &Token) -> NodeId {
+    /// A link of a ReDim chain: a plain name, or a member of what stands before it.
+    fn redim_chain_node(&mut self, arena: &mut ExprArena, base: Option<NodeId>, name: &Token, bang: bool) -> NodeId {
         let sym = name.sym.map(|s| s as u32).unwrap_or(0);
         let node = match base {
             None => arena.alloc(ExprNode::NameRef { sym, suffix: name.type_suffix }),
-            Some(b) => arena.alloc(ExprNode::MemberAccess { base: b, member: sym, bang: false, bracketed: self.is_bracketed(name) }),
+            Some(b) => arena.alloc(ExprNode::MemberAccess { base: b, member: sym, bang, bracketed: self.is_bracketed(name) }),
         };
         self.set_span(node, name.span);
         node
@@ -4235,7 +4328,7 @@ impl<'src> Parser<'src> {
                     TokenKind::Kw(Kw::Gt) => BinOpKind::Gt,
                     TokenKind::Kw(Kw::Le) => BinOpKind::Le,
                     TokenKind::Kw(Kw::Ge) => BinOpKind::Ge,
-                    _ => { self.diagnostics.push(ERR_UNEXPECTED_TOKEN, op_tok.span); BinOpKind::Eq }
+                    _ => { self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, op_tok.span, "= or <> or >< or >= or => or <= or =<"); BinOpKind::Eq }
                 };
                 let rhs = self.parse_expr(arena, 0);
                 arena.alloc(ExprNode::CaseIs { op, rhs })
@@ -4308,8 +4401,7 @@ impl<'src> Parser<'src> {
             TokenKind::Kw(Kw::Do)       => { self.advance(); ExitKind::Do       }
             TokenKind::Kw(Kw::Property) => { self.advance(); ExitKind::Property }
             _ => {
-                let span = self.current_span();
-                self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+                self.push_expected("Do or For or Sub or Function or Property");
                 ExitKind::Sub
             }
         };
@@ -4440,7 +4532,7 @@ impl<'src> Parser<'src> {
             return arena.alloc(ExprNode::OnError { kind });
         }
         // After `Error` only `Resume Next` and `GoTo` follow.
-        self.error_and_skip_line(ERR_UNEXPECTED_TOKEN);
+        self.expected_and_skip_line("GoTo or Resume");
         arena.alloc(ExprNode::OnError { kind: OnErrorKind::Disable })
     }
 
@@ -4482,8 +4574,7 @@ impl<'src> Parser<'src> {
             TokenKind::Kw(Kw::GoTo)  => { self.advance(); false }
             TokenKind::Kw(Kw::GoSub) => { self.advance(); true  }
             _ => {
-                let span = self.current_span();
-                self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+                self.push_expected("Go");
                 false
             }
         };
@@ -4582,7 +4673,7 @@ impl<'src> Parser<'src> {
         let is_member = is_print
             || self.peek().sym.is_some_and(|sym| self.scanner.sym_name(sym as u32).eq_ignore_ascii_case("Assert"));
         if !is_member {
-            self.report_expected_and_skip_line("Print or Assert");
+            self.report_expected_and_skip_line("Print or ? or Assert");
             return arena.alloc(ExprNode::DebugPrint { channel: None, args: Vec::new() });
         }
         self.advance(); // consume Print / ? / Assert
@@ -5036,7 +5127,7 @@ impl<'src> Parser<'src> {
             self.cc_advance();
         } else {
             let span = self.cc_peek().span;
-            self.diagnostics.push(ERR_EXPECTED_RPAREN, span);
+            self.diagnostics.push_labeled(ERR_EXPECTED_RPAREN, span, ")");
         }
     }
 
@@ -5080,7 +5171,7 @@ impl<'src> Parser<'src> {
         let tok = self.cc_advance();
         let is_word = tok.kind == TokenKind::Ident || matches!(tok.kind, TokenKind::Kw(_));
         let Some(id) = tok.sym.filter(|_| is_word) else {
-            self.diagnostics.push(ERR_UNEXPECTED_TOKEN, tok.span);
+            self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, tok.span, "expression");
             return Ok(CcValue::Empty);
         };
         let name = self.scanner.sym_name(id as u32).to_string();
@@ -5089,7 +5180,7 @@ impl<'src> Parser<'src> {
         }
         if CcValue::is_function_name(&name) || !self.cc_word_is_name(&tok) {
             // A function name without its brackets, or a reserved word.
-            self.diagnostics.push(ERR_UNEXPECTED_TOKEN, tok.span);
+            self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, tok.span, "expression");
             return Ok(CcValue::Empty);
         }
         self.cc_names_read += 1;
@@ -5133,7 +5224,7 @@ impl<'src> Parser<'src> {
             Some(Kw::Compare) => self.parse_option_compare(arena, option_span),
             None if private => self.parse_option_private(arena, option_span),
             _ => {
-                self.error_and_skip_line(ERR_UNEXPECTED_TOKEN);
+                self.expected_and_skip_line("Base or Compare or Explicit or Private");
                 arena.alloc(ExprNode::Block { stmts: vec![] })
             }
         }
@@ -5159,14 +5250,18 @@ impl<'src> Parser<'src> {
             self.diagnostics.push(ERR_ARRAY_ALREADY_DIMENSIONED, option_span);
         }
         self.advance();
-        // The base is the literal 0 or 1.
+        // The base is the literal 0 or 1, written as an Integer or a Long.
         let value = match (self.peek().kind.clone(), self.peek().lit.clone()) {
-            (TokenKind::IntLit, Some(crate::frontend::token::Lit::Int(n))) if n == 0 || n == 1 => {
+            (TokenKind::IntLit, Some(Lit::Int(n))) if n == 0 || n == 1 => {
+                self.advance();
+                n as u8
+            }
+            (TokenKind::LongLit, Some(Lit::Long(n))) if n == 0 || n == 1 => {
                 self.advance();
                 n as u8
             }
             _ => {
-                self.error_and_skip_line(ERR_UNEXPECTED_TOKEN);
+                self.expected_and_skip_line("0 or 1");
                 return arena.alloc(ExprNode::Block { stmts: vec![] });
             }
         };
@@ -5283,10 +5378,14 @@ impl<'src> Parser<'src> {
 
     /// A `Def<Type>` letter: an identifier of exactly one character.
     fn def_letter(&mut self) -> u32 {
+        if !self.at_name() && !self.at_underscore_word() {
+            self.push_expected("letter");
+            return 0;
+        }
         let tok = self.expect_ident();
         let sym = tok.sym.map(|s| s as u32).unwrap_or(0);
         if tok.sym.is_some() && self.scanner.sym_name(sym).len() != 1 {
-            self.diagnostics.push(ERR_UNEXPECTED_TOKEN, tok.span);
+            self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, tok.span, "letter");
         }
         sym
     }
@@ -5586,8 +5685,7 @@ impl<'src> Parser<'src> {
         if self.eat(TokenKind::Kw(Kw::Comma)) {
             return true;
         }
-        let span = self.current_span();
-        self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+        self.push_expected("list separator");
         false
     }
 
@@ -5662,7 +5760,7 @@ impl<'src> Parser<'src> {
         let procedure_only = is_friend || (static_proc && access_tok != TokenKind::Kw(Kw::Static));
         if procedure_only && !self.at_procedure_keyword() {
             let span = self.current_span();
-            self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, span, "Function or Sub or Property");
+            self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, span, "Sub or Function or Property");
             self.skip_to_stmt_end();
             return arena.alloc(ExprNode::Block { stmts: vec![] });
         }
@@ -5670,7 +5768,7 @@ impl<'src> Parser<'src> {
         if self.peek().kind == TokenKind::Kw(Kw::Event)
             && matches!(access_tok, TokenKind::Kw(Kw::Private) | TokenKind::Kw(Kw::Global) | TokenKind::Kw(Kw::Friend))
         {
-            self.error_and_skip_to_stmt_end(ERR_UNEXPECTED_TOKEN);
+            self.expected_and_skip_to_stmt_end("identifier");
             return arena.alloc(ExprNode::Block { stmts: vec![] });
         }
         self.static_prefix = static_proc;
@@ -5774,7 +5872,7 @@ impl<'src> Parser<'src> {
                 if self.at_underscore_word() {
                     self.report_invalid_character(span);
                 } else {
-                    self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+                    self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, span, "identifier");
                 }
                 self.skip_to_stmt_end();
                 arena.alloc(ExprNode::Block { stmts: vec![] })
@@ -5832,7 +5930,7 @@ impl<'src> Parser<'src> {
         // Parameter list
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
             let p = self.parse_param_list(arena);
-            self.expect(TokenKind::Kw(Kw::RParen), ERR_EXPECTED_RPAREN);
+            self.close_param_list();
             Some(p)
         } else { None };
         self.check_param_list(arena, params, ParamOwner::Procedure);
@@ -5963,8 +6061,7 @@ impl<'src> Parser<'src> {
             TokenKind::Kw(Kw::Let) => { self.advance(); ProcKind::PropLet }
             TokenKind::Kw(Kw::Set) => { self.advance(); ProcKind::PropSet }
             _ => {
-                let span = self.current_span();
-                self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+                self.push_expected("Get or Let or Set");
                 ProcKind::PropGet
             }
         };
@@ -5974,7 +6071,7 @@ impl<'src> Parser<'src> {
             self.value_owner_params = kind != ProcKind::PropGet;
             let p = self.parse_param_list(arena);
             self.value_owner_params = false;
-            self.expect(TokenKind::Kw(Kw::RParen), ERR_EXPECTED_RPAREN);
+            self.close_param_list();
             Some(p)
         } else { None };
         let owner = match kind {
@@ -6070,7 +6167,7 @@ impl<'src> Parser<'src> {
         let nid = name.sym.map(|s| s as u32).unwrap_or(0);
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
             let p = self.parse_param_list(arena);
-            self.expect(TokenKind::Kw(Kw::RParen), ERR_EXPECTED_RPAREN);
+            self.close_param_list();
             p
         } else {
             arena.alloc(ExprNode::ArgList { args: vec![] })
@@ -6101,7 +6198,7 @@ impl<'src> Parser<'src> {
         // The calling-convention word may precede `Lib`.
         self.eat(TokenKind::Kw(Kw::CDecl));
         // Lib "libname": the library is a string literal.
-        let lib = if self.eat(TokenKind::Kw(Kw::Lib)) {
+        let lib = if self.eat_word(Kw::Lib) {
             match self.declare_string_operand(arena) {
                 Some(s) => s,
                 None => {
@@ -6110,8 +6207,7 @@ impl<'src> Parser<'src> {
                 }
             }
         } else {
-            let span = self.current_span();
-            self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+            self.push_expected("Lib");
             arena.alloc(ExprNode::Literal { lit: crate::frontend::ast::AstLit::Str("".into()) })
         };
         // Optional Alias "aliasname"
@@ -6121,7 +6217,7 @@ impl<'src> Parser<'src> {
         // Optional parameter list
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
             let p = self.parse_declare_param_list(arena);
-            self.expect(TokenKind::Kw(Kw::RParen), ERR_EXPECTED_RPAREN);
+            self.close_param_list();
             Some(p)
         } else {
             None
@@ -6154,7 +6250,7 @@ impl<'src> Parser<'src> {
                 Some(ProcKind::Sub)
             }
             _ => {
-                self.error_and_skip_to_stmt_end(ERR_UNEXPECTED_TOKEN);
+                self.expected_and_skip_to_stmt_end("Sub or Function");
                 self.end_stmt();
                 None
             }
@@ -6164,7 +6260,7 @@ impl<'src> Parser<'src> {
     /// The optional `Alias "name"` of a `Declare`. `Err` when the operand is wrong and the line
     /// has been skipped.
     fn parse_declare_alias(&mut self, arena: &mut ExprArena) -> Result<Option<NodeId>, ()> {
-        if !self.eat(TokenKind::Kw(Kw::Alias)) {
+        if !self.eat_word(Kw::Alias) {
             return Ok(None);
         }
         let alias_span = self.current_span();
@@ -6216,6 +6312,13 @@ impl<'src> Parser<'src> {
                 return;
             }
             section = slot.section_after(section);
+        }
+    }
+
+    /// The `)` that ends a parameter list.
+    fn close_param_list(&mut self) {
+        if !self.eat(TokenKind::Kw(Kw::RParen)) {
+            self.push_expected("list separator or )");
         }
     }
 
@@ -6357,7 +6460,7 @@ impl<'src> Parser<'src> {
             return arena.alloc(ExprNode::AnyType);
         }
         let type_span = self.current_span();
-        let t = self.parse_type_spec(arena, false);
+        let t = self.parse_type_spec(arena, false, "type name");
         // A fixed-length string can only be passed as an array.
         if *flags & 0x08 == 0 && matches!(arena.get(t), ExprNode::StringType { fixed_len: Some(_) }) {
             self.diagnostics.push(ERR_EXPECTED_ARRAY, type_span);
@@ -6415,7 +6518,7 @@ impl<'src> Parser<'src> {
             self.report_expected(span, "type name");
         }
         let type_span = self.current_span();
-        let t = self.parse_type_spec(arena, true);
+        let t = self.parse_type_spec(arena, true, "type name");
         if matches!(arena.get(t), ExprNode::StringType { fixed_len: Some(_) }) {
             self.report_expected(type_span, "end of statement");
         }
@@ -6449,7 +6552,7 @@ impl<'src> Parser<'src> {
             TokenKind::Ident => self.parse_length_constant_name(arena),
             TokenKind::Kw(_) if contextual => self.parse_length_constant_name(arena),
             _ => {
-                self.diagnostics.push_labeled(ERR_EXPECTED_IDENT, len_span, "Identifier");
+                self.diagnostics.push_labeled(ERR_EXPECTED_IDENT, len_span, "identifier");
                 arena.alloc(ExprNode::Literal { lit: AstLit::Int(0) })
             }
         }
@@ -6464,7 +6567,7 @@ impl<'src> Parser<'src> {
         name
     }
 
-    fn parse_type_spec(&mut self, arena: &mut ExprArena, allow_array_suffix: bool) -> NodeId {
+    fn parse_type_spec(&mut self, arena: &mut ExprArena, allow_array_suffix: bool, what: &'static str) -> NodeId {
         // A type word is the same word in brackets: `[String] * 3` is a fixed-length string
         // and `[Integer]` an Integer, so the type is chosen by the keyword the name spells.
         // After `New` only a class can follow, and a bracketed word is just its name.
@@ -6484,7 +6587,7 @@ impl<'src> Parser<'src> {
             Some(Kw::Decimal)  => {
                 // `Decimal` is the subtype of a Variant, never the type of a declaration.
                 let span = self.current_span();
-                self.report_expected(span, "type name");
+                self.report_expected(span, what);
                 self.advance();
                 arena.alloc(ExprNode::BuiltinType { kind: 0 })
             }
@@ -6508,8 +6611,7 @@ impl<'src> Parser<'src> {
                     self.finish_user_type(arena, name)
                 }
                 _ => {
-                    let span = self.current_span();
-                    self.diagnostics.push(ERR_UNEXPECTED_TOKEN, span);
+                    self.push_expected(what);
                     arena.alloc(ExprNode::BuiltinType { kind: 0 })
                 }
             },
@@ -6523,15 +6625,35 @@ impl<'src> Parser<'src> {
         node
     }
 
+    /// The name of a `Type` or `Enum` block, bracketed or not, and the end of its line.
+    fn parse_block_name(&mut self) -> Token {
+        self.bracketed_name_ok = true;
+        let name = self.expect_decl_name();
+        self.bracketed_name_ok = false;
+        self.reject_name_suffix(&name);
+        // A character that is no part of the language (a type character after a bracketed
+        // name is one) cannot follow the name.
+        if self.peek().kind == TokenKind::Error {
+            let span = self.current_span();
+            self.report_invalid_character(span);
+            self.skip_line();
+        } else {
+            self.end_stmt();
+        }
+        name
+    }
+
     /// Parse a Type declaration block.
     fn parse_type_decl(&mut self, arena: &mut ExprArena) -> NodeId {
+        // Brackets round the name make the block an enumeration, whatever word begins it.
+        if self.peek2().bracketed {
+            return self.parse_enum_decl(arena);
+        }
         let type_span = self.current_span();
         self.advance(); // consume Type
         self.module_decl_seen = true;
-        let name = self.expect_decl_name();
-        self.reject_name_suffix(&name);
+        let name = self.parse_block_name();
         let nid = name.sym.map(|s| s as u32).unwrap_or(0);
-        self.end_stmt();
         let mut members = Vec::new();
         loop {
             let Some(after_member) = self.start_block_member(arena) else { continue };
@@ -6662,25 +6784,12 @@ impl<'src> Parser<'src> {
         Some(m)
     }
 
-    /// Parse an Enum declaration block.
+    /// Parse an Enum declaration block, or a block that `Type` begins with a bracketed name.
     fn parse_enum_decl(&mut self, arena: &mut ExprArena) -> NodeId {
-        self.advance(); // consume Enum
+        self.advance(); // consume Enum or Type
         self.module_decl_seen = true;
-        // An enumeration may be named with a bracketed word.
-        self.bracketed_name_ok = true;
-        let name = self.expect_decl_name();
-        self.bracketed_name_ok = false;
-        self.reject_name_suffix(&name);
+        let name = self.parse_block_name();
         let nid = name.sym.map(|s| s as u32).unwrap_or(0);
-        // A character that is no part of the language (a type character after a bracketed
-        // name is one) cannot follow the name.
-        if self.peek().kind == TokenKind::Error {
-            let span = self.current_span();
-            self.report_invalid_character(span);
-            self.skip_line();
-        } else {
-            self.end_stmt();
-        }
         let mut members = Vec::new();
         loop {
             let Some(after_member) = self.start_block_member(arena) else { continue };
@@ -6742,6 +6851,12 @@ impl<'src> Parser<'src> {
         {
             self.error_and_skip_line(ERR_INVALID_IN_ENUM);
             return false;
+        }
+        if self.peek().kind == TokenKind::Kw(Kw::Type) {
+            // `End Type` does not belong here, but nothing more is read as a member.
+            self.diagnostics.push(ERR_INVALID_IN_ENUM, end_span);
+            self.skip_line();
+            return true;
         }
         self.expect(TokenKind::Kw(Kw::Enum), ERR_UNEXPECTED_TOKEN);
         if no_members {
@@ -6864,7 +6979,7 @@ impl<'src> Parser<'src> {
             // cannot start an expression. It is consumed so that callers
             // looping over items always advance.
             let span = self.current_span();
-            self.diagnostics.push(ERR_EXPECTED_EXPR, span);
+            self.diagnostics.push_labeled(ERR_EXPECTED_EXPR, span, "expression");
             self.advance();
             arena.alloc(ExprNode::Literal { lit: AstLit::Int(0) })
         } else {
@@ -6906,7 +7021,7 @@ impl<'src> Parser<'src> {
             let span = self.current_span();
             self.report_expected(span, "identifier");
         }
-        let type_spec = self.parse_type_spec(arena, false);
+        let type_spec = self.parse_type_spec(arena, false, "identifier");
         arena.alloc(ExprNode::TypeOf { expr, type_spec })
     }
 
@@ -6999,7 +7114,7 @@ impl<'src> Parser<'src> {
             // Unexpected — emit error, return placeholder
             _ => {
                 let span = self.current_span();
-                self.diagnostics.push(ERR_EXPECTED_EXPR, span);
+                self.diagnostics.push_labeled(ERR_EXPECTED_EXPR, span, "expression");
                 arena.alloc(ExprNode::Literal { lit: AstLit::Int(0) })
             }
         }
@@ -7241,7 +7356,7 @@ impl<'src> Parser<'src> {
             )
         {
             let span = self.current_span();
-            self.diagnostics.push_labeled(ERR_EXPECTED_IDENT, span, "Identifier");
+            self.diagnostics.push_labeled(ERR_EXPECTED_IDENT, span, "identifier");
             self.advance();
             return self.parse_primary_placeholder(arena);
         }
@@ -7521,7 +7636,7 @@ fn token_kind_label(kind: &TokenKind) -> &'static str {
         TokenKind::Kw(Kw::Eq)       => "=",
         TokenKind::Kw(Kw::RParen)   => ")",
         TokenKind::Kw(Kw::LParen)   => "(",
-        TokenKind::Kw(Kw::Comma)    => ",",
+        TokenKind::Kw(Kw::Comma)    => "list separator",
         TokenKind::Kw(Kw::Dot)      => ".",
         TokenKind::Kw(Kw::Minus)    => "-",
         TokenKind::Kw(Kw::With)     => "With",
@@ -7530,7 +7645,7 @@ fn token_kind_label(kind: &TokenKind) -> &'static str {
         TokenKind::Kw(Kw::Type)     => "Type",
         TokenKind::Kw(Kw::Enum)     => "Enum",
         TokenKind::Kw(Kw::Property) => "Property",
-        TokenKind::Ident             => "Identifier",
+        TokenKind::Ident             => "identifier",
         _                            => "token",
     }
 }
@@ -7599,10 +7714,12 @@ struct IntrinsicShape {
     max: usize,
     name_first: bool,
     bare_ok: bool,
+    /// The arguments may be given by name.
+    takes_names: bool,
 }
 
 const fn shape(name: &'static str, min: usize, max: usize) -> IntrinsicShape {
-    IntrinsicShape { name, min, max, name_first: false, bare_ok: false }
+    IntrinsicShape { name, min, max, name_first: false, bare_ok: false, takes_names: false }
 }
 
 const INTRINSIC_SHAPES: &[IntrinsicShape] = &[
@@ -7626,9 +7743,9 @@ const INTRINSIC_SHAPES: &[IntrinsicShape] = &[
     shape("InStr", 2, 4),
     shape("InStrB", 2, 4),
     shape("StrComp", 2, 3),
-    shape("String", 2, 2),
-    IntrinsicShape { name: "UBound", min: 1, max: 2, name_first: true, bare_ok: false },
-    IntrinsicShape { name: "LBound", min: 1, max: 2, name_first: true, bare_ok: false },
-    IntrinsicShape { name: "Date", min: 0, max: 0, name_first: false, bare_ok: true },
+    IntrinsicShape { name: "String", min: 2, max: 2, name_first: false, bare_ok: false, takes_names: true },
+    IntrinsicShape { name: "UBound", min: 1, max: 2, name_first: true, bare_ok: false, takes_names: false },
+    IntrinsicShape { name: "LBound", min: 1, max: 2, name_first: true, bare_ok: false, takes_names: false },
+    IntrinsicShape { name: "Date", min: 0, max: 0, name_first: false, bare_ok: true, takes_names: false },
 ];
 

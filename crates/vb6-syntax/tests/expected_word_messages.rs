@@ -75,3 +75,26 @@ fn no_message_shows_a_placeholder() {
         }
     }
 }
+
+/// The messages for `text` in a procedure.
+fn in_procedure(text: &str) -> Vec<String> {
+    parse(&format!("Sub S()\n    {text}\nEnd Sub\n")).messages
+}
+
+#[test]
+fn statements() {
+    assert_eq!(in_procedure("Exit Foo")[0], "Expected: Do or For or Sub or Function or Property");
+    assert_eq!(in_procedure("On Error Foo")[0], "Expected: GoTo or Resume");
+    assert_eq!(in_procedure("On x Foo")[0], "Expected: Go");
+    assert_eq!(in_procedure("Put 1 2")[0], "Expected: list separator");
+    assert_eq!(in_procedure("Mid(s, 1 = \"a\"")[0], "Expected: list separator or )");
+}
+
+#[test]
+fn what_may_begin_a_statement_depends_on_the_start_of_the_line() {
+    assert_eq!(in_procedure("\"a\"")[0], "Expected: line number or label or statement or end of statement");
+    assert_eq!(in_procedure("10 \"a\"")[0], "Expected: label or statement or end of statement");
+    assert_eq!(in_procedure("Here: \"a\"")[0], "Expected: line number or statement or end of statement");
+    assert_eq!(in_procedure("10 Here: \"a\"")[0], "Expected: statement or end of statement");
+    assert_eq!(in_procedure("10 x = 1\n    \"a\"")[0], "Expected: line number or label or statement or end of statement");
+}

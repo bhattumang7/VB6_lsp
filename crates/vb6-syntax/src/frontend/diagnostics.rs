@@ -60,16 +60,17 @@ pub const ERR_TYPE_WITHOUT_MEMBERS: u32 = 0x9cfc; // 40188
 pub const ERR_ENUM_WITHOUT_MEMBERS: u32 = 0xdf43; // 57155
 pub const ERR_IDENTIFIER_TOO_LONG: u32 = 0x9c6d; // 40045
 pub const ERR_INVALID_CHARACTER: u32 = 0x9c6c; // 40044
-pub const ERR_TYPE_CHARACTER_MISMATCH: u32 = 0x9c86; // 40102
+pub const ERR_TYPE_CHARACTER_MISMATCH: u32 = 0x9ca6; // 40102
 pub const ERR_TOO_MANY_DIMENSIONS: u32 = 0x9c80; // 40064
 pub const ERR_TOO_MANY_ARGUMENTS: u32 = 0x9c81; // 40065
 pub const ERR_STATEMENT_TOO_COMPLEX: u32 = 0x9c6e; // 40046
-pub const ERR_TOO_MANY_LINE_CONTINUATIONS: u32 = 0x9c00; // 40192
+pub const ERR_TOO_MANY_LINE_CONTINUATIONS: u32 = 0x9d00; // 40192
 pub const ERR_OUT_OF_MEMORY: u32 = 7;
 pub const ERR_INVALID_FIXED_STRING_LENGTH: u32 = 0x9cb0; // 40112
 pub const ERR_MUST_BE_FIRST_ON_LINE: u32 = 0x9c71; // 40049
 pub const ERR_INVALID_OUTSIDE_PROCEDURE: u32 = 0x9c73; // 40051
 pub const ERR_SYNTAX_ERROR: u32 = 0x9c70; // 40048
+pub const ERR_NAMED_ARGUMENTS_NOT_SUPPORTED: u32 = 0x1be; // 446
 pub const ERR_ARGUMENT_NOT_OPTIONAL: u32 = 0x1c1; // 449
 pub const ERR_INVALID_ORDINAL: u32 = 0x1c4; // 452
 pub const ERR_OVERFLOW: u32 = 6;
@@ -222,6 +223,16 @@ pub fn message_for_code(code: u32) -> Option<&'static str> {
         ERR_TOO_MANY_DIMENSIONS => "Too many dimensions",
         ERR_TOO_MANY_ARGUMENTS => "Too many arguments",
         ERR_STATEMENT_TOO_COMPLEX => "Statement too complex",
+        ERR_NAMED_ARGUMENTS_NOT_SUPPORTED => "Object doesn't support named arguments",
+        ERR_INVALID_ATTRIBUTE_IN_PROCEDURE => "Invalid attribute in Sub or Function",
+        ERR_INVALID_NEW_KEYWORD => "Invalid use of New keyword",
+        ERR_PUBLIC_TYPE_IN_PRIVATE_MODULE => {
+            "Cannot define a Public user-defined type within a private object module"
+        }
+        ERR_PUBLIC_MEMBER_NOT_ALLOWED => {
+            "Constants, fixed-length strings, arrays, user-defined types and Declare statements \
+             not allowed as Public members of object modules"
+        }
         ERR_TOO_MANY_LINE_CONTINUATIONS => "Too many line continuations",
         ERR_INVALID_ORDINAL => "Invalid ordinal",
         ERR_INVALID_FIXED_STRING_LENGTH => "Invalid length for fixed-length string",

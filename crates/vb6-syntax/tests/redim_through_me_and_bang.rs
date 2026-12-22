@@ -35,13 +35,17 @@ fn an_array_member_of_me() {
 #[test]
 fn an_array_member_reached_through_a_bang() {
     assert_eq!(items("ReDim Parts!Owner.Items(5)"), ["false | (bang Parts Owner) | Items | [5%] | -"]);
+    assert_eq!(items("ReDim !Owner.Items(5)"), ["false | (bang <with> Owner) | Items | [5%] | -"]);
+    assert_eq!(items("ReDim Me!Owner.Items(5)"), ["false | (bang Me Owner) | Items | [5%] | -"]);
+    assert_eq!(items("ReDim Parts(1)!Owner.Items(5)"), ["false | (bang (call Parts [1%]) Owner) | Items | [5%] | -"]);
     assert_eq!(items("ReDim .Parts!Owner.Items(5)"), ["false | (bang (dot <with> Parts) Owner) | Items | [5%] | -"]);
 }
 
 #[test]
 fn the_array_itself_is_not_a_bang_member() {
     for text in ["ReDim Parts!Items(5)", "ReDim !Items(5)", "ReDim Me!Items(5)"] {
-        assert!(!module(text).found.is_empty(), "{text}");
+        let bang = ("Sub S()\n    ".len() + text.find('!').unwrap()) as u32;
+        assert_eq!(module(text).found, vec![(0x9c70, bang, 1)], "{text}");
     }
 }
 

@@ -33,7 +33,7 @@ fn twenty_four_continuations_are_joined_and_a_twenty_fifth_is_an_error() {
     let p = parse(&src);
     // Found where the 26th line starts (the blank before its `1`).
     let start_of_26th = src.rfind(" 1\nEnd Sub").unwrap() as u32;
-    assert_eq!(p.found.first().copied(), Some((0x9c00, start_of_26th, 0)));
+    assert_eq!(p.found.first().copied(), Some((0x9d00, start_of_26th, 0)));
 }
 
 #[test]

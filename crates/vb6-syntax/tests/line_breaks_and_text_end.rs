@@ -9,7 +9,7 @@ use vb6_syntax::frontend::parser::Parser;
 use vb6_syntax::frontend::scanner::ScannerContext;
 
 const ERR_EXPECTED: u32 = 0x9c6f;
-const ERR_TOO_MANY_PIECES: u32 = 0x9c00;
+const ERR_TOO_MANY_PIECES: u32 = 0x9d00;
 const ERR_OUT_OF_MEMORY: u32 = 7;
 
 #[test]
