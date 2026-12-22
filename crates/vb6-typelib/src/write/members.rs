@@ -13,7 +13,7 @@ const VT_VOID: u16 = 24;
 const VT_HRESULT: u16 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum VariableList {
+pub(super) enum VariableList {
     Ordinary,
     WithEvents,
 }
@@ -85,6 +85,48 @@ fn as_event(member: &Member) -> Member {
     event
 }
 
+/// The accessors the interface has for a public variable: the one that reads it, then those
+/// that assign and `Set` it. `None` when `getter` does not return a value through a pointer.
+pub(super) fn variable_accessors(getter: &Member, list: VariableList) -> Option<Vec<Member>> {
+    let mut member = getter.clone();
+    member.kind = FunctionKind::PureVirtual;
+    let last = member.params.len().checked_sub(1)?;
+    let mut out = vec![member.clone()];
+
+    let TypeDesc::Pointer(value) = member.params[last].1.ty.clone() else {
+        return None;
+    };
+    let value = *value;
+    let (core, by_pointer) = match &value {
+        TypeDesc::Pointer(inner) => (&**inner, true),
+        other => (other, false),
+    };
+    let variant = is_variant(core);
+    let no_let = match core {
+        TypeDesc::Simple(vt) => *vt == VT_DISPATCH,
+        TypeDesc::Named(named) => match list {
+            VariableList::Ordinary => is_object_type(named),
+            VariableList::WithEvents => true,
+        },
+        _ => false,
+    };
+    let passed = if variant && !by_pointer { TypeDesc::Pointer(Box::new(value.clone())) } else { value.clone() };
+    member.params[last].1 = Element { ty: passed, flags: PARAMFLAG_FIN, default: member.params[last].1.default.clone() };
+
+    let mut accessor = |invoke| {
+        member.invoke = invoke;
+        member.vtable_offset += 4;
+        out.push(member.clone());
+    };
+    if !no_let {
+        accessor(InvokeKind::PropertyLet);
+    }
+    if holds_objects(&value) {
+        accessor(InvokeKind::PropertySet);
+    }
+    Some(out)
+}
+
 impl Builder<'_> {
     fn add_function(&mut self, ty: usize, index: usize, member: &Member, names: Vec<String>) -> Result<(), BuildError> {
         let function = Function {
@@ -111,45 +153,13 @@ impl Builder<'_> {
 
     /// The accessors of a public variable, starting at `next`.
     fn variable(&mut self, ty: usize, next: &mut usize, variable: &PublicVariable, list: VariableList) -> Result<(), BuildError> {
-        let mut member = variable.getter.clone();
-        member.kind = FunctionKind::PureVirtual;
-        let name = member.name.clone();
-        let last = member.params.len().checked_sub(1).ok_or_else(|| BuildError::BadGetter(name.clone()))?;
-        self.add_function(ty, *next, &member, vec![name.clone(), name.clone()])?;
-
-        let TypeDesc::Pointer(value) = member.params[last].1.ty.clone() else {
-            return Err(BuildError::BadGetter(name));
-        };
-        let value = *value;
-        let (core, by_pointer) = match &value {
-            TypeDesc::Pointer(inner) => (&**inner, true),
-            other => (other, false),
-        };
-        let variant = is_variant(core);
-        let no_let = match core {
-            TypeDesc::Simple(vt) => *vt == VT_DISPATCH,
-            TypeDesc::Named(named) => match list {
-                VariableList::Ordinary => is_object_type(named),
-                VariableList::WithEvents => true,
-            },
-            _ => false,
-        };
-        let passed = if variant && !by_pointer { TypeDesc::Pointer(Box::new(value.clone())) } else { value.clone() };
-        member.params[last].1 = Element { ty: passed, flags: PARAMFLAG_FIN, default: member.params[last].1.default.clone() };
-
-        let mut accessor = |builder: &mut Self, next: &mut usize, invoke| {
-            member.invoke = invoke;
-            member.vtable_offset += 4;
+        let accessors = variable_accessors(&variable.getter, list)
+            .ok_or_else(|| BuildError::BadGetter(variable.getter.name.clone()))?;
+        for (number, member) in accessors.iter().enumerate() {
+            let names = if number == 0 { vec![member.name.clone(); 2] } else { names_of(member) };
+            self.add_function(ty, *next, member, names)?;
             *next += 1;
-            builder.add_function(ty, *next, &member, names_of(&member))
-        };
-        if !no_let {
-            accessor(self, next, InvokeKind::PropertyLet)?;
         }
-        if holds_objects(&value) {
-            accessor(self, next, InvokeKind::PropertySet)?;
-        }
-        *next += 1;
         Ok(())
     }
 

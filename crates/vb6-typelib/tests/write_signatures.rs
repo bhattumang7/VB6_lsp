@@ -274,10 +274,225 @@ fn a_function_is_published_without_a_name_for_its_result() {
     assert_eq!(names, vec![vec!["F".to_string(), "x".to_string()]]);
 }
 
+fn earlier(member: Member) -> EarlierMember {
+    EarlierMember { member, explicit_id: false }
+}
+
+fn old_method(name: &str, id: i32, slot: u16) -> EarlierMember {
+    earlier(signature(name, id, InvokeKind::Method, vec![], slot))
+}
+
+fn old_get(name: &str, id: i32, slot: u16) -> EarlierMember {
+    earlier(signature(name, id, InvokeKind::PropertyGet, vec![("", result(I4))], slot))
+}
+
+fn old_let(name: &str, id: i32, slot: u16) -> EarlierMember {
+    earlier(signature(name, id, InvokeKind::PropertyLet, vec![("v", element(I4, 1))], slot))
+}
+
+fn old_event(name: &str, id: i32) -> EarlierMember {
+    earlier(Member { kind: FunctionKind::Dispatch, ..signature(name, id, InvokeKind::Method, vec![], 0) })
+}
+
+fn event(name: &str, member_id: Option<i32>) -> EventDeclaration {
+    let attributes = Attributes { member_id, ..Attributes::default() };
+    EventDeclaration { name: name.into(), params: vec![], attributes }
+}
+
+fn published_event(name: &str, id: i32) -> Member {
+    Member { kind: FunctionKind::Dispatch, ..signature(name, id, InvokeKind::Method, vec![], 0) }
+}
+
+fn sub(name: &str) -> ProcedureDeclaration {
+    procedure(name, ProcedureKind::Sub, vec![])
+}
+
+fn published_sub(name: &str, id: i32, slot: u16) -> Procedure {
+    Procedure { public: true, member: signature(name, id, InvokeKind::Method, vec![], slot) }
+}
+
+fn published_variable(name: &str, id: i32, slot: u16) -> PublicVariable {
+    PublicVariable { getter: signature(name, id, InvokeKind::PropertyGet, vec![("", result(I4))], slot) }
+}
+
+fn continued(
+    variables: &[VariableDeclaration],
+    declared: &[ProcedureDeclaration],
+    events: &[EventDeclaration],
+    old: &EarlierMembers,
+) -> Result<ContinuedSignatures, ContinueError> {
+    continued_signatures("_C", "__C", variables, declared, events, old, &|a, b| a == b)
+}
+
+fn members(interface_size: u16, interface: Vec<EarlierMember>) -> EarlierMembers {
+    EarlierMembers { interface_size, interface, events: vec![] }
+}
+
 #[test]
-#[should_panic(expected = "given its member id")]
-fn an_event_given_its_member_id_is_not_numbered_yet() {
-    let attributes = Attributes { member_id: Some(5), ..Attributes::default() };
-    let event = EventDeclaration { name: "E".into(), params: vec![], attributes };
-    let _ = member_signatures(&[], &[], &[event]);
+fn new_methods_follow_the_kept_ids_and_the_earlier_table() {
+    let old = members(48, vec![old_method("A", 0x60030002, 28)]);
+    let mut hidden = sub("H");
+    hidden.visibility = Visibility::Friend;
+    let found = continued(&[], &[sub("B"), sub("a"), hidden, sub("C")], &[], &old).unwrap();
+    let friend = Procedure {
+        public: false,
+        member: signature("H", 0x60030004, InvokeKind::Method, vec![], 0),
+    };
+    assert_eq!(
+        found,
+        ContinuedSignatures {
+            signatures: Signatures {
+                procedures: vec![
+                    published_sub("B", 0x60030003, 48),
+                    published_sub("a", 0x60030002, 28),
+                    friend,
+                    published_sub("C", 0x60030005, 52),
+                ],
+                ..Signatures::default()
+            },
+            interface_grown: true,
+            events_grown: false,
+        }
+    );
+}
+
+#[test]
+fn an_unchanged_class_keeps_everything() {
+    let old = members(36, vec![old_method("B", 0x60030001, 32), old_method("A", 0x60030000, 28)]);
+    let found = continued(&[], &[sub("A"), sub("B")], &[], &old).unwrap();
+    assert_eq!(
+        found,
+        ContinuedSignatures {
+            signatures: Signatures {
+                procedures: vec![published_sub("A", 0x60030000, 28), published_sub("B", 0x60030001, 32)],
+                ..Signatures::default()
+            },
+            interface_grown: false,
+            events_grown: false,
+        }
+    );
+}
+
+#[test]
+fn new_variables_are_numbered_and_placed_before_new_procedures() {
+    let old = members(
+        40,
+        vec![old_get("V", 0x40030000, 28), old_let("V", 0x40030000, 32), old_method("A", 0x60030005, 36)],
+    );
+    let variables =
+        [variable("E", I4, true), variable("W", I4, false), variable("V", I4, false), variable("X", I4, false)];
+    let found = continued(&variables, &[sub("N"), sub("A")], &[], &old).unwrap();
+    assert_eq!(
+        found,
+        ContinuedSignatures {
+            signatures: Signatures {
+                variables: vec![
+                    published_variable("W", 0x40030006, 48),
+                    published_variable("V", 0x40030000, 28),
+                    published_variable("X", 0x40030007, 56),
+                ],
+                with_events_variables: vec![published_variable("E", 0x40030008, 40)],
+                procedures: vec![published_sub("N", 0x60030006, 64), published_sub("A", 0x60030005, 36)],
+                events: vec![],
+            },
+            interface_grown: true,
+            events_grown: false,
+        }
+    );
+}
+
+#[test]
+fn a_new_accessor_shares_the_id_its_property_keeps() {
+    let old = members(32, vec![old_get("P", 0x68030001, 28)]);
+    let declared = [
+        procedure("P", ProcedureKind::PropertyLet, vec![by_val("v", I4)]),
+        procedure("p", ProcedureKind::PropertyGet(I4), vec![]),
+        procedure("Q", ProcedureKind::PropertyGet(I4), vec![]),
+        sub("M"),
+    ];
+    let found = continued(&[], &declared, &[], &old).unwrap();
+    let public = |member| Procedure { public: true, member };
+    assert_eq!(
+        found.signatures,
+        Signatures {
+            procedures: vec![
+                public(signature("P", 0x68030001, InvokeKind::PropertyLet, vec![("v", element(I4, 1))], 32)),
+                public(signature("p", 0x68030001, InvokeKind::PropertyGet, vec![("", result(I4))], 28)),
+                public(signature("Q", 0x68030002, InvokeKind::PropertyGet, vec![("", result(I4))], 36)),
+                published_sub("M", 0x60030003, 40),
+            ],
+            ..Signatures::default()
+        }
+    );
+    assert!(found.interface_grown);
+}
+
+#[test]
+fn given_ids_do_not_raise_the_numbering() {
+    let mut given = old_method("A", 0x60030009, 28);
+    given.explicit_id = true;
+    let mut a = sub("A");
+    a.attributes.member_id = Some(0x60030009);
+    let found = continued(&[], &[a, sub("B")], &[], &members(32, vec![given])).unwrap();
+    assert_eq!(
+        found.signatures.procedures,
+        vec![published_sub("A", 0x60030009, 28), published_sub("B", 0x60030000, 32)]
+    );
+}
+
+#[test]
+fn new_events_follow_the_highest_kept_one() {
+    let old = EarlierMembers { events: vec![old_event("E", 3)], ..members(28, vec![]) };
+    let events = [event("N", None), event("e", None), event("M", None)];
+    let found = continued(&[], &[], &events, &old).unwrap();
+    assert_eq!(
+        found,
+        ContinuedSignatures {
+            signatures: Signatures {
+                events: vec![published_event("N", 4), published_event("e", 3), published_event("M", 5)],
+                ..Signatures::default()
+            },
+            interface_grown: false,
+            events_grown: true,
+        }
+    );
+}
+
+#[test]
+fn an_event_keeps_a_given_id_unless_it_stands_for_none() {
+    let events = [event("A", None), event("B", Some(7)), event("C", Some(0x1000_0004)), event("D", Some(-4))];
+    let found = member_signatures(&[], &[], &events).unwrap();
+    assert_eq!(
+        found.events,
+        vec![published_event("A", 1), published_event("B", 7), published_event("C", 2), published_event("D", -4)]
+    );
+}
+
+#[test]
+fn a_member_that_cannot_be_continued_ends_the_numbering() {
+    let found = continued(&[], &[sub("B")], &[], &members(32, vec![old_method("A", 0x60030000, 28)]));
+    let missing = Incompatibility::MissingMember {
+        owner: "_C".into(),
+        member: "A".into(),
+        invoke: InvokeKind::Method,
+    };
+    assert_eq!(found, Err(ContinueError::Compatibility(CompatibilityError::Incompatible(missing))));
+
+    let old = EarlierMembers { events: vec![old_event("E", 1)], ..members(28, vec![]) };
+    let missing =
+        Incompatibility::MissingMember { owner: "__C".into(), member: "E".into(), invoke: InvokeKind::Method };
+    assert_eq!(
+        continued(&[], &[], &[], &old),
+        Err(ContinueError::Compatibility(CompatibilityError::Incompatible(missing)))
+    );
+}
+
+#[test]
+fn a_signature_that_cannot_be_published_is_reported_before_matching() {
+    let many = procedure("F", ProcedureKind::Sub, (0..60).map(|n| by_ref(&n.to_string(), I4)).collect());
+    let old = members(32, vec![old_method("A", 0x60030000, 28)]);
+    assert_eq!(
+        continued(&[], &[many], &[], &old),
+        Err(ContinueError::Signature(SignatureError::TooManyParameters("F".into())))
+    );
 }

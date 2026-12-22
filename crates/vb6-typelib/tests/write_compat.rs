@@ -17,11 +17,11 @@ fn coclass(name: &str, flags: u16, id: u128, implemented: Vec<EarlierImplemented
 }
 
 fn interface(name: &str, id: u128) -> EarlierType {
-    earlier(name, HIDDEN, id, EarlierKind::DispatchInterface { source_ids: None })
+    earlier(name, HIDDEN, id, EarlierKind::DispatchInterface(EarlierDispatch::default()))
 }
 
 fn event_interface(name: &str, sources: Option<Vec<Guid>>) -> EarlierType {
-    earlier(name, HIDDEN, 0x30, EarlierKind::DispatchInterface { source_ids: sources })
+    earlier(name, HIDDEN, 0x30, EarlierKind::DispatchInterface(EarlierDispatch { source_ids: sources, ..Default::default() }))
 }
 
 fn entry(flags: u16, id: u128, name: &str) -> EarlierImplemented {
@@ -213,11 +213,11 @@ fn an_events_interface_needs_its_recorded_source_ids() {
 
 #[test]
 fn an_unhidden_interface_of_a_control_project_that_is_gone_is_reported() {
-    let types = vec![earlier("_Widget", 0, 0x20, EarlierKind::DispatchInterface { source_ids: None })];
+    let types = vec![earlier("_Widget", 0, 0x20, EarlierKind::DispatchInterface(EarlierDispatch::default()))];
     assert_eq!(run(&project(vec![]), types), broken(Incompatibility::MissingInterface { name: "_Widget".into() }));
     let mut control = project(vec![]);
     control.control_project = true;
-    let types = vec![earlier("Widget", 0, 0x20, EarlierKind::DispatchInterface { source_ids: None })];
+    let types = vec![earlier("Widget", 0, 0x20, EarlierKind::DispatchInterface(EarlierDispatch::default()))];
     assert_eq!(run(&control, types), broken(Incompatibility::MissingClass { name: "Widget".into() }));
 }
 
@@ -325,7 +325,7 @@ fn a_creatable_module_that_is_not_published_is_reported_as_now_creatable() {
 fn a_control_project_matches_an_unhidden_interface_without_an_underscore() {
     let mut control = project(vec![widget(Instancing::MultiUse)]);
     control.control_project = true;
-    let types = vec![earlier("Widget", 0, 0x20, EarlierKind::DispatchInterface { source_ids: None })];
+    let types = vec![earlier("Widget", 0, 0x20, EarlierKind::DispatchInterface(EarlierDispatch::default()))];
     let matched = run(&control, types).unwrap();
     assert_eq!(matched.classes[0].interface, Some((0, guid(0x20))));
 }

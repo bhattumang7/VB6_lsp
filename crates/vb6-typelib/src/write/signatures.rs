@@ -1,7 +1,9 @@
 //! The member signatures a class module publishes, from its declarations: parameter and
 //! result descriptions, member ids and vtable offsets.
 
-use super::members::{holds_objects, is_object_type, is_variant};
+use std::collections::HashMap;
+
+use super::members::{holds_objects, is_object_type, is_variant, variable_accessors, VariableList};
 use super::*;
 
 const PARAMFLAG_FIN: u16 = 0x1;
@@ -22,6 +24,14 @@ const SLOT: u16 = 4;
 const METHOD_ID: i32 = 0x6003_0000;
 const PROPERTY_ID: i32 = 0x6803_0000;
 const VARIABLE_ID: i32 = 0x4003_0000;
+
+/// The bit every id the compiler chooses for a variable or procedure has.
+const AUTOMATIC_ID: i32 = 0x4000_0000;
+/// Where an id records how deep its interface is, and the depth of a class's default interface.
+const DEPTH_MASK: i32 = 0x3f;
+const DEPTH: i32 = 3;
+/// An event id with this bit set is replaced by the next number.
+const UNNUMBERED_EVENT: i32 = 0x1000_0000;
 
 /// The most parameters a procedure of a class can declare.
 const MAX_PARAMETERS: usize = 59;
@@ -200,11 +210,47 @@ fn is_property(kind: &ProcedureKind) -> bool {
     !matches!(kind, ProcedureKind::Sub | ProcedureKind::Function(_))
 }
 
+/// The ids and table positions that declarations take over from an earlier version, by the
+/// index of the declaration.
+#[derive(Debug, Default)]
+struct Kept {
+    /// Where new members of the interface start.
+    size: u16,
+    variables: HashMap<usize, (i32, u16)>,
+    procedures: HashMap<usize, (i32, u16)>,
+    events: HashMap<usize, i32>,
+}
+
+impl Kept {
+    /// The first numbers for new variables and for new procedures: each follows the highest
+    /// number among the kept ids that the compiler chose.
+    fn first_numbers(&self, variables: &[VariableDeclaration], procedures: &[ProcedureDeclaration]) -> (i32, i32) {
+        let chosen = |id: &(i32, u16), attributes: &Attributes| attributes.member_id.is_none().then_some(id.0);
+        let ids = self
+            .variables
+            .iter()
+            .filter_map(|(&i, id)| chosen(id, &variables[i].attributes))
+            .chain(self.procedures.iter().filter_map(|(&i, id)| chosen(id, &procedures[i].attributes)));
+        let (mut for_variables, mut for_procedures) = (0, 0);
+        for id in ids.filter(|&id| id >= 0 && id & AUTOMATIC_ID != 0) {
+            let next = (id & 0xffff) + 1;
+            if (id >> 16) & DEPTH_MASK == DEPTH {
+                for_variables = for_variables.max(next);
+            }
+            if id & (DEPTH << 16) != 0 {
+                for_procedures = for_procedures.max(next);
+            }
+        }
+        (for_variables, for_procedures)
+    }
+}
+
 /// The id of each procedure. The accessors of a property share one: the one an accessor was
-/// given (the last declared wins), else one numbered from the property declared last. Methods
-/// are numbered after the properties, in declaration order; private and friend procedures
-/// take numbers like public ones.
-fn procedure_ids(procedures: &[ProcedureDeclaration]) -> Vec<i32> {
+/// given (the last declared wins), else the one an accessor keeps from the earlier version,
+/// else one numbered from the property declared last. Methods are numbered after the
+/// properties, in declaration order; private and friend procedures take numbers like public
+/// ones.
+fn procedure_ids(procedures: &[ProcedureDeclaration], kept: &Kept, first: i32) -> Vec<i32> {
     let mut properties: Vec<(String, Option<i32>)> = Vec::new();
     for procedure in procedures.iter().filter(|p| is_property(&p.kind)) {
         let name = procedure.name.to_lowercase();
@@ -214,7 +260,19 @@ fn procedure_ids(procedures: &[ProcedureDeclaration]) -> Vec<i32> {
             None => properties.push((name, given)),
         }
     }
-    let mut next = 0;
+    for (name, id) in &mut properties {
+        let kept_of = |wanted: fn(&ProcedureKind) -> bool| {
+            procedures.iter().enumerate().find_map(|(i, p)| {
+                let found = p.name.to_lowercase() == *name && wanted(&p.kind);
+                found.then(|| kept.procedures.get(&i).map(|k| k.0)).flatten()
+            })
+        };
+        *id = id
+            .or_else(|| kept_of(|k| matches!(k, ProcedureKind::PropertyGet(_))))
+            .or_else(|| kept_of(|k| matches!(k, ProcedureKind::PropertyLet)))
+            .or_else(|| kept_of(|k| matches!(k, ProcedureKind::PropertySet)));
+    }
+    let mut next = first;
     let mut numbered = |base: i32| {
         next += 1;
         base | (next - 1)
@@ -223,13 +281,14 @@ fn procedure_ids(procedures: &[ProcedureDeclaration]) -> Vec<i32> {
         properties.into_iter().rev().map(|(name, id)| (name, id.unwrap_or_else(|| numbered(PROPERTY_ID)))).collect();
     procedures
         .iter()
-        .map(|procedure| {
+        .enumerate()
+        .map(|(index, procedure)| {
             procedure.attributes.member_id.unwrap_or_else(|| {
                 if is_property(&procedure.kind) {
                     let name = procedure.name.to_lowercase();
                     shared.iter().find(|(n, _)| *n == name).expect("every property was listed").1
                 } else {
-                    numbered(METHOD_ID)
+                    kept.procedures.get(&index).map_or_else(|| numbered(METHOD_ID), |k| k.0)
                 }
             })
         })
@@ -245,27 +304,48 @@ pub fn member_signatures(
     procedures: &[ProcedureDeclaration],
     events: &[EventDeclaration],
 ) -> Result<Signatures, SignatureError> {
+    numbered_signatures(variables, procedures, events, &Kept { size: FIRST_SLOT, ..Kept::default() })
+}
+
+fn numbered_signatures(
+    variables: &[VariableDeclaration],
+    procedures: &[ProcedureDeclaration],
+    events: &[EventDeclaration],
+    kept: &Kept,
+) -> Result<Signatures, SignatureError> {
     let mut out = Signatures::default();
-    let mut slot = FIRST_SLOT;
+    let mut slot = kept.size.max(FIRST_SLOT);
+    let (first_variable, first_procedure) = kept.first_numbers(variables, procedures);
 
     // Ordinary variables are numbered before `WithEvents` ones.
-    let ordinary = variables.iter().filter(|v| !v.with_events && v.attributes.member_id.is_none()).count();
-    let mut numbers = [0, ordinary as i32];
-    for variable in variables {
-        let id = variable.attributes.member_id.unwrap_or_else(|| {
+    let unnumbered = |(i, v): &(usize, &VariableDeclaration)| {
+        !v.with_events && v.attributes.member_id.is_none() && !kept.variables.contains_key(i)
+    };
+    let ordinary = variables.iter().enumerate().filter(unnumbered).count();
+    let mut numbers = [first_variable, first_variable + ordinary as i32];
+    for (index, variable) in variables.iter().enumerate() {
+        let old = kept.variables.get(&index);
+        let id = variable.attributes.member_id.or(old.map(|k| k.0)).unwrap_or_else(|| {
             let number = &mut numbers[usize::from(variable.with_events)];
             *number += 1;
             VARIABLE_ID | (*number - 1)
         });
         let mut getter = member(&variable.name, id, InvokeKind::PropertyGet, &variable.attributes);
         getter.params = vec![returned(&variable.ty)];
-        getter.vtable_offset = slot;
-        slot += SLOT * if holds_objects(&described(&variable.ty)) { 3 } else { 2 };
+        getter.vtable_offset = old.map_or_else(
+            || {
+                let free = slot;
+                slot += SLOT * if holds_objects(&described(&variable.ty)) { 3 } else { 2 };
+                free
+            },
+            |k| k.1,
+        );
         let list = if variable.with_events { &mut out.with_events_variables } else { &mut out.variables };
         list.push(PublicVariable { getter });
     }
 
-    for (procedure, id) in procedures.iter().zip(procedure_ids(procedures)) {
+    let ids = procedure_ids(procedures, kept, first_procedure);
+    for (index, (procedure, id)) in procedures.iter().zip(ids).enumerate() {
         check(&procedure.name, &procedure.params)?;
         let (invoke, result) = match &procedure.kind {
             ProcedureKind::Sub => (InvokeKind::Method, None),
@@ -279,22 +359,148 @@ pub fn member_signatures(
         signature.optional_params = optional_count(&procedure.params);
         let public = procedure.visibility == Visibility::Public;
         if public {
-            signature.vtable_offset = slot;
-            slot += SLOT;
+            signature.vtable_offset = kept.procedures.get(&index).map_or_else(
+                || {
+                    slot += SLOT;
+                    slot - SLOT
+                },
+                |k| k.1,
+            );
         }
         out.procedures.push(Procedure { public, member: signature });
     }
 
-    if events.iter().any(|e| e.attributes.member_id.is_some()) {
-        unimplemented!("number the events of a class where one was given its member id");
-    }
-    for (number, event) in (1..).zip(events) {
+    // An event without an id of its own is numbered after the highest kept id. So is one whose
+    // given id lies in the range that stands for "not numbered yet".
+    let unnumbered = |id: i32| id >= 0 && id & UNNUMBERED_EVENT != 0;
+    let mut number = kept.events.values().copied().filter(|&id| !unnumbered(id)).max().unwrap_or(0).max(0);
+    for (index, event) in events.iter().enumerate() {
         check(&event.name, &event.params)?;
-        let mut signature = member(&event.name, number, InvokeKind::Method, &event.attributes);
+        let id = kept
+            .events
+            .get(&index)
+            .copied()
+            .or(event.attributes.member_id)
+            .filter(|&id| !unnumbered(id))
+            .unwrap_or_else(|| {
+                number += 1;
+                number
+            });
+        let mut signature = member(&event.name, id, InvokeKind::Method, &event.attributes);
         signature.kind = FunctionKind::Dispatch;
         signature.params = event.params.iter().map(parameter).collect();
         signature.optional_params = optional_count(&event.params);
         out.events.push(signature);
     }
     Ok(out)
+}
+
+/// The members a class had in the earlier version of the component.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EarlierMembers {
+    /// The size of the default interface's table of functions, in bytes.
+    pub interface_size: u16,
+    /// The default interface's functions in the order the library lists them.
+    pub interface: Vec<EarlierMember>,
+    /// The events, if the class had any.
+    pub events: Vec<EarlierMember>,
+}
+
+/// The signatures of a class that stays compatible with an earlier version.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ContinuedSignatures {
+    pub signatures: Signatures,
+    /// The default interface needs a new minor version.
+    pub interface_grown: bool,
+    /// The events interface needs a new minor version.
+    pub events_grown: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ContinueError {
+    Signature(SignatureError),
+    Compatibility(CompatibilityError),
+}
+
+/// Which declaration publishes a function of the interface.
+#[derive(Clone, Copy)]
+enum Origin {
+    Variable(usize),
+    Procedure(usize),
+}
+
+/// As [`member_signatures`], for a class whose earlier version had the members `earlier`.
+/// A member that continues an earlier one keeps its id and table position; new ones are
+/// numbered and placed after all of the earlier ones. `interface` and `event_set` name the
+/// two interfaces in an incompatibility, and `same_named` says whether an earlier named type
+/// and a current one are the same type.
+pub fn continued_signatures(
+    interface: &str,
+    event_set: &str,
+    variables: &[VariableDeclaration],
+    procedures: &[ProcedureDeclaration],
+    events: &[EventDeclaration],
+    earlier: &EarlierMembers,
+    same_named: &dyn Fn(&NamedType, &NamedType) -> bool,
+) -> Result<ContinuedSignatures, ContinueError> {
+    let draft = member_signatures(variables, procedures, events).map_err(ContinueError::Signature)?;
+
+    let mut functions = Vec::new();
+    let (mut ordinary, mut with_events) = (draft.variables.iter(), draft.with_events_variables.iter());
+    for (index, variable) in variables.iter().enumerate() {
+        let (published, list) = match variable.with_events {
+            false => (ordinary.next(), VariableList::Ordinary),
+            true => (with_events.next(), VariableList::WithEvents),
+        };
+        let getter = &published.expect("every variable has a signature").getter;
+        let accessors = variable_accessors(getter, list).expect("a signature returns through a pointer");
+        let explicit = variable.attributes.member_id.is_some();
+        functions.extend(accessors.into_iter().map(|m| (Origin::Variable(index), m, explicit)));
+    }
+    for (index, (declaration, procedure)) in procedures.iter().zip(&draft.procedures).enumerate() {
+        if procedure.public {
+            let explicit = declaration.attributes.member_id.is_some();
+            functions.push((Origin::Procedure(index), procedure.member.clone(), explicit));
+        }
+    }
+    let current: Vec<CurrentMember> = functions
+        .iter()
+        .map(|(origin, member, explicit_id)| {
+            let source = match origin {
+                Origin::Variable(_) => MemberSource::Variable,
+                Origin::Procedure(_) => MemberSource::Procedure,
+            };
+            CurrentMember { member, explicit_id: *explicit_id, source }
+        })
+        .collect();
+    let matched = match_members(interface, MemberSet::Interface, &earlier.interface, &current, same_named)
+        .map_err(ContinueError::Compatibility)?;
+
+    let current: Vec<CurrentMember> = draft
+        .events
+        .iter()
+        .zip(events)
+        .map(|(member, declaration)| {
+            let explicit_id = declaration.attributes.member_id.is_some();
+            CurrentMember { member, explicit_id, source: MemberSource::Procedure }
+        })
+        .collect();
+    let matched_events = match_members(event_set, MemberSet::Events, &earlier.events, &current, same_named)
+        .map_err(ContinueError::Compatibility)?;
+
+    let mut kept = Kept { size: earlier.interface_size, ..Kept::default() };
+    for member in &matched.kept {
+        let value = (member.id, member.vtable_offset.expect("an interface member has a position"));
+        match functions[member.current].0 {
+            Origin::Variable(index) => kept.variables.insert(index, value),
+            Origin::Procedure(index) => kept.procedures.insert(index, value),
+        };
+    }
+    kept.events = matched_events.kept.iter().map(|k| (k.current, k.id)).collect();
+
+    Ok(ContinuedSignatures {
+        signatures: numbered_signatures(variables, procedures, events, &kept).map_err(ContinueError::Signature)?,
+        interface_grown: matched.grown,
+        events_grown: matched_events.grown,
+    })
 }

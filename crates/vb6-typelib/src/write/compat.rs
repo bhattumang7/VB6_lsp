@@ -8,7 +8,7 @@
 //! A command-line build cannot accept an incompatibility: the first one ends it.
 
 use super::build::{coclass_flags, is_public};
-use super::member_compat::{same_type, MemberDifference};
+use super::member_compat::{same_type, EarlierMember, MemberDifference};
 use super::project::*;
 
 const TYPEFLAG_APPOBJECT: u16 = 0x1;
@@ -17,14 +17,14 @@ const TYPEFLAG_HIDDEN: u16 = 0x10;
 const IMPLTYPEFLAG_DEFAULT: u16 = 0x1;
 
 /// The version-compatible component's type library.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EarlierLibrary {
     pub name: String,
     /// Its types in library order.
     pub types: Vec<EarlierType>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct EarlierType {
     pub name: String,
     /// `TYPEFLAG_*` bits.
@@ -33,7 +33,7 @@ pub struct EarlierType {
     pub kind: EarlierKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum EarlierKind {
     /// Names and values.
     Enum(Vec<(String, i32)>),
@@ -41,15 +41,26 @@ pub enum EarlierKind {
     Record(Vec<(String, ProjectType)>),
     Module,
     Interface,
-    DispatchInterface {
-        /// The source interface ids the component's file records for this event interface.
-        source_ids: Option<Vec<Guid>>,
-    },
+    DispatchInterface(EarlierDispatch),
     CoClass {
         implemented: Vec<EarlierImplemented>,
     },
     Alias,
     Union,
+}
+
+/// What the component records about a default or event interface.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct EarlierDispatch {
+    /// The source interface ids the component's file records for this event interface.
+    pub source_ids: Option<Vec<Guid>>,
+    /// The interface ids the component's file records for this default interface, the oldest
+    /// first. The last one stands for the interface's own id.
+    pub interface_ids: Option<Vec<Guid>>,
+    pub version: (u16, u16),
+    /// The size of the interface's table of functions, in bytes.
+    pub size: u16,
+    pub members: Vec<EarlierMember>,
 }
 
 /// An interface a coclass lists.
@@ -225,7 +236,7 @@ struct Reading<'a> {
 
 fn read_name(earlier: &EarlierType, control_project: bool) -> Reading<'_> {
     let underscored = earlier.name.starts_with('_');
-    let dispatch = matches!(earlier.kind, EarlierKind::DispatchInterface { .. });
+    let dispatch = matches!(earlier.kind, EarlierKind::DispatchInterface(_));
     let plain = |class_like| Reading { name: &earlier.name, underscored, event: false, class_like };
     if !dispatch || !(underscored || control_project) {
         return plain(matches!(earlier.kind, EarlierKind::CoClass { .. }));
@@ -311,6 +322,34 @@ pub fn match_earlier_types(
     input: &CompatibilityInput,
     earlier: &EarlierLibrary,
 ) -> Result<Matching, CompatibilityError> {
+    let (mut matching, contents) = match_type_names(input, earlier)?;
+    let mut gained_constants = false;
+    for content in &contents {
+        gained_constants |= content.compare().map_err(CompatibilityError::Incompatible)?;
+    }
+    matching.new_minor_version |= gained_constants;
+    Ok(matching)
+}
+
+/// The contents of a matched enum or record that are still to be compared.
+pub(super) struct Contents<'e, 'p> {
+    old: &'e EarlierKind,
+    pub(super) new: &'p UserType,
+}
+
+impl Contents<'_, '_> {
+    /// `Ok(true)` when the enumeration has gained constants.
+    pub(super) fn compare(&self) -> Result<bool, Incompatibility> {
+        compare_user_type(self.old, self.new)
+    }
+}
+
+/// [`match_earlier_types`] without the comparison of what enums and records hold, which is
+/// returned in library order to be made module by module.
+pub(super) fn match_type_names<'e, 'p>(
+    input: &CompatibilityInput<'p>,
+    earlier: &'e EarlierLibrary,
+) -> Result<(Matching, Vec<Contents<'e, 'p>>), CompatibilityError> {
     let project = input.project;
     let incompatible = |what| Err(CompatibilityError::Incompatible(what));
     if !same_name(&project.name, &earlier.name) {
@@ -343,12 +382,12 @@ pub fn match_earlier_types(
             let lost_creation = could_create && !project.control_project && !creatable;
             let direct = !lost_creation && ((coclass && !reading.event) || reading.class_like);
             match &old.kind {
-                EarlierKind::DispatchInterface { source_ids } if reading.event => {
-                    let ids = source_ids.clone().ok_or(CompatibilityError::MissingInformation)?;
+                EarlierKind::DispatchInterface(found) if reading.event => {
+                    let ids = found.source_ids.clone().ok_or(CompatibilityError::MissingInformation)?;
                     classes[m].events = Some((index, ids));
                     matched = true;
                 }
-                EarlierKind::DispatchInterface { .. }
+                EarlierKind::DispatchInterface(_)
                     if direct || (!reading.class_like && !creatable && !reading.underscored) =>
                 {
                     classes[m].interface = Some((index, old.id));
@@ -376,7 +415,7 @@ pub fn match_earlier_types(
         if !matched && (record || enumeration) {
             if let Some(found) = user_type(input, reading.name, record) {
                 user_types.push(UserTypeMatch { name: reading.name.to_string(), earlier: index });
-                contents.push((&old.kind, found));
+                contents.push(Contents { old: &old.kind, new: found });
                 matched = true;
             }
         }
@@ -385,7 +424,7 @@ pub fn match_earlier_types(
             && (!reading.class_like
                 || coclass
                 || (project.control_project
-                    && matches!(old.kind, EarlierKind::DispatchInterface { .. })
+                    && matches!(old.kind, EarlierKind::DispatchInterface(_))
                     && !reading.underscored));
         let lost_global = old.flags & TYPEFLAG_APPOBJECT != 0 && !global;
         if !reported && !lost_global {
@@ -414,17 +453,12 @@ pub fn match_earlier_types(
         });
     }
 
-    let mut gained_constants = false;
-    for (old, new) in contents {
-        gained_constants |= compare_user_type(old, new).map_err(CompatibilityError::Incompatible)?;
-    }
-
     let expected: usize = project
         .classes
         .iter()
         .filter(|class| is_public(&class.kind))
         .map(|class| 2 + usize::from(class.events.is_some()) + class.types.len())
         .sum();
-    let new_minor_version = gained_constants || earlier.types.len() - hidden_aliases != expected;
-    Ok(Matching { classes, user_types, new_minor_version })
+    let new_minor_version = earlier.types.len() - hidden_aliases != expected;
+    Ok((Matching { classes, user_types, new_minor_version }, contents))
 }
