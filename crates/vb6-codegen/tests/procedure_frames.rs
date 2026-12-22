@@ -56,6 +56,7 @@ fn plain(local_idx: usize, sym_id: u32, offset: i16, vba_type: VbaType) -> Frame
 
 fn empty_frame() -> FrameInfo {
     FrameInfo {
+        result: None,
         parameters_end: 0x0C,
         frame_low: -0x84,
         locals: Vec::new(),
@@ -189,16 +190,24 @@ fn temporaries_are_flagged_as_unlisted() {
 
 #[test]
 fn functions_and_declares() {
-    let lowered = lower(
+    let mut lowered = lower(
         "Declare Sub Beep Lib \"kernel32\" ()\nFunction F() As Long\nEnd Function\n\
-         Property Get P() As Long\nEnd Property\n",
+         Property Get P() As Integer\nDim n As Long\nEnd Property\n",
     );
+    let [f, p, n] = ["F", "P", "n"].map(|name| lowered.name(name));
+    let first = FrameInfo {
+        result: Some(plain(0, f, -136, VbaType::Long)),
+        frame_low: -136,
+        ..empty_frame()
+    };
+    let second = FrameInfo {
+        result: Some(plain(0, p, -134, VbaType::Integer)),
+        frame_low: -140,
+        locals: vec![plain(1, n, -140, VbaType::Long)],
+        ..empty_frame()
+    };
     assert_eq!(
         lowered.module().frames,
-        [
-            ProcedureFrame::External,
-            ProcedureFrame::ResultNotLaidOut,
-            ProcedureFrame::ResultNotLaidOut,
-        ]
+        [ProcedureFrame::External, ProcedureFrame::Laid(first), ProcedureFrame::Laid(second)]
     );
 }

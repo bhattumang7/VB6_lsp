@@ -1,0 +1,236 @@
+//! `Function` and `Property Get`: the result variable, leaving the procedure,
+//! and calling it.
+
+mod common;
+
+use common::{bytes, lower};
+use vb6_codegen::{FrameInfo, FrameVariable, LowerError, ProcedureFrame};
+use vb6_sema::sema::VbaType;
+
+fn result_variable(sym_id: u32, offset: i16, vba_type: VbaType) -> FrameVariable {
+    FrameVariable {
+        local_idx: 0,
+        sym_id,
+        offset,
+        vba_type,
+        fixed_string_len: None,
+        array_dims: None,
+        is_new: false,
+    }
+}
+
+fn frame(result: FrameVariable, parameters_end: i16) -> FrameInfo {
+    FrameInfo {
+        parameters_end,
+        frame_low: result.offset,
+        result: Some(result),
+        locals: Vec::new(),
+        unlisted_temporaries: false,
+        line_labels: Vec::new(),
+        wide_operands: Vec::new(),
+    }
+}
+
+/// Each result type with its place in the frame, the end of the parameters and
+/// the instruction leaving the procedure.
+fn result_types() -> Vec<(&'static str, VbaType, i16, i16, &'static str)> {
+    vec![
+        ("Byte", VbaType::Byte, -134, 12, "fc cc"),
+        ("Integer", VbaType::Integer, -134, 12, "15"),
+        ("Boolean", VbaType::Boolean, -134, 12, "15"),
+        ("Long", VbaType::Long, -136, 12, "14"),
+        ("Single", VbaType::Single, -136, 12, "16"),
+        ("Double", VbaType::Double, -140, 12, "17"),
+        ("Date", VbaType::Date, -140, 12, "17"),
+        ("Currency", VbaType::Currency, -140, 12, "18"),
+        ("Variant", VbaType::Variant, -148, 16, "fd 95 10 00"),
+        ("String", VbaType::String, -136, 12, "14"),
+        ("Object", VbaType::Object, -136, 12, "14"),
+        ("Long()", VbaType::Array(Box::new(VbaType::Long)), -136, 12, "14"),
+    ]
+}
+
+#[test]
+fn each_result_type_has_its_slot_and_exit() {
+    for (name, vba_type, offset, parameters_end, exit) in result_types() {
+        let mut lowered =
+            lower(&format!("Function F() As {name}\nExit Function\nEnd Function\n"));
+        let f = lowered.name("F");
+        let module = lowered.module();
+        assert_eq!(module.procs[0].code, bytes(&format!("{exit} {exit}")), "{name}");
+        let expected = frame(result_variable(f, offset, vba_type), parameters_end);
+        assert_eq!(module.frames, [ProcedureFrame::Laid(expected)], "{name}");
+    }
+}
+
+#[test]
+fn property_get_leaves_like_a_function_and_let_like_a_sub() {
+    let lowered = lower(
+        "Property Get P() As Integer\nExit Property\nEnd Property\n\
+         Property Let P(ByVal v As Integer)\nExit Property\nEnd Property\n",
+    );
+    let procs = &lowered.module().procs;
+    assert_eq!(procs[0].code, bytes("15 15"));
+    assert_eq!(procs[1].code, bytes("14 14"));
+}
+
+#[test]
+fn a_hidden_result_pointer_precedes_the_parameters() {
+    let mut lowered =
+        lower("Function F(x As Long, ByVal y As Long) As Variant\nx = y\nEnd Function\n");
+    let f = lowered.name("F");
+    let module = lowered.module();
+    // y is at 0x14 and x at 0x10, after the result pointer at 0x0c.
+    assert_eq!(module.procs[0].code, bytes("6c 14 00 85 10 00 fd 95 10 00"));
+    let expected = frame(result_variable(f, -148, VbaType::Variant), 0x18);
+    assert_eq!(module.frames, [ProcedureFrame::Laid(expected)]);
+}
+
+#[test]
+fn assigning_to_the_name_stores_the_result() {
+    let lowered = lower("Function F() As Integer\nF = 1\nEnd Function\n");
+    assert_eq!(lowered.module().procs[0].code, bytes("f4 01 70 7a ff 15"));
+}
+
+#[test]
+fn calling_the_own_name_recurses() {
+    let lowered = lower("Function F(ByVal x As Long) As Long\nF = F(x) + F\nEnd Function\n");
+    assert_eq!(
+        lowered.module().procs[0].code,
+        bytes("6c 0c 00 5e 00 00 04 00 6c 78 ff aa 71 78 ff 14")
+    );
+}
+
+/// `Sub S` with `body` calling `Function F() As result`.
+fn caller(result: &str, body: &str) -> common::Lowered {
+    lower(&format!("Sub S()\n{body}\nEnd Sub\nFunction F() As {result}\nEnd Function\n"))
+}
+
+#[test]
+fn the_call_instruction_follows_the_result_type() {
+    for (name, call, store) in [
+        ("Byte", "fe 20", "fc f0 7a ff"),
+        ("Integer", "0b", "70 7a ff"),
+        ("Boolean", "0b", "70 7a ff"),
+        ("Long", "5e", "71 78 ff"),
+        ("Single", "0a", "73 78 ff"),
+        ("Double", "0a", "74 74 ff"),
+        ("Date", "0a", "74 74 ff"),
+        ("Currency", "0c", "72 74 ff"),
+        // A returned string is moved into the variable.
+        ("String", "0b", "31 78 ff"),
+    ] {
+        let lowered = caller(name, &format!("Dim n As {name}\nn = F()"));
+        assert_eq!(
+            lowered.module().procs[0].code,
+            bytes(&format!("{call} 00 00 00 00 {store} 14")),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_discarded_result_is_called_like_a_sub() {
+    for name in ["Byte", "Integer", "Long", "Single", "Double", "Date", "Currency"] {
+        for statement in ["F", "Call F"] {
+            let lowered = caller(name, statement);
+            assert_eq!(
+                lowered.module().procs[0].code,
+                bytes("0a 00 00 00 00 14"),
+                "{name} {statement}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_result_of_another_type_is_converted() {
+    let lowered = caller("Double", "Dim n As Long\nn = F()");
+    assert_eq!(lowered.module().procs[0].code, bytes("0a 00 00 00 00 e8 71 78 ff 14"));
+    let lowered = caller("Integer", "Dim n As Long\nn = F()");
+    assert_eq!(lowered.module().procs[0].code, bytes("0b 00 00 00 00 e7 71 78 ff 14"));
+}
+
+#[test]
+fn a_floating_point_result_stays_on_the_fpu_for_arithmetic() {
+    let lowered = caller("Double", "Dim d As Double\nd = F() + 1.5");
+    assert_eq!(
+        lowered.module().procs[0].code,
+        bytes("0a 00 00 00 00 fa 00 00 00 00 00 00 f8 3f ab 74 74 ff 14")
+    );
+}
+
+#[test]
+fn floating_point_arguments_are_taken_off_the_fpu() {
+    let source = |argument: &str| {
+        format!(
+            "Sub S(ByVal a As Double)\nDim d As Double\nS {argument}\nEnd Sub\n\
+             Function F() As Double\nEnd Function\n"
+        )
+    };
+    for (argument, code) in [
+        ("d", "6d 74 ff 0a 00 00 08 00 14"),
+        ("d + d", "6f 74 ff 6f 74 ff ab 39 0a 00 00 08 00 14"),
+        ("-d", "6f 74 ff b9 39 0a 00 00 08 00 14"),
+        ("F()", "0a 00 00 00 00 39 0a 01 00 08 00 14"),
+        ("F", "0a 00 00 00 00 39 0a 01 00 08 00 14"),
+        // A literal is pushed straight onto the stack.
+        ("1.5", "f6 00 00 00 00 00 00 f8 3f 0a 00 00 08 00 14"),
+    ] {
+        let lowered = lower(&source(argument));
+        assert_eq!(lowered.module().procs[0].code, bytes(code), "{argument}");
+    }
+}
+
+#[test]
+fn converted_arguments_are_taken_off_the_fpu() {
+    let source = |parameter: &str, declared: &str, argument: &str| {
+        format!("Sub S(ByVal a As {parameter})\nDim v As {declared}\nS {argument}\nEnd Sub\n")
+    };
+    for (parameter, declared, argument, code) in [
+        ("Double", "Long", "v", "6c 78 ff ec 39 0a 00 00 08 00 14"),
+        ("Double", "Single", "v", "6e 78 ff 39 0a 00 00 08 00 14"),
+        ("Single", "Single", "v * v", "6e 78 ff 6e 78 ff b3 37 0a 00 00 04 00 14"),
+        ("Date", "Date", "v + 1", "6f 74 ff f4 01 eb ab f2 39 0a 00 00 08 00 14"),
+        // A conversion to a whole number leaves it on the stack.
+        ("Long", "Double", "v + v", "6f 74 ff 6f 74 ff ab e8 0a 00 00 04 00 14"),
+    ] {
+        let lowered = lower(&source(parameter, declared, argument));
+        assert_eq!(
+            lowered.module().procs[0].code,
+            bytes(code),
+            "{parameter} {declared} {argument}"
+        );
+    }
+}
+
+#[test]
+fn a_name_without_parentheses_calls_the_function() {
+    for (body, code) in [
+        ("Dim n As Long\nn = F", "5e 00 00 00 00 71 78 ff 14"),
+        ("Dim n As Long\nn = F + 1", "5e 00 00 00 00 f5 01 00 00 00 aa 71 78 ff 14"),
+        ("Dim n As Double\nn = F", "5e 00 00 00 00 ec 74 74 ff 14"),
+    ] {
+        let lowered = caller("Long", body);
+        assert_eq!(lowered.module().procs[0].code, bytes(code), "{body}");
+    }
+    let lowered = lower(
+        "Sub S()\nDim n As Long\nn = P\nEnd Sub\nProperty Get P() As Long\nEnd Property\n",
+    );
+    assert_eq!(lowered.module().procs[0].code, bytes("5e 00 00 00 00 71 78 ff 14"));
+}
+
+#[test]
+fn results_needing_a_temporary_are_refused() {
+    let refused = [
+        ("Variant", "Dim n As Long\nn = F()"),
+        ("String", "F"),
+        ("Object", "F"),
+        ("Long()", "F"),
+        ("String", "Dim n As String\nn = F() & n"),
+    ];
+    for (name, body) in refused {
+        let lowered = caller(name, body);
+        assert_eq!(lowered.result, Err(LowerError::UnsupportedType), "{name} {body}");
+    }
+}

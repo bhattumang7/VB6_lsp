@@ -283,8 +283,8 @@ pub(super) fn member_access_base_is_class(module: &BoundModule, base: NodeId) ->
 /// ClassName` local referenced by its bare name, as opposed to `o.Field`
 /// (routed through `lower_class_field_set`/`_store` instead). Returns the
 /// local's class symbol, frame offset, and whether it was declared `As New`
-/// (which changes how a READ of it — as a `Set` source — must be lowered:
-/// see `lower_set_plain_object_local`'s `NameRef` arm).
+/// (which changes how a read of it must be lowered: the instance is created
+/// on first use).
 pub(super) fn plain_object_local(
     ctx: &LowerCtx,
     node_id: NodeId,

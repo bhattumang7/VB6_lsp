@@ -1,6 +1,5 @@
 //! What a procedure's descriptor needs to know about its frame.
 
-use vb6_sema::frontend::ast::ProcKind;
 use vb6_sema::sema::{BoundProc, VbaType};
 use vb6_syntax::frontend::ast::LabelRef;
 
@@ -13,14 +12,15 @@ pub enum ProcedureFrame {
     /// A `Declare`: no code and no frame.
     External,
     Laid(FrameInfo),
-    /// A `Function` or `Property Get`: the slots of its result are not laid
-    /// out, so neither is the frame around them.
-    ResultNotLaidOut,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameInfo {
-    /// Frame offset just past the parameters.
+    /// The result variable of a `Function` or `Property Get`. It takes the
+    /// first place among the variables and is not repeated in `locals`.
+    pub result: Option<FrameVariable>,
+    /// Frame offset just past the parameters. A `Currency` or `Variant`
+    /// result adds the caller's result pointer ahead of them.
     pub parameters_end: i16,
     /// The lowest frame offset in use.
     pub frame_low: i16,
@@ -91,14 +91,19 @@ pub(super) fn note_label(ctx: &LowerCtx, target: LabelRef) {
     }
 }
 
+/// Take the result variable out of the frame variables.
+pub(super) fn take_result(
+    locals: &mut Vec<FrameVariable>,
+    has_result: bool,
+) -> Option<FrameVariable> {
+    (has_result && !locals.is_empty()).then(|| locals.remove(0))
+}
+
 /// Complete `info` with what emitting the body collected.
 pub(super) fn procedure_frame(
     ctx: &LowerCtx,
     mut info: FrameInfo,
 ) -> Result<ProcedureFrame, LowerError> {
-    if matches!(ctx.proc.kind, ProcKind::Function | ProcKind::PropGet) {
-        return Ok(ProcedureFrame::ResultNotLaidOut);
-    }
     let labels = ctx.labels.borrow();
     for &target in ctx.numeric_labels.borrow().iter().rev() {
         let LabelRef::Line(line) = target else { continue };

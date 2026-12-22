@@ -267,7 +267,7 @@ fn class_member_access_base(ctx: &LowerCtx, expr_arena: &ExprArena, id: NodeId) 
 
 /// `Exit For`/`Exit Do` = unconditional jump (0x1e) to the enclosing loop's end
 /// offset, backpatched when the loop finishes emitting; `Exit Sub`/`Exit
-/// Function` = the procedure-return opcode 0x14.
+/// Function`/`Exit Property` = the instruction that leaves the procedure.
 fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), LowerError> {
     match kind {
         ExitKind::For | ExitKind::Do => {
@@ -279,11 +279,11 @@ fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), Low
                 .push(patch);
             Ok(())
         }
-        ExitKind::Sub | ExitKind::Function => {
-            out.push(0x14);
+        ExitKind::Sub | ExitKind::Function | ExitKind::Property => {
+            let result = ResultKind::of(ctx.module, ctx.proc)?;
+            out.extend_from_slice(exit_code(result));
             Ok(())
         }
-        _ => Err(LowerError::UnsupportedNode),
     }
 }
 

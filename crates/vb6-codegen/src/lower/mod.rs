@@ -36,10 +36,13 @@ mod frame;
 mod intrinsics;
 mod objects;
 mod project;
+mod result;
+mod set;
 mod stmt;
 
 use decl::*;
 use stmt::*;
+use result::{exit_code, ResultKind};
 pub use data::{ModuleData, ModuleVariable, StaticData, StaticVariable};
 use project::{names_procedure, Home};
 pub use frame::{FrameInfo, FrameVariable, LineLabel, ProcedureFrame};
@@ -102,13 +105,10 @@ fn binop_node_opcode(op: BinOpKind) -> Option<u16> {
         BinOpKind::Add => 0x16,
         BinOpKind::Sub => 0x17,
         BinOpKind::Mul => 0x18,
-        // Div (`/`) is the arithmetic binop occupying 0x19 — the gap in the
-        // contiguous +/-/*//^ block (0x16..0x1a): RT_BINOP_BASE[0x19]=0xb6 is a
-        // valid base and the stmt jump table routes 0x19 to the generic-binop
-        // emitter (stmt_case_0fab1da9), like Add/Sub.
+        // Div (`/`) takes the place between `*` and `^` and is emitted like
+        // the other arithmetic operators.
         BinOpKind::Div => 0x19,
-        // The multiplicative and logical operators the front-end operator table
-        // assigns by precedence (consumed by the generic operation emitter):
+        // The multiplicative and logical operators, ranked by precedence:
         //   `\`  (integer divide) -> 0x1e   Mod -> 0x1d
         //   Eqv -> 0x20                      Imp -> 0x1f
         // (precedence ladder * / > \ > Mod > + - and And > Or > Xor > Eqv > Imp).
@@ -122,7 +122,7 @@ fn binop_node_opcode(op: BinOpKind) -> Option<u16> {
         // String concatenation (`&`): node 0x24; the String-tagged emitter case
         // emits the concat opcode (0x2a). Result is a fresh string temp.
         BinOpKind::Cat => 0x24,
-        // String `Like` pattern match: bound opcode 0x25 (comparison-dispatch);
+        // String `Like` pattern match: bound opcode 0x25 (a comparison);
         // for a String LHS, base 0x77 + offset 7 -> 0x7e -> fb 7e.
         BinOpKind::Like => 0x25,
         BinOpKind::Eq  => 0x26,
@@ -353,7 +353,9 @@ fn lower_body<'m>(
     let mut frame = ProcFrame::new();
     let LocalLayout { slots: mut local_slots, udts, classes, static_offsets, statics, static_block } =
         layout_user_locals(module, proc_idx, &mut frame, static_block)?;
-    let locals = frame::frame_variables(proc, &local_slots, &udts);
+    let mut locals = frame::frame_variables(proc, &local_slots, &udts);
+    let result_kind = result::ResultKind::of(module, proc)?;
+    let result = frame::take_result(&mut locals, result_kind.is_some());
     let locals_low = frame.low();
 
     // 2 Long hidden slots per For loop.
@@ -415,10 +417,25 @@ fn lower_body<'m>(
     if proc.params.iter().any(|p| p.flags.param_array) {
         return Err(LowerError::UnsupportedNode);
     }
-    let param_types: Vec<VbaType> = proc.params.iter().map(|p| p.vba_type.clone()).collect();
+    // A class reference takes the place of an `Object`.
+    let param_types: Vec<VbaType> = proc
+        .params
+        .iter()
+        .map(|p| match &p.vba_type {
+            VbaType::UserDefined(sym) if module.class_field_info.contains_key(sym) => {
+                VbaType::Object
+            }
+            other => other.clone(),
+        })
+        .collect();
     let param_byref: Vec<bool> = proc.params.iter().map(|p| !p.flags.by_val).collect();
 
-    let (param_slots, parameters_end) = param_frame_from_types(&param_types, &param_byref)?;
+    let (mut param_slots, mut parameters_end) =
+        param_frame_from_types(&param_types, &param_byref)?;
+    if result_kind.is_some_and(result::ResultKind::by_reference) {
+        param_slots.iter_mut().for_each(|slot| slot.frame_offset += 4);
+        parameters_end += 4;
+    }
     let mut global_offsets = vec![None; module.module_vars.len()];
     for variable in data::module_data(module)?.variables {
         global_offsets[variable.var_idx] = Some(variable.offset);
@@ -480,14 +497,15 @@ fn lower_body<'m>(
     }
 
     patch_goto_jumps(&ctx, &mut out)?;
-    // Every procedure's p-code ends with one implicit-return opcode `0x14`,
+    // Every procedure's p-code ends with the instruction that leaves it,
     // whatever the last statement is: after an explicit `Exit Sub` there are
     // two (`Sub Main() : Exit Sub : End Sub` is `14 14`).
-    out.push(0x14);
+    out.extend_from_slice(result::exit_code(result_kind));
 
     let frame = frame::procedure_frame(
         &ctx,
         FrameInfo {
+            result,
             parameters_end,
             frame_low,
             locals,

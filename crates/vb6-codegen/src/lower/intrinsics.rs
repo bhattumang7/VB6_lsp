@@ -7,13 +7,13 @@ use super::expr::*;
 /// Lower an intra-module Sub/Function call: push each argument (ByVal value or
 /// ByRef address), then the call opcode and its `<constant-index><arg-bytes>`
 /// operands. The constant-table entry names the callee; arg-bytes is the total pushed-argument byte size (a ByRef argument
-/// pushes a 4-byte pointer). `is_function` selects the result-producing form
-/// (0x5e, result left on the stack) over the statement form (0x0a).
+/// pushes a 4-byte pointer). The opcode follows the callee's result;
+/// `is_value` says the result is used, so is not to be discarded.
 pub(super) fn lower_call(
     ctx: &LowerCtx,
     callee_id: NodeId,
     args_id: NodeId,
-    is_function: bool,
+    is_value: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerError> {
@@ -41,11 +41,25 @@ pub(super) fn lower_call(
     if args.len() != proc.params.len() {
         return Err(LowerError::UnsupportedNode);
     }
+    let result = ResultKind::of(ctx.module, proc)?;
+    // A result passed back through a pointer needs a temporary for it, and a
+    // discarded string, object or array has to be released: neither is
+    // implemented.
+    if result.is_some_and(|kind| {
+        kind.by_reference()
+            || (!is_value
+                && matches!(kind, ResultKind::String | ResultKind::Object | ResultKind::Array))
+    }) {
+        return Err(LowerError::UnsupportedType);
+    }
     let has_owned_arg = args
         .iter()
         .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RtcString { .. })));
     if has_owned_arg {
-        return lower_call_owned_string_arg(ctx, proc, callee, &args, is_function, expr_arena, out);
+        if result.is_some() {
+            return Err(LowerError::UnsupportedNode);
+        }
+        return lower_call_owned_string_arg(ctx, proc, callee, &args, expr_arena, out);
     }
     // Build each argument's push bytes (matched to its parameter by position),
     // then emit them right-to-left — VB6 pushes arguments in reverse order.
@@ -59,7 +73,11 @@ pub(super) fn lower_call(
     for buf in pushes.iter().rev() {
         out.append(buf);
     }
-    emit_call_op(if is_function { 0x5e } else { 0x0a }, callee, arg_bytes, out);
+    // A discarded result is not taken from the call: it is called like a Sub.
+    let opcode = result
+        .filter(|_| is_value)
+        .map_or(&[0x0a][..], ResultKind::call_opcode);
+    emit_call_op(opcode, callee, arg_bytes, out);
     Ok(())
 }
 
@@ -73,8 +91,8 @@ fn call_arg_list(expr_arena: &ExprArena, args_id: NodeId) -> Vec<NodeId> {
 
 /// Emit a call of a standard module's procedure with its
 /// `<constant-index><arg-bytes>` operands.
-fn emit_call_op(opcode: u8, callee: Constant, arg_bytes: u16, out: &mut Code) {
-    out.push(opcode);
+fn emit_call_op(opcode: &[u8], callee: Constant, arg_bytes: u16, out: &mut Code) {
+    out.extend_from_slice(opcode);
     out.push_constant(callee);
     out.extend_from_slice(&arg_bytes.to_le_bytes());
 }
@@ -85,14 +103,28 @@ fn emit_coerced_expr_bytes(
     ctx: &LowerCtx,
     expr: NodeId,
     coerce: Option<u16>,
+    pushed: Option<&VbaType>,
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
     let root = lower_expr_coerced(ctx, expr, expr_arena, &mut arena, coerce)?;
     let root = coerce_assign_value(ctx, expr, root, coerce, &mut arena);
     let mut emitter = Emitter::new(&arena);
-    emitter.emit_expr(root, 2);
-    Ok(emitter.into_code())
+    // An argument goes on the stack. A floating-point literal is pushed there
+    // directly; any other floating-point value is computed on the FPU and then
+    // moved, in the parameter's width.
+    let pop = match pushed {
+        Some(VbaType::Single) => Some(0x37),
+        Some(VbaType::Double | VbaType::Date) => Some(0x39),
+        _ => None,
+    };
+    let literal = matches!(arena.get(root).opcode(), 2 | 3);
+    emitter.emit_expr(root, if pop.is_some() && literal { 3 } else { 2 });
+    let mut code = emitter.into_code();
+    if let Some(pop) = pop.filter(|_| !literal) {
+        code.push(pop);
+    }
+    Ok(code)
 }
 
 /// A runtime-string result passed as a ByVal String argument: materialize the
@@ -104,11 +136,10 @@ fn lower_call_owned_string_arg(
     proc: &BoundProc,
     callee: Constant,
     args: &[NodeId],
-    is_function: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerError> {
-    if args.len() != 1 || is_function {
+    if args.len() != 1 {
         return Err(LowerError::UnsupportedNode);
     }
     let param = &proc.params[0];
@@ -121,7 +152,7 @@ fn lower_call_owned_string_arg(
     let copy_temp = alloc_owned_copy_temp(ctx);
     out.extend_from_slice(&[0xfd, 0xfe]);
     out.extend_from_slice(&copy_temp.to_le_bytes());
-    emit_call_op(0x0a, callee, 4, out);
+    emit_call_op(&[0x0a], callee, 4, out);
     out.push(0x2f);
     out.extend_from_slice(&copy_temp.to_le_bytes());
     emit_variant_temp_free(out, &free);
@@ -180,7 +211,7 @@ fn build_byval_call_arg(
         return Ok(buf);
     }
     let coerce = pty.and_then(vba_type_to_node_tag);
-    emit_coerced_expr_bytes(ctx, arg, coerce, expr_arena)
+    emit_coerced_expr_bytes(ctx, arg, coerce, pty, expr_arena)
 }
 
 /// Lower a call to a class member's `Sub`/`Function` through the vtable
@@ -473,7 +504,7 @@ fn push_class_arg(
         return Ok(());
     }
     let coerce = vba_type_to_node_tag(arg.ty);
-    out.extend(emit_coerced_expr_bytes(ctx, arg.node, coerce, expr_arena)?);
+    out.extend(emit_coerced_expr_bytes(ctx, arg.node, coerce, None, expr_arena)?);
 
     if !arg.needs_staging {
         // ByVal, non-addressable source, scalar type: push the computed
@@ -532,8 +563,7 @@ fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Code) -> Result<(), 
 /// An `Object`-typed parameter whose argument is a specific-class-typed
 /// `As New` local (`Dim y As New Class1`, passed where the parameter itself is
 /// declared plain `Object`) reads via the same lazy-fetch sequence as
-/// `Set o = otherObjLocal` (`plain_object_local`/
-/// `lower_set_plain_object_local`'s `NameRef` arm): `04 <src>` (LdAddr) then
+/// `Set o = otherObjLocal`: `04 <src>` (LdAddr) then
 /// `56 <create-idx>` (construct-if-null, already-owned push) — not the
 /// generic `lower_expr_coerced` pipeline, which has no notion of coercing a
 /// `UserDefined`-typed variable into an `Object`-tagged node and would error
@@ -564,7 +594,7 @@ fn push_lazy_object_arg(
         releases.objects.push(temp_off);
     } else {
         // ByRef is a different shape: the lazy-fetched value is move-stored
-        // (`fc f8`, no AddRef — the same store as for `Set o = otherObjLocal`) into
+        // (`fc f8`, which adds a reference — the same store as for `Set o = otherObjLocal`) into
         // the temp, and the temp's address (not a staged value) is what is pushed as
         // the argument. The callee can reassign through a ByRef parameter, so the
         // temp's final value is written back into the source local after the call
@@ -639,7 +669,7 @@ fn emit_class_vtable_call(plan: &ClassCallPlan, out: &mut Code) {
 /// local writes the temp's (possibly callee-reassigned) final value back
 /// into the source local: `6c <temp>` (plain 4-byte load), `3d
 /// <type-idx>` (check against the source's declared class — the same opcode
-/// as for `Set o = Nothing`), `19 <dest>` (AddRef-store into the source
+/// as for `Set o = Nothing`), `19 <dest>` (move-store into the source
 /// local), then `1a <temp>` (release the temp) — a different release point
 /// from the ByVal case (after the write-back, not immediately after the call).
 /// Implemented for a single such argument in statement position.

@@ -346,3 +346,20 @@ fn a_module_lowered_alone_cannot_reach_another() {
         bind_in_project(&m.ctx, &m.arena, &m.top, &m.spans, &m.visibility, 0, &Scope(&modules));
     assert_eq!(lower_module(&bound, &m.arena, 0x0008), Err(LowerError::UnsupportedNode));
 }
+
+#[test]
+fn an_object_variable_of_another_module_is_set_and_loaded() {
+    let module = lower(
+        "Sub S()\nDim o As Object\nSet Other.it = Nothing\nSet o = it\nEnd Sub\n",
+        "Public it As Object\n",
+    )
+    .expect("lowers");
+    assert_eq!(module.constants, [variable(0)]);
+    assert_eq!(
+        module.procs,
+        [proc(
+            &[0xfc, 0x63, 0xfd, 0xb8, 0, 0, 0x76, 0, 0, 0xfc, 0xf8, 0x78, 0xff, 0x14],
+            &[(4, 0), (7, 0)],
+        )]
+    );
+}

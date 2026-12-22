@@ -699,7 +699,8 @@ fn class_field_access_with_two_fields_computes_second_fields_offset_slot() {
 // See the `e2e_set_new_reassign_nothing` fixture for the full byte-exact
 // three-statement sequence. These unit tests isolate the GATED branches the
 // fixture doesn't exercise: a `New` of a class other than the target's
-// declared type, and a Set-source local that was never declared `As New`.
+// declared type, and a Set-source local that was never declared `As New`
+// (a plain borrowed reference).
 
 #[test]
 fn set_new_class_exact_bytes() {
@@ -717,15 +718,15 @@ fn set_new_of_mismatched_class_is_gated() {
 }
 
 #[test]
-fn set_from_non_as_new_object_local_is_gated() {
-    // `Dim other As Class1` (no `New`) read as a `Set` source is not covered
-    // — only the `As New` lazy-fetch shape (opcode 0x56) is implemented.
-    let err = lower_set_into_object(
+fn set_from_object_local_takes_its_own_reference() {
+    let bytes = lower_set_into_object(
         vec![udt_var(0, 100), udt_var(1, 100)],
         &[100],
         SetSource::Local(1),
-    );
-    assert!(matches!(err, Err(LowerError::UnsupportedType)));
+    )
+    .unwrap();
+    // `other` at -140 is loaded, then stored into `o` at -136.
+    assert_eq!(bytes, &[0x6c, 0x74, 0xff, 0xfc, 0xf8, 0x78, 0xff, 0x14]);
 }
 
 #[test]

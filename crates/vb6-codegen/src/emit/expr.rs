@@ -79,13 +79,26 @@ impl<'a> Emitter<'a> {
             // Synthetic function-call-in-expression: a pre-emitted call byte
             // blob (result left on the stack) at blob offset word[4], length
             // word[5]. Emit the blob verbatim.
-            0x7e => {
-                let code = self.arena.blob(n.w[4], n.w[5] as usize);
-                self.stream.append(&code);
-            }
+            0x7e => return Some(self.emit_call_blob(n, context)),
             _ => return None,
         }
         Some(0)
+    }
+
+    /// A pre-emitted call. A floating-point result is on the FPU: it stays
+    /// there (returning 1) for a store or conversion, and is moved onto the
+    /// stack for an operand.
+    fn emit_call_blob(&mut self, n: &RawNode, context: u32) -> u32 {
+        let code = self.arena.blob(n.w[4], n.w[5] as usize);
+        self.stream.append(&code);
+        match n.type_tag() {
+            10..=0xc if context != 1 && context != 3 => 1,
+            tag @ 10..=0xc => {
+                self.emit_value2(if tag == 10 { 0x189 } else { 0x18a });
+                0
+            }
+            _ => 0,
+        }
     }
 
     /// Explicit conversion intrinsic (CInt/CLng/CSng/CDbl/CCur/CStr): emit the

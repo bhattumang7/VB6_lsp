@@ -1872,6 +1872,7 @@ impl<'a> Binder<'a> {
             }
             ExprNode::CallStmt { callee, args } => {
                 let (callee, args) = (*callee, *args);
+                self.call_of_own_name(callee);
                 self.check_call_arguments(callee, args);
             }
             ExprNode::Call { func, args } => self.bind_call(id, *func, *args),
@@ -2079,7 +2080,24 @@ impl<'a> Binder<'a> {
     }
 
     /// Check a call's arguments and type its result.
+    /// Inside a `Function` or `Property Get` its name is the result variable,
+    /// except where it is called: there it is the procedure itself.
+    fn call_of_own_name(&mut self, func: NodeId) {
+        if let Some(&NameResolution::Local { proc_idx, local_idx: 0 }) =
+            self.resolutions.get(&func.0)
+        {
+            let has_result = self
+                .procs
+                .get(proc_idx)
+                .is_some_and(|p| matches!(p.kind, ProcKind::Function | ProcKind::PropGet));
+            if has_result {
+                self.resolutions.insert(func.0, NameResolution::Proc(proc_idx));
+            }
+        }
+    }
+
     fn bind_call(&mut self, id: NodeId, func: NodeId, args: NodeId) {
+        self.call_of_own_name(func);
         self.check_call_arguments(func, args);
         let ret = self.call_return_type(id, func);
         if self.project.is_some() {

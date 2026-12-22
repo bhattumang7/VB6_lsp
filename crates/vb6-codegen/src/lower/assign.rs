@@ -500,19 +500,30 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool,
     Ok(true)
 }
 
-/// Function call as the RHS: `r = F(args)` — emit the result-producing call
-/// (0x5e, result left on the stack), then store the result into the target.
+/// Function call as the RHS: `r = F(args)` with `r` of the result's type:
+/// emit the call, then store the result into the target. A string result is
+/// moved in, not copied. A result needing conversion takes the general path.
 fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
-    let ExprNode::Call { func, args } = site.expr_arena.get(site.value_id) else {
+    // A name without parentheses is a call with no arguments.
+    let (func, args) = match site.expr_arena.get(site.value_id) {
+        ExprNode::Call { func, args } => (func, args),
+        ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. } => {
+            (&site.value_id, &site.value_id)
+        }
+        _ => return Ok(false),
+    };
+    let Some((proc, _)) =
+        ctx.module.resolutions.get(&func.0).and_then(|resolution| ctx.procedure(resolution))
+    else {
         return Ok(false);
     };
-    if !names_procedure(ctx.module.resolutions.get(&func.0)) {
+    let (target, ty) = site.variable()?;
+    if *ty != proc.ret_type {
         return Ok(false);
     }
+    let sctx = store_ctx_of(ty, true)?;
     lower_call(ctx, *func, *args, true, site.expr_arena, out)?;
-    let (target, ty) = site.variable()?;
-    let sctx = store_ctx_of(ty, false)?;
     target.emit_store(ctx, sctx, out);
     Ok(true)
 }
@@ -683,8 +694,14 @@ pub(super) fn lower_set_assign(
             return lower_class_field_set(ctx, base, target_id, bang, value_id, expr_arena, out);
         }
     }
+    if super::set::lower_set_variable(ctx, target_id, value_id, expr_arena, out)? {
+        return Ok(());
+    }
+    // What is left are class members as the source.
     if let Some((target_class, dest_off, _)) = plain_object_local(ctx, target_id, expr_arena) {
-        return lower_set_plain_object_local(ctx, target_class, dest_off, value_id, expr_arena, out);
+        return lower_set_class_get_to_specific_class_target(
+            ctx, target_class, dest_off, value_id, expr_arena, out,
+        );
     }
     // `Set x = o.P` where `x` is declared a plain `Object` (not a specific
     // class type): only the class-member-Get value shape is implemented for
@@ -712,91 +729,6 @@ fn object_typed_local(ctx: &LowerCtx, node_id: NodeId, expr_arena: &ExprArena) -
             Some(ctx.local_slots[*local_idx].frame_offset)
         }
         _ => None,
-    }
-}
-
-/// `Set localVar = v` where `localVar` is a plain object-typed local (no
-/// vtable dispatch — `o.Field`/`o.Property` route through
-/// `lower_class_field_set` instead). Three source forms are handled:
-///
-/// - `Set o = New ClassName`: `fd f4 <create-idx>` (construct, unreferenced;
-///   ownership is established by the store) then `19 <dest>` (pop, AddRef,
-///   release the old value and store).
-/// - `Set o = otherObjLocal` where `otherObjLocal` was declared `As New`:
-///   `04 <src>` then `56 <create-idx>` (read `*src`; if null, construct and store
-///   back; the pushed result is already owned) then `fc f8 <dest>` (pop, release
-///   the old value and store without AddRef).
-/// - `Set o = Nothing`: `fc 63` (push 0) then `3d <type-idx>` (coerce to `o`'s
-///   declared class; its constant entry is separate from the create entry but
-///   shares the table) then `19 <dest>`.
-///
-/// A plain (non-`As New`) object local read as a `Set` source, a `New` of a
-/// class other than the target's declared type, and a mismatched-class
-/// variable-to-variable copy are not implemented.
-pub(super) fn lower_set_plain_object_local(
-    ctx: &LowerCtx,
-    target_class: u32,
-    dest_off: i16,
-    value_id: NodeId,
-    expr_arena: &ExprArena,
-    out: &mut Code,
-) -> Result<(), LowerError> {
-    match expr_arena.get(value_id) {
-        ExprNode::New { type_spec } => {
-            let ExprNode::UserType { name, .. } = expr_arena.get(*type_spec) else {
-                return Err(LowerError::UnsupportedNode);
-            };
-            if *name != target_class {
-                return Err(LowerError::UnsupportedType);
-            }
-            out.push(0xfd);
-            out.push(0xf4);
-            out.push_constant(Constant::ClassDescriptor(target_class));
-            out.push(0x19);
-            out.extend_from_slice(&(dest_off as u16).to_le_bytes());
-            Ok(())
-        }
-        ExprNode::Nothing => {
-            // `fc 63` (push literal 0, no operand of its own) then `3d
-            // <type-idx>` (the typed-value coercion opcode — pops the 0,
-            // reads the class's type-descriptor const-table entry, pushes a
-            // typed-Nothing value) then the AddRef-store.
-            out.push(0xfc);
-            out.push(0x63);
-            out.push(0x3d);
-            out.push_constant(Constant::Interface(target_class));
-            out.push(0x19);
-            out.extend_from_slice(&(dest_off as u16).to_le_bytes());
-            Ok(())
-        }
-        ExprNode::NameRef { .. } => {
-            let Some((src_class, src_off, src_is_new)) = plain_object_local(ctx, value_id, expr_arena)
-            else {
-                return Err(LowerError::UnsupportedNode);
-            };
-            if !src_is_new || src_class != target_class {
-                return Err(LowerError::UnsupportedType);
-            }
-            out.push(0x04);
-            out.extend_from_slice(&(src_off as u16).to_le_bytes());
-            out.push(0x56);
-            out.push_constant(Constant::ClassDescriptor(src_class));
-            out.push(0xfc);
-            out.push(0xf8);
-            out.extend_from_slice(&(dest_off as u16).to_le_bytes());
-            Ok(())
-        }
-        ExprNode::MemberAccess { .. } | ExprNode::Call { .. } => {
-            lower_set_class_get_to_specific_class_target(
-                ctx,
-                target_class,
-                dest_off,
-                value_id,
-                expr_arena,
-                out,
-            )
-        }
-        _ => Err(LowerError::UnsupportedNode),
     }
 }
 
@@ -829,7 +761,7 @@ fn class_object_method_call(
 /// first: the Get's result is read back with
 /// a PLAIN generic load (`0x6c`, not `0x51`) into a temp, then `0x3d
 /// <type-idx>` coerces/verifies it against the TARGET's class, THEN the
-/// AddRef-store (`0x19`) and a release (`0x1a`) — the same four-opcode tail
+/// moving store (`0x19`) and a release (`0x1a`) — the same four-opcode tail
 /// used for a ByRef argument write-back.
 ///
 /// The `0x3d` operand names the interface of `dest`'s own class, which need
@@ -897,16 +829,12 @@ fn lower_set_class_get_to_specific_class_target(
 /// `Set dest = o.P` where `o.P` is an Object-returning class-member Get: the
 /// same vtable-Get + temp-read-back sequence as any other Get-typed access
 /// (`lower_class_field_get`), landing here because the client spelling is
-/// `Set`, not a plain `Assign` — followed by the AddRef-store `0x19`, the
-/// same store used for `Set o = New`/`Set o = Nothing`
-/// (`lower_set_plain_object_local`). Shared by both a class-typed and a
-/// plain `Object`-typed `dest` local — the store itself doesn't distinguish
-/// them.
+/// `Set`, not a plain `Assign` — followed by the moving store `0x19`.
 ///
 /// Also handles `Set dest = o.Method(args)`, an Object-returning class
 /// method call (not a bare Get): `lower_class_method_call` (`is_value =
 /// true`) already reads the result temp back via the same `0x51` opcode
-/// (see its own doc comment), so only the trailing AddRef-store needs
+/// (see its own doc comment), so only the trailing moving store needs
 /// adding here, same as the Get case.
 fn lower_set_from_class_get(
     ctx: &LowerCtx,

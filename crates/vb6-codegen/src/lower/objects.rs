@@ -6,8 +6,7 @@
 //! place, through its address.
 
 use crate::constants::{Code, Constant};
-use super::decl::plain_object_local;
-use super::expr::lower_expr_to_node_bytes;
+use super::set::object_variable;
 use super::*;
 
 /// Node tag of a Boolean value.
@@ -102,45 +101,38 @@ fn lower_object_variable(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<ObjectOperand, LowerError> {
-    // A class-typed local: `As New` creates the instance on first use.
-    if let Some((class, offset, is_new)) = plain_object_local(ctx, node, expr_arena) {
-        if is_new {
-            
-            out.push(0x04);
-            out.extend_from_slice(&offset.to_le_bytes());
-            out.push(0x56);
-            out.push_constant(Constant::ClassDescriptor(class));
-        } else {
-            out.push(0x6c);
-            out.extend_from_slice(&offset.to_le_bytes());
-        }
+    if let Some(variable) = object_variable(ctx, node, expr_arena)? {
+        variable.emit_load(ctx, out)?;
         return Ok(ObjectOperand::Reference);
     }
     let resolution = ctx.module.resolutions.get(&node.0).ok_or(LowerError::Unresolved)?;
-    let (ty, is_plain_local) = match resolution {
-        NameResolution::Local { local_idx, .. } => {
-            let local = &ctx.proc.locals[*local_idx];
-            (ctx.local_type(*local_idx), !local.is_static && !local.is_new)
+    match resolution {
+        // A Variant local is checked in place, through its address.
+        NameResolution::Local { local_idx, .. }
+            if matches!(ctx.local_type(*local_idx), VbaType::Variant)
+                && !ctx.proc.locals[*local_idx].is_static =>
+        {
+            out.push(0x04);
+            out.extend_from_slice(&ctx.local_slots[*local_idx].frame_offset.to_le_bytes());
+            Ok(ObjectOperand::VariantAddress)
         }
-        NameResolution::Param { param_idx, .. } => (ctx.param_type(*param_idx), false),
+        NameResolution::Local { local_idx, .. }
+            if matches!(ctx.local_type(*local_idx), VbaType::Variant) =>
+        {
+            Err(LowerError::UnsupportedNode)
+        }
+        NameResolution::Param { param_idx, .. }
+            if matches!(ctx.param_type(*param_idx), VbaType::Variant) =>
+        {
+            Err(LowerError::UnsupportedNode)
+        }
+        NameResolution::Local { .. } | NameResolution::Param { .. } => {
+            Err(LowerError::UnsupportedType)
+        }
         other => match ctx.module_variable(other) {
-            Some((var, _)) => (&var.vba_type, false),
-            None => return Err(LowerError::UnsupportedNode),
+            Some((var, _)) if var.vba_type == VbaType::Variant => Err(LowerError::UnsupportedNode),
+            Some(_) => Err(LowerError::UnsupportedType),
+            None => Err(LowerError::UnsupportedNode),
         },
-    };
-    match ty {
-        VbaType::Object => {
-            out.append(&lower_expr_to_node_bytes(ctx, node)?);
-            Ok(ObjectOperand::Reference)
-        }
-        VbaType::Variant => match resolution {
-            NameResolution::Local { local_idx, .. } if is_plain_local => {
-                out.push(0x04);
-                out.extend_from_slice(&ctx.local_slots[*local_idx].frame_offset.to_le_bytes());
-                Ok(ObjectOperand::VariantAddress)
-            }
-            _ => Err(LowerError::UnsupportedNode),
-        },
-        _ => Err(LowerError::UnsupportedType),
     }
 }

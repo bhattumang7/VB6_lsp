@@ -52,6 +52,13 @@ pub(super) fn lower_expr_coerced(
     arena: &mut NodeArena,
     coerce_tag: Option<u16>,
 ) -> Result<NodeRef, LowerError> {
+    // A function's name without parentheses, on its own or after a module
+    // name, calls it with no arguments.
+    if matches!(expr_arena.get(node_id), ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. })
+        && names_procedure(ctx.module.resolutions.get(&node_id.0))
+    {
+        return lower_user_function_operand(ctx, node_id, node_id, node_id, expr_arena, arena);
+    }
     match expr_arena.get(node_id) {
         ExprNode::Literal { lit } => {
             // A string literal pushes its constant-table entry (synthetic node
@@ -164,6 +171,19 @@ fn lower_user_function_operand(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerError> {
+    // A string, object or array result used inside an expression is a
+    // temporary to be released afterwards, which is not implemented.
+    let result = ctx
+        .module
+        .resolutions
+        .get(&func.0)
+        .and_then(|resolution| ctx.procedure(resolution))
+        .map(|(proc, _)| ResultKind::of(ctx.module, proc))
+        .transpose()?
+        .flatten();
+    if matches!(result, Some(ResultKind::String | ResultKind::Object | ResultKind::Array)) {
+        return Err(LowerError::UnsupportedType);
+    }
     let mut bytes = Code::new();
     lower_call(ctx, func, args_id, true, expr_arena, &mut bytes)?;
     let off = arena.alloc_code(&bytes);
@@ -355,18 +375,6 @@ pub(super) fn lower_lit_coerced(
         },
         _ => lower_lit(lit, arena),
     }
-}
-
-/// The bytes that load the variable `node_id` names, as a value.
-pub(super) fn lower_expr_to_node_bytes(
-    ctx: &LowerCtx,
-    node_id: NodeId,
-) -> Result<Code, LowerError> {
-    let mut arena = NodeArena::new();
-    let root = lower_name_ref(ctx, node_id, &mut arena)?;
-    let mut emitter = Emitter::new(&arena);
-    emitter.emit_expr(root, 0);
-    Ok(emitter.into_code())
 }
 
 pub(super) fn lower_name_ref(
@@ -667,8 +675,7 @@ pub(super) struct ClassFieldRef {
     /// uses opcode `0x51` (a distinct plain 4-byte pointer read, NOT the
     /// `0x6c` `RT_LOAD_BY_CTX[0]` entry used to load an ordinary Object
     /// variable) and the assignment that consumes it is the refcounted
-    /// AddRef-store `0x19` (the same store used for `Set o = New`/
-    /// `Set o = Nothing`), not a plain typed store.
+    /// move-store `0x19`, not a plain typed store.
     pub is_object: bool,
     /// `true` for a `Double`-typed field/property: its Property-Let staging
     /// uses the floating-point store `0xfd 0xc9` (pop the Double, store it at the

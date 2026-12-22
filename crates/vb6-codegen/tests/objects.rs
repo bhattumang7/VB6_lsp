@@ -169,7 +169,6 @@ fn operands_without_a_lowering() {
 #[test]
 fn operands_and_types_that_are_rejected() {
     rejects("Static a As Class1\nDim r As Boolean\nr = a Is Nothing", LowerError::UnsupportedType);
-    rejects("Static a As Object\nDim r As Boolean\nr = a Is Nothing", LowerError::UnsupportedType);
     rejects(
         "Dim a As Object\nDim r As Boolean\nr = TypeOf a Is Lib.Class1",
         LowerError::UnsupportedNode,
@@ -177,6 +176,14 @@ fn operands_and_types_that_are_rejected() {
     let source = "Type T\nx As Long\nEnd Type\n\
                   Sub S()\nDim a As Object\nDim r As Boolean\nr = TypeOf a Is T\nEnd Sub\n";
     assert_eq!(compile(source), Err(LowerError::UnsupportedType));
+}
+
+#[test]
+fn a_static_object_is_loaded_from_the_static_block() {
+    check(
+        "Static a As Object\nDim r As Boolean\nr = a Is Nothing",
+        "5f 08 00 04 00 8a 00 00 fc 63 fb d2 70 7a ff 14",
+    );
 }
 
 #[test]
