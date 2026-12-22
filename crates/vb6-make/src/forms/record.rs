@@ -89,16 +89,9 @@ fn check_properties(
 ) -> Result<(), FormError> {
     for property in &block.properties {
         // Everything else in the section of a control that is not built in is its own.
-        if let Some(external) = context.external {
-            if let PropKind::BeginProperty { .. } = property.kind {
-                let name = &property.name;
-                if ["DataFormat", "DataBindings"]
-                    .iter()
-                    .any(|p| p.eq_ignore_ascii_case(name) && external.has(p))
-                {
-                    unimplemented!("store the object-valued property block {name}");
-                }
-            }
+        // A data format block is stored like any other; a data bindings block is the
+        // control's too.
+        if context.external.is_some() {
             continue;
         }
         if property.name.starts_with("Attribute.") {
@@ -750,6 +743,17 @@ fn client_rectangle(block: &BeginBlock, context: &Context<'_>) -> Result<[i32; 4
             .transpose()?
             .map_or(0, |n| context.container.length(axis, n)))
     };
+    for name in ["Left", "Top", "Width", "Height"] {
+        let client = format!("Client{name}");
+        if value::find(block, name, context.companions).is_some()
+            && value::find(block, &client, context.companions).is_none()
+        {
+            unimplemented!(
+                "take the {client} of {} from where its {name} line puts the window",
+                block.name
+            );
+        }
+    }
     let twips = [
         number("ClientLeft", Axis::Horizontal)?,
         number("ClientTop", Axis::Vertical)?,

@@ -395,11 +395,57 @@ fn an_aligned_control_takes_the_width_of_the_form() {
     );
 }
 
+/// The stored form of a data format of type `format_type` with the format `format`.
+fn data_format(format_type: u32, format: &str) -> Vec<u8> {
+    let wide: Vec<u8> = format.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let mut out = vec![41, 0x50, 0x38, 0x26, 0x6B, 2, 0, 6, 0];
+    let numbers = [format_type, 0, 0, wide.len() as u32 / 2, 0, 0, 0, 0];
+    out.extend(numbers.iter().flat_map(|n| n.to_le_bytes()));
+    out.extend(wide);
+    // No `LCID` line: the object keeps no locale of its own.
+    out.extend(0u32.to_le_bytes());
+    out.extend(0u32.to_le_bytes());
+    out
+}
+
 #[test]
-#[should_panic(expected = "store the object-valued property block DataBindings")]
-fn data_bindings_are_not_stored_yet() {
-    let lines = "BeginProperty DataBindings \n BindingCount = 0\n EndProperty";
-    let _ = try_with(&form(&view("L", lines)), vec![placed("L", &[])]);
+fn a_data_format_block_is_stored_before_the_bindings() {
+    let lines = "DataMember = \"m\"\n \
+                 BeginProperty DataFormat \n Type = 1\n Format = \"0\"\n EndProperty";
+    let properties = [
+        position(),
+        vec![15, 0, 0],
+        data_format(1, "0"),
+        [vec![42], text("m")].concat(),
+        state(1, &[]),
+        bindings("m"),
+    ]
+    .concat();
+    assert_eq!(
+        body(&view("L", lines), vec![placed("L", &[])]),
+        body_with(&[external_record(1, None, "L", VIEW, &properties)])
+    );
+}
+
+#[test]
+fn the_data_format_a_control_of_another_library_has_anyway_is_general() {
+    let lines = "BeginProperty DataFormat \n Type = 0\n Format = \"\"\n EndProperty";
+    let plain = [position(), vec![15, 0, 0], state(1, &[])].concat();
+    assert_eq!(
+        body(&view("L", lines), vec![placed("L", &[])]),
+        body_with(&[external_record(1, None, "L", VIEW, &plain)])
+    );
+}
+
+#[test]
+fn a_data_bindings_block_is_left_to_the_control() {
+    let lines = "BeginProperty DataBindings \n BindingCount = 1\n \
+                 BeginProperty Binding1 \n DataField = \"a\"\n EndProperty\n EndProperty";
+    let plain = [position(), vec![15, 0, 0], state(1, &[])].concat();
+    assert_eq!(
+        body(&view("L", lines), vec![placed("L", &[])]),
+        body_with(&[external_record(1, None, "L", VIEW, &plain)])
+    );
 }
 
 #[test]

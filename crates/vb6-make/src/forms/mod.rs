@@ -232,10 +232,8 @@ fn localize(block: &mut BeginBlock, symbol: char) -> Result<(), FormError> {
             }
             // The numbers of a font or data format block that are not whole.
             PropValue::Bag(members)
-                if class.is_some()
-                    && ["Font", "DataFormat"]
-                        .iter()
-                        .any(|n| property.name.eq_ignore_ascii_case(n)) =>
+                if property.name.eq_ignore_ascii_case("DataFormat")
+                    || class.is_some() && property.name.eq_ignore_ascii_case("Font") =>
             {
                 for member in members {
                     if let PropValue::Scalar(text) = &mut member.value {

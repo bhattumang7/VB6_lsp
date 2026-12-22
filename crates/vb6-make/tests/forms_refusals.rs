@@ -503,3 +503,15 @@ fn the_topic_of_a_form_is_any_text_that_is_not_too_long() {
         assert!(encode_with(&form(&lines), &[]).is_ok(), "{lines}");
     }
 }
+
+#[test]
+#[should_panic(expected = "take the ClientLeft of F from where its Left line puts the window")]
+fn a_window_line_of_a_form_without_its_client_line_is_not_handled() {
+    encode("VERSION 5.00\nBegin VB.Form F\n Left = 100\nEnd\n");
+}
+
+#[test]
+#[should_panic(expected = "take the ClientHeight of F from where its Height line puts the window")]
+fn a_window_size_of_a_form_without_its_client_size_is_not_handled() {
+    encode("VERSION 5.00\nBegin VB.Form F\n ClientWidth = 4680\n Height = 4000\nEnd\n");
+}
