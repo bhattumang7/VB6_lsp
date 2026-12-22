@@ -6,13 +6,37 @@
 //! next break is not read: in a file with CR LF breaks that is the line feed,
 //! and in a file with single-character breaks it is the whole next line.
 //!
+//! Sections follow the settings. A heading is `[name]`; the name is not empty
+//! and holds no `[`. A key runs to the next `=`, is not empty, holds no line
+//! break or bracket, and stands once in its section. Stored names and keys keep
+//! their first 255 bytes.
+//!
 //! For an editor, every line is read on its own, blanks around names and values
 //! and the quotes around a value are dropped, and nothing is refused.
+
+use encoding_rs::Encoding;
 
 use super::{VbpLoadError, VbpLoadErrorKind, KEYS};
 
 /// The longest member path or line without `=` that is accepted.
 const LONGEST_PATH: usize = 259;
+
+/// The bytes of a section's name or of a key that are kept.
+const LONGEST_NAME: usize = 255;
+
+/// The longest run of whole characters that fits in [`LONGEST_NAME`] bytes, and
+/// how many bytes it takes.
+fn kept<'a>(text: &'a str, code_page: &'static Encoding) -> (&'a str, usize) {
+    let mut bytes = 0;
+    for (at, c) in text.char_indices() {
+        let length = code_page.encode(c.encode_utf8(&mut [0; 4])).0.len();
+        if bytes + length > LONGEST_NAME {
+            return (&text[..at], bytes);
+        }
+        bytes += length;
+    }
+    (text, bytes)
+}
 
 /// One entry of a project file.
 #[derive(Debug, PartialEq, Eq)]
@@ -51,6 +75,7 @@ struct Scanner<'a> {
     line: usize,
     counted: usize,
     out: Lines<'a>,
+    code_page: &'static Encoding,
 }
 
 /// Reads every line by itself: none is passed over and no line is an error.
@@ -107,8 +132,9 @@ pub(super) fn read_every_line(text: &str) -> Lines<'_> {
     out
 }
 
-pub(super) fn read(text: &str) -> Lines<'_> {
-    let mut scanner = Scanner { text, pos: 0, line: 1, counted: 0, out: Lines::default() };
+pub(super) fn read<'a>(text: &'a str, code_page: &'static Encoding) -> Lines<'a> {
+    let out = Lines::default();
+    let mut scanner = Scanner { text, pos: 0, line: 1, counted: 0, out, code_page };
     if scanner.heading() && scanner.settings() {
         scanner.sections();
     }
@@ -265,12 +291,20 @@ impl<'a> Scanner<'a> {
         loop {
             let open = self.pos + 1;
             let line_end = self.line_end(open);
-            let close = self.text[open..line_end].find(']').map(|i| open + i);
-            let Some(close) = close.filter(|&close| close > open) else {
+            let Some(close) = self.text[open..line_end].find(']').map(|i| open + i) else {
                 return self.error(self.pos, VbpLoadErrorKind::BadFormat);
             };
-            self.out.entries.push(Entry::Section { name: &self.text[open..close] });
+            let name = &self.text[open..close];
+            if name.is_empty() || name.contains('[') {
+                return self.error(self.pos, VbpLoadErrorKind::SectionName);
+            }
+            let (name, bytes) = kept(name, self.code_page);
+            if bytes < LONGEST_NAME && name.len() < close - open {
+                unimplemented!("keep half of the character that a section name's 255th byte divides");
+            }
+            self.out.entries.push(Entry::Section { name });
             self.pos = close + 1;
+            let mut keys: Vec<String> = Vec::new();
             loop {
                 self.skip_blanks();
                 if self.at_end() {
@@ -282,11 +316,17 @@ impl<'a> Scanner<'a> {
                 let Some(equals) = self.text[self.pos..].find('=').map(|i| self.pos + i) else {
                     return self.error(self.pos, VbpLoadErrorKind::BadFormat);
                 };
+                let key = &self.text[self.pos..equals];
+                // The whole key is compared with what was kept of the earlier ones.
+                let lower = key.to_lowercase();
+                if key.is_empty() || key.contains(['\r', '\n', '[', ']']) || keys.contains(&lower) {
+                    return self.error(self.pos, VbpLoadErrorKind::BadFormat);
+                }
+                let key = kept(key, self.code_page).0;
+                keys.push(key.to_lowercase());
                 let value_end = self.line_end(equals + 1);
-                self.out.entries.push(Entry::SectionValue {
-                    key: &self.text[self.pos..equals],
-                    value: &self.text[equals + 1..value_end],
-                });
+                let value = &self.text[equals + 1..value_end];
+                self.out.entries.push(Entry::SectionValue { key, value });
                 self.pos = (value_end + 1).min(self.text.len());
             }
         }

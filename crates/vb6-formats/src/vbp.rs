@@ -72,8 +72,13 @@ pub struct VbpFile {
     /// Compatibility settings
     pub compatibility: CompatibilitySettings,
 
-    /// Custom property sections (e.g., [MS Transaction Server])
-    pub custom_sections: HashMap<String, HashMap<String, String>>,
+    /// The settings and member entries before the first section, in the file's
+    /// order: the setting's name and its value, or a member's path.
+    pub entries: Vec<(String, String)>,
+
+    /// Custom property sections (e.g., [MS Transaction Server]), in order. A name
+    /// can stand more than once.
+    pub custom_sections: Vec<VbpSection>,
 
     /// All raw key-value pairs (for properties we don't specifically handle)
     pub properties: HashMap<String, String>,
@@ -97,6 +102,13 @@ pub enum VbpReading {
     Editor,
 }
 
+/// A `[name]` section and its keys and values, as written.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VbpSection {
+    pub name: String,
+    pub entries: Vec<(String, String)>,
+}
+
 /// Something in a project file that stops a build.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VbpLoadError {
@@ -111,6 +123,8 @@ pub enum VbpLoadErrorKind {
     UnknownSetting(String),
     /// A path that is too long, or a section that is not formed properly.
     BadFormat,
+    /// A section heading whose name is empty or holds `[`.
+    SectionName,
     /// A value the named setting cannot have.
     InvalidValue(&'static str),
 }
@@ -122,6 +136,8 @@ impl VbpLoadError {
             VbpLoadErrorKind::UnknownSetting(_) => 0x800a_c392,
             VbpLoadErrorKind::BadFormat => 0x800a_c38b,
             VbpLoadErrorKind::InvalidValue(_) => 0x800a_c38e,
+            // Reported as a shortage of memory.
+            VbpLoadErrorKind::SectionName => 0x8007_000e,
         }
     }
 }
@@ -134,6 +150,7 @@ impl std::fmt::Display for VbpLoadError {
         match &self.kind {
             VbpLoadErrorKind::UnknownSetting(name) => write!(f, "unknown setting '{name}'"),
             VbpLoadErrorKind::BadFormat => f.write_str("the file is not formed properly"),
+            VbpLoadErrorKind::SectionName => f.write_str("a section name cannot be used"),
             VbpLoadErrorKind::InvalidValue(key) => write!(f, "invalid value for '{key}'"),
         }
     }
@@ -417,6 +434,17 @@ impl VbpFile {
         content: &str,
         reading: VbpReading,
     ) -> Result<Self, VbpParseError> {
+        Self::parse_content_in(vbp_path, content, reading, encoding_rs::WINDOWS_1252)
+    }
+
+    /// [`Self::parse_content`] for a project whose text is in `code_page`, which
+    /// decides how much of a long section name or key is kept.
+    pub fn parse_content_in(
+        vbp_path: &Path,
+        content: &str,
+        reading: VbpReading,
+        code_page: &'static encoding_rs::Encoding,
+    ) -> Result<Self, VbpParseError> {
         let vbp_dir = vbp_path.parent().unwrap_or(Path::new("."));
 
         let mut vbp = VbpFile {
@@ -445,43 +473,45 @@ impl VbpFile {
                 ..Default::default()
             },
             compatibility: CompatibilitySettings::default(),
-            custom_sections: HashMap::new(),
+            entries: Vec::new(),
+            custom_sections: Vec::new(),
             properties: HashMap::new(),
             errors: Vec::new(),
             skipped_lines: Vec::new(),
         };
 
         let file = match reading {
-            VbpReading::Build => lines::read(content),
+            VbpReading::Build => lines::read(content, code_page),
             VbpReading::Editor => lines::read_every_line(content),
         };
         vbp.errors = file.errors;
         vbp.skipped_lines = file.skipped;
         // A setting written twice takes its last value.
         let mut settings = Settings::new();
-        let mut section = String::new();
         for entry in file.entries {
             match entry {
                 Entry::Setting { key: "Reference", value, line } => {
+                    vbp.entries.push(("Reference".to_string(), value.to_string()));
                     if let Some(r) = parse_reference(value, vbp_dir, line) {
                         vbp.references.push(r);
                     }
                 }
                 Entry::Setting { key, value, line } => {
+                    vbp.entries.push((key.to_string(), value.to_string()));
                     settings.insert(key, (value, line));
                 }
                 Entry::Member { key, name, path, line } => {
-                    vbp.add_member(key, name, &path, vbp_dir, line)
+                    vbp.add_member(key, name, &path, vbp_dir, line);
+                    vbp.entries.push((key.to_string(), path));
                 }
                 Entry::Section { name } => {
-                    section = name.to_string();
-                    vbp.custom_sections.entry(section.clone()).or_default();
+                    let section = VbpSection { name: name.to_string(), entries: Vec::new() };
+                    vbp.custom_sections.push(section);
                 }
                 Entry::SectionValue { key, value } => {
-                    vbp.custom_sections
-                        .entry(section.clone())
-                        .or_default()
-                        .insert(key.to_string(), value.to_string());
+                    if let Some(section) = vbp.custom_sections.last_mut() {
+                        section.entries.push((key.to_string(), value.to_string()));
+                    }
                 }
             }
         }
@@ -676,8 +706,8 @@ impl VbpFile {
     }
 
     /// Get a named custom section (e.g., "MS Transaction Server")
-    pub fn get_custom_section(&self, name: &str) -> Option<&HashMap<String, String>> {
-        self.custom_sections.get(name)
+    pub fn get_custom_section(&self, name: &str) -> Option<&VbpSection> {
+        self.custom_sections.iter().find(|s| s.name.eq_ignore_ascii_case(name))
     }
 }
 

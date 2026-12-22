@@ -84,17 +84,18 @@ impl Project {
     pub fn open(input: &BuildInput) -> Result<Self, BuildError> {
         let path = &input.project_path;
         let text = read(path, input.code_page)?;
-        let file = VbpFile::parse_content(path, &text, VbpReading::Build).map_err(|error| BuildError::Read {
-            path: path.clone(),
-            error: std::io::Error::other(error),
-        })?;
+        let file = VbpFile::parse_content_in(path, &text, VbpReading::Build, input.code_page)
+            .map_err(|error| BuildError::Read {
+                path: path.clone(),
+                error: std::io::Error::other(error),
+            })?;
         if let Some(error) = file.errors.first() {
             return Err(BuildError::Read {
                 path: path.clone(),
                 error: std::io::Error::other(error.clone()),
             });
         }
-        let text = ProjectText::parse(&text).map_err(BuildError::ProjectFile)?;
+        let text = ProjectText::of(&file);
         let file_directory = path.parent().unwrap_or(Path::new("")).to_path_buf();
         Ok(Project { file, file_directory, text })
     }

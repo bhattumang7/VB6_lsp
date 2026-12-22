@@ -161,7 +161,7 @@ AutoRefresh=1
     let mts_section = vbp.get_custom_section("MS Transaction Server");
     assert!(mts_section.is_some());
     let mts = mts_section.unwrap();
-    assert_eq!(mts.get("AutoRefresh"), Some(&"1".to_string()));
+    assert_eq!(mts.entries, [("AutoRefresh".to_string(), "1".to_string())]);
 }
 
 #[test]
@@ -379,6 +379,16 @@ fn every_setting_is_known_in_any_case() {
 
 use VbpLoadErrorKind::{BadFormat, InvalidValue, UnknownSetting};
 
+fn sections(vbp: &VbpFile) -> Vec<(&str, Vec<(&str, &str)>)> {
+    vbp.custom_sections
+        .iter()
+        .map(|s| {
+            let entries = s.entries.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            (s.name.as_str(), entries)
+        })
+        .collect()
+}
+
 fn errors(vbp: &VbpFile) -> Vec<(usize, VbpLoadErrorKind)> {
     vbp.errors.iter().map(|e| (e.line, e.kind.clone())).collect()
 }
@@ -560,21 +570,17 @@ fn a_member_path_has_a_longest_length() {
 
 #[test]
 fn section_lines_are_taken_as_written() {
-    let vbp = parse(
-        "Title=x\n\n[A]\n k = \"v\" \n\nj=\n[B]Name=n\n[A]\nlast=1",
-    );
-    let section = |name: &str| {
-        let mut all: Vec<_> = vbp.custom_sections[name]
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        all.sort_unstable();
-        all
-    };
+    let vbp = parse("Title=x\n\n[A]\n k = \"v\" \n\nj=\n[B]Name=n\n[A]\nlast=1");
 
-    assert_eq!(vbp.custom_sections.len(), 2);
-    assert_eq!(section("A"), [("j", ""), ("k ", " \"v\" "), ("last", "1")]);
-    assert_eq!(section("B"), [("Name", "n")]);
+    assert_eq!(
+        sections(&vbp),
+        [
+            ("A", vec![("k ", " \"v\" "), ("j", "")]),
+            ("B", vec![("Name", "n")]),
+            ("A", vec![("last", "1")]),
+        ]
+    );
+    assert_eq!(vbp.get_custom_section("a").map(|s| s.entries.len()), Some(2));
     assert_eq!(vbp.name, "Test");
     assert_eq!(errors(&vbp), []);
 }
@@ -583,11 +589,76 @@ fn section_lines_are_taken_as_written() {
 fn a_section_must_be_well_formed() {
     for (content, line) in [
         ("Title=x\n[A\nk=v\n", 2),
-        ("Title=x\n[]\nk=v\n", 2),
         ("Title=x\n[A]\nk=v\njunk\n", 4),
+        // A key runs to the next `=`, so these hold a line break.
+        ("Title=x\n[A]\njunk\nk=v\n", 3),
+        ("Title=x\n[A]\nk\r=v\n", 3),
+        ("Title=x\n[A]\n=v\n", 3),
+        ("Title=x\n[A]\nk[=v\n", 3),
+        ("Title=x\n[A]\nk]=v\n", 3),
+        // A key stands once in its section, whatever its case.
+        ("Title=x\n[A]\nk=1\nj=2\nK=3\n", 5),
     ] {
         assert_eq!(errors(&parse(content)), [(line, BadFormat)], "{content:?}");
     }
+}
+
+#[test]
+fn a_section_name_is_not_empty_and_has_no_opening_bracket() {
+    for content in ["Title=x\n[]\nk=v\n", "Title=x\n[a[b]\nk=v\n"] {
+        let vbp = parse(content);
+        assert_eq!(errors(&vbp), [(2, VbpLoadErrorKind::SectionName)], "{content:?}");
+        assert_eq!(vbp.errors[0].number(), 0x8007_000e);
+        assert_eq!(sections(&vbp), []);
+    }
+}
+
+#[test]
+fn a_long_name_or_key_keeps_its_first_bytes() {
+    let long = "n".repeat(300);
+    let kept = "n".repeat(255);
+    // A long key never matches what was kept of an earlier one; a key as long as
+    // what was kept does.
+    let vbp = parse(&format!("Title=x\n[{long}]\n{long}=1\n{long}=2\n"));
+    assert_eq!(sections(&vbp), [(kept.as_str(), vec![(kept.as_str(), "1"), (kept.as_str(), "2")])]);
+    assert_eq!(errors(&vbp), []);
+
+    let vbp = parse(&format!("Title=x\n[A]\n{long}=1\n{kept}=2\n"));
+    assert_eq!(errors(&vbp), [(4, BadFormat)]);
+}
+
+#[test]
+fn a_long_key_is_not_divided_inside_a_character() {
+    let key = format!("{}\u{3042}b", "k".repeat(254));
+    let content = format!("Title=x\n[A]\n{key}=1\n");
+    let vbp = VbpFile::parse_content_in(
+        Path::new("Test.vbp"),
+        &content,
+        VbpReading::Build,
+        encoding_rs::SHIFT_JIS,
+    )
+    .unwrap();
+
+    assert_eq!(sections(&vbp), [("A", vec![(&key[..254], "1")])]);
+}
+
+#[test]
+fn the_entries_before_the_sections_keep_their_order() {
+    let vbp = parse(
+        "Type=Exe\r\nModule=m; m.bas\r\nReference=*\\Ax.vbp\r\nRelatedDoc=r.txt\r\nTitle=\"t\"\r\n[A]\r\nk=v\r\n",
+    );
+    let entries: Vec<_> = vbp.entries.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+
+    assert_eq!(
+        entries,
+        [
+            ("Type", "Exe"),
+            ("Module", "m.bas"),
+            ("Reference", "*\\Ax.vbp"),
+            ("RelatedDoc", "r.txt"),
+            ("Title", "t"),
+        ]
+    );
 }
 
 #[test]
@@ -786,13 +857,7 @@ fn an_editor_refuses_nothing() {
 fn an_editor_reads_the_other_entries() {
     let content = "[First]\n a = 1 \njunk\n[Second]\nb=\"2\"\n";
     let vbp = read(content, VbpReading::Editor);
-    let section = |name: &str| {
-        let mut all: Vec<_> = vbp.custom_sections[name].iter().collect();
-        all.sort();
-        format!("{all:?}")
-    };
-    assert_eq!(section("First"), r#"[("a", "1")]"#);
-    assert_eq!(section("Second"), r#"[("b", "\"2\"")]"#);
+    assert_eq!(sections(&vbp), [("First", vec![("a", "1")]), ("Second", vec![("b", "\"2\"")])]);
 
     let vbp = read(
         "Module=\nRelatedDoc= a;b.txt \nObject={g}#2.0#0#o.ocx\nObject={h}#1.0\n\

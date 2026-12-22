@@ -83,7 +83,6 @@ fn reached_compile(error: &BuildError) -> bool {
         ),
         BuildError::Unsupported { .. }
         | BuildError::Read { .. }
-        | BuildError::ProjectFile(_)
         | BuildError::ConditionalConstants
         | BuildError::Resources(_)
         | BuildError::Icon(_) => false,

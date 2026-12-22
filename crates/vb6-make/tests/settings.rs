@@ -197,3 +197,11 @@ fn project_types() {
     assert_eq!(kinds.map(extension), ["exe", "exe", "dll", "ocx"]);
     assert_eq!(kinds.map(is_in_process), [false, false, true, true]);
 }
+
+#[test]
+fn dll_restrictions_changes_no_setting() {
+    let without = read(ProjectType::OleDll, "Type=OleDll\n", Edition::Enterprise);
+    let with = read(ProjectType::OleDll, "Type=OleDll\nDllRestrictions=1\n", Edition::Enterprise);
+
+    assert_eq!(with, without);
+}

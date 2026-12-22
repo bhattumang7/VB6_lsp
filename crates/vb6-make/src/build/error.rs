@@ -11,7 +11,6 @@ use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::icon::IconError;
 use crate::options::Rejection;
-use crate::project_file::ProjectFileError;
 use crate::user_resources::ResourceFileError;
 
 /// A part of a project the build does not make yet.
@@ -52,7 +51,6 @@ pub enum BuildError {
     /// `name` is the module, file or reference concerned; empty for a setting.
     Unsupported { part: Unsupported, name: String },
     Read { path: PathBuf, error: io::Error },
-    ProjectFile(ProjectFileError),
     /// `Main` names a module, the project, a variable or a constant.
     MainNameTaken,
     /// `Main` is a property.
@@ -123,7 +121,6 @@ impl fmt::Display for BuildError {
             | BuildError::AmbiguousName(_) => Ok(()),
             BuildError::Unsupported { part, name } => write!(f, "not supported yet: {part:?} {name}"),
             BuildError::Read { path, error } => write!(f, "cannot read {}: {error}", path.display()),
-            BuildError::ProjectFile(error) => write!(f, "{error:?}"),
             BuildError::ConditionalConstants => f.write_str("invalid conditional compilation arguments"),
             BuildError::Source { module, errors } => write!(f, "errors in {module}: {errors:?}"),
             BuildError::Resources(error) => write!(f, "{error:?}"),

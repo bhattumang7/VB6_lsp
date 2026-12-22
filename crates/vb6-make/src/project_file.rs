@@ -1,77 +1,39 @@
-//! The keys and values of a project file.
+//! The keys and values of a project file, as a build reads them.
 //!
 //! Keys and section names are compared without regard to case. Before the first
-//! section, a value loses one leading and one trailing quote and keeps every
-//! other character; a later line for the same key replaces an earlier one.
-//! Inside a section the key and the value are taken as written, and a key may
-//! appear only once.
+//! section a later line for the same key replaces an earlier one, and the first
+//! of two sections with one name is the one looked in.
 
-/// A project file line that cannot be read.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ProjectFileError {
-    /// A section header without its closing bracket, or with an empty name.
-    BadSectionHeader { line: usize },
-    /// A line inside a section without `=`, or with nothing before it.
-    BadSectionLine { line: usize },
-    /// The same key twice in one section.
-    DuplicateSectionKey { line: usize },
-}
+use std::path::Path;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-struct Section {
-    name: String,
-    entries: Vec<(String, String)>,
-}
+use vb6_formats::vbp::{VbpFile, VbpLoadError, VbpLoadErrorKind, VbpReading, VbpSection};
 
 /// The text of a project file, split into keys and values.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProjectText {
     main: Vec<(String, String)>,
-    sections: Vec<Section>,
+    sections: Vec<VbpSection>,
 }
 
-const BLANKS: [char; 2] = [' ', '\t'];
-
 impl ProjectText {
-    pub fn parse(text: &str) -> Result<Self, ProjectFileError> {
-        let mut result = ProjectText::default();
-        for (index, line) in text.split('\n').enumerate() {
-            let number = index + 1;
-            let mut line = line.trim_end_matches('\r').trim_start_matches(BLANKS);
-            if line.starts_with('[') {
-                let close = line.find(']').filter(|&close| close > 1);
-                let close = close.ok_or(ProjectFileError::BadSectionHeader { line: number })?;
-                result.sections.push(Section { name: line[1..close].to_string(), entries: Vec::new() });
-                line = line[close + 1..].trim_start_matches(BLANKS);
-            }
-            if line.is_empty() {
-                continue;
-            }
-            match result.sections.last_mut() {
-                Some(section) => {
-                    let (key, value) = line
-                        .split_once('=')
-                        .filter(|(key, _)| !key.is_empty())
-                        .ok_or(ProjectFileError::BadSectionLine { line: number })?;
-                    if section.entries.iter().any(|(k, _)| k.eq_ignore_ascii_case(key)) {
-                        return Err(ProjectFileError::DuplicateSectionKey { line: number });
-                    }
-                    section.entries.push((key.to_string(), value.to_string()));
-                }
-                None => {
-                    // Lines without `=` before the first section carry no setting.
-                    if let Some((key, value)) = line.split_once('=') {
-                        let value = value.strip_prefix('"').unwrap_or(value);
-                        let value = value.strip_suffix('"').unwrap_or(value);
-                        result.main.push((key.trim_end_matches(BLANKS).to_string(), value.to_string()));
-                    }
-                }
-            }
+    /// Reads the text of a project file; the first line that cannot be read is
+    /// the error. What the settings' values say is not checked here.
+    pub fn parse(text: &str) -> Result<Self, VbpLoadError> {
+        let file = VbpFile::parse_content(Path::new(""), text, VbpReading::Build)
+            .expect("any text is read");
+        let unreadable = |error: &&VbpLoadError| !matches!(error.kind, VbpLoadErrorKind::InvalidValue(_));
+        match file.errors.iter().find(unreadable) {
+            Some(error) => Err(error.clone()),
+            None => Ok(Self::of(&file)),
         }
-        Ok(result)
     }
 
-    /// The keys and values before the first section, in the file's order.
+    pub fn of(file: &VbpFile) -> Self {
+        ProjectText { main: file.entries.clone(), sections: file.custom_sections.clone() }
+    }
+
+    /// The settings and member entries before the first section, in the file's
+    /// order; a member's value is its path.
     pub fn entries(&self) -> impl Iterator<Item = (&str, &str)> {
         self.main.iter().map(|(key, value)| (key.as_str(), value.as_str()))
     }
