@@ -39,6 +39,7 @@ pub fn build_input(command: &CommandLine, project: &str) -> Result<BuildInput, S
         environment_language,
         project_id: system::new_identifier(),
         library_id: system::new_identifier(),
+        new_identifier: system::new_identifier,
         timestamp: system::timestamp(),
     })
 }

@@ -36,9 +36,13 @@ pub(super) struct Module {
     pub declarations: BoundModule,
     /// The number its descriptor records as the module's methods.
     pub method_count: u32,
+    pub class: bool,
+    /// Where the module's file is.
+    pub path: PathBuf,
 }
 
-/// The standard modules of a project, parsed.
+/// The standard and class modules of a project, parsed, in the order the
+/// project file lists them.
 pub(super) struct Modules {
     pub modules: Vec<Module>,
     /// The errors of the first module that has any. They are reported when the
@@ -70,6 +74,49 @@ fn read(path: &Path, code_page: &'static Encoding) -> Result<String, BuildError>
 
 fn refuse(part: Unsupported, name: impl Into<String>) -> Result<(), BuildError> {
     Err(BuildError::Unsupported { part, name: name.into() })
+}
+
+/// The settings of a class module's header, with the values a class that only
+/// its own project can use has.
+const CLASS_SETTINGS: [(&str, &str); 5] = [
+    ("MultiUse", "-1"),
+    ("Persistable", "0"),
+    ("DataBindingBehavior", "0"),
+    ("DataSourceBehavior", "0"),
+    ("MTSTransactionMode", "0"),
+];
+
+/// The source of a class module with the lines of its header left empty, so that
+/// every other line keeps its number. `None` if the header is missing, unfinished
+/// or holds anything but [`CLASS_SETTINGS`].
+fn without_class_header(source: &str) -> Option<String> {
+    let mut lines = source.lines();
+    let mut next = || lines.next().map(str::trim);
+    if !next()?.eq_ignore_ascii_case("VERSION 1.0 CLASS") || !next()?.eq_ignore_ascii_case("BEGIN") {
+        return None;
+    }
+    let mut header_lines = 3;
+    loop {
+        let line = next()?;
+        if line.eq_ignore_ascii_case("END") {
+            break;
+        }
+        header_lines += 1;
+        let (key, rest) = line.split_once('=')?;
+        let value = rest.split('\'').next()?.trim();
+        let known = CLASS_SETTINGS
+            .iter()
+            .any(|&(name, expected)| name.eq_ignore_ascii_case(key.trim()) && expected == value);
+        if !known {
+            return None;
+        }
+    }
+    let mut body = "\n".repeat(header_lines);
+    for line in source.lines().skip(header_lines) {
+        body.push_str(line);
+        body.push('\n');
+    }
+    Some(body)
 }
 
 /// The name a module's source gives it.
@@ -109,7 +156,6 @@ impl Project {
         let file = &self.file;
         let kinds = [
             (Unsupported::Form, &file.forms),
-            (Unsupported::Class, &file.classes),
             (Unsupported::UserControl, &file.user_controls),
             (Unsupported::PropertyPage, &file.property_pages),
             (Unsupported::UserDocument, &file.user_documents),
@@ -157,12 +203,24 @@ impl Project {
     ) -> Result<Modules, BuildError> {
         let constants = self.constants(input)?;
         let mut first_errors = None;
-        let modules = self
+        let mut members: Vec<_> = self
             .file
             .modules
             .iter()
-            .map(|member| {
-                let source = read(&member.absolute_path, input.code_page)?;
+            .map(|member| (member, false))
+            .chain(self.file.classes.iter().map(|member| (member, true)))
+            .collect();
+        members.sort_by_key(|(member, _)| member.line);
+        let modules = members
+            .into_iter()
+            .map(|(member, class)| {
+                let mut source = read(&member.absolute_path, input.code_page)?;
+                if class {
+                    source = without_class_header(&source).ok_or_else(|| BuildError::Unsupported {
+                        part: Unsupported::ClassHeader,
+                        name: member.name.clone(),
+                    })?;
+                }
                 let name = declared_name(&source).unwrap_or(&member.name).to_owned();
                 let mut context = ScannerContext::new(1, 1, input.lcid);
                 context.intern_keywords();
@@ -180,14 +238,26 @@ impl Project {
                 // Names are checked by the compiler, which sees every module.
                 let declarations = bind(&context, &arena, &top, &spans, &visibility);
                 let method_count = method_count(&arena, &top);
-                Ok(Module { name, context, arena, top, spans, visibility, declarations, method_count })
+                let path = member.absolute_path.clone();
+                Ok(Module {
+                    name,
+                    context,
+                    arena,
+                    top,
+                    spans,
+                    visibility,
+                    declarations,
+                    method_count,
+                    class,
+                    path,
+                })
             })
             .collect::<Result<_, BuildError>>()?;
         Ok(Modules { modules, errors: first_errors })
     }
 }
 
-/// What one standard module declares under the name `Main`.
+/// What one module declares under the name `Main`.
 enum Named {
     /// A variable or a constant, with its spelling.
     Value(String),
@@ -237,6 +307,10 @@ fn named_main(module: &Module) -> Result<Option<Named>, BuildError> {
 /// looked through, in order: only one of them may declare the name, and it
 /// starts the program if that is a `Sub` without parameters.
 pub(super) fn startup(project_name: &str, modules: &[Module]) -> Result<Option<String>, BuildError> {
+    if let Some(class) = modules.iter().find(|m| m.class && is_main_name(&m.name)) {
+        let name = class.name.clone();
+        return Err(BuildError::Unsupported { part: Unsupported::ClassNamedMain, name });
+    }
     if is_main_name(project_name) || modules.iter().any(|m| is_main_name(&m.name)) {
         return Err(BuildError::MainNameTaken);
     }

@@ -17,7 +17,11 @@ use crate::user_resources::ResourceFileError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
     Form,
-    Class,
+    /// A class module whose header is missing or says more than that the class
+    /// is for its own project.
+    ClassHeader,
+    /// A class module named `Main`.
+    ClassNamedMain,
     UserControl,
     PropertyPage,
     UserDocument,
@@ -70,6 +74,8 @@ pub enum BuildError {
     Bind(BindError),
     /// No object file can be named beside the output.
     ObjectName(ObjectNameError),
+    /// No new identifier could be made.
+    NoIdentifier,
     /// A name with characters the project's code page does not have.
     Name(String),
     Write { path: PathBuf, error: io::Error },
@@ -132,6 +138,7 @@ impl fmt::Display for BuildError {
             BuildError::Link(error) => error.fmt(f),
             BuildError::Bind(error) => error.fmt(f),
             BuildError::ObjectName(error) => write!(f, "cannot name an object file: {error:?}"),
+            BuildError::NoIdentifier => f.write_str("no new identifier could be made"),
             BuildError::Name(name) => write!(f, "{name} is not in the project's code page"),
             BuildError::Write { path, error } => write!(f, "cannot write {}: {error}", path.display()),
         }

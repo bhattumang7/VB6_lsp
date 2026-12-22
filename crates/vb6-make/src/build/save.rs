@@ -179,12 +179,16 @@ pub(super) fn with_modules(mut saved: SavedProject, project: &Project, modules: 
     let relative = |path: &str| {
         full_path(path, &directory).map_or_else(|_| path.to_string(), |full| relative_path(&full, &directory))
     };
-    let mut members = project.file.modules.iter().zip(modules);
+    let mut members = modules.iter();
     for (key, value) in project.text.entries() {
-        if key.eq_ignore_ascii_case("Module") {
-            if let Some((member, module)) = members.next() {
-                let path = relative(&member.absolute_path.to_string_lossy());
-                saved.parts.push(Part::Module { name: module.name.clone(), path });
+        if key.eq_ignore_ascii_case("Module") || key.eq_ignore_ascii_case("Class") {
+            if let Some(module) = members.next() {
+                let path = relative(&module.path.to_string_lossy());
+                let name = module.name.clone();
+                saved.parts.push(match module.class {
+                    true => Part::Class { name, path },
+                    false => Part::Module { name, path },
+                });
             }
         } else if key.eq_ignore_ascii_case("RelatedDoc") {
             saved.parts.push(Part::RelatedDocument(relative(value)));

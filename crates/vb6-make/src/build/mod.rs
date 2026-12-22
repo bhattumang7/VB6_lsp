@@ -52,6 +52,8 @@ pub struct BuildInput {
     pub project_id: Option<[u8; 16]>,
     /// The identifier made for the project's type library, if one could be made.
     pub library_id: Option<[u8; 16]>,
+    /// Makes a new identifier, if one can be made; a class module needs two.
+    pub new_identifier: fn() -> Option<[u8; 16]>,
     pub timestamp: u32,
 }
 
@@ -102,6 +104,7 @@ fn reached_compile(error: &BuildError) -> bool {
         | BuildError::Bind(_)
         | BuildError::ObjectName(_)
         | BuildError::Name(_)
+        | BuildError::NoIdentifier
         | BuildError::Write { .. } => true,
     }
 }

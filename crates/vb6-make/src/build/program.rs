@@ -6,7 +6,8 @@ use std::path::Path;
 use encoding_rs::Encoding;
 use vb6_build::object_file_name;
 use vb6_compile::{
-    compile_project, procedure_stub, CompileError, ModuleSource, ProcedureKind, ProjectFacts, ProjectSource,
+    compile_project_with_classes, procedure_stub, ClassIdentity, ClassModule, CompileError,
+    ModuleSource, ProcedureKind, ProjectFacts, ProjectSource,
    
 };
 use vb6_formats::res::{ResourceEntry, ResourceType};
@@ -170,9 +171,27 @@ pub(super) fn make(
             .collect(),
     };
 
+    let new_identifier = || (input.new_identifier)().ok_or(BuildError::NoIdentifier);
+    let classes = modules
+        .iter()
+        .enumerate()
+        .filter(|(_, module)| module.class)
+        .map(|(module, _)| {
+            let identity = ClassIdentity {
+                build_id: new_identifier()?,
+                interface_id: new_identifier()?,
+                // Nothing in a running program reads these two words.
+                build_word: 0,
+                source_build_word: 0,
+            };
+            Ok(ClassModule { module, identity })
+        })
+        .collect::<Result<Vec<_>, BuildError>>()?;
+
     let object_name = object_name(&options.output)?;
-    let object = compile_project(
+    let object = compile_project_with_classes(
         source,
+        &classes,
         |object, root| {
             for entry in &resources {
                 add_resource(object, entry, code_page)?;

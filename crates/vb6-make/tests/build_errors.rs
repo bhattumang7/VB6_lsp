@@ -44,7 +44,6 @@ fn rejections() {
 fn parts_not_built_yet_are_named() {
     let cases = [
         ("form", "Form=frmMain.frm\r\n", Unsupported::Form, "frmMain.frm"),
-        ("class", "Class=Thing; Thing.cls\r\n", Unsupported::Class, "Thing"),
         ("user_control", "UserControl=c.ctl\r\n", Unsupported::UserControl, "c.ctl"),
         ("property_page", "PropertyPage=p.pag\r\n", Unsupported::PropertyPage, "p.pag"),
         ("user_document", "UserDocument=d.dob\r\n", Unsupported::UserDocument, "d.dob"),

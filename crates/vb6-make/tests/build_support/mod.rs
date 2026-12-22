@@ -61,6 +61,7 @@ impl Folder {
             environment_language: 0x409,
             project_id: None,
             library_id: Some([0x5a; 16]),
+            new_identifier: next_identifier,
             timestamp: 0x1234_5678,
         }
     }
@@ -70,6 +71,18 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.path);
     }
+}
+
+thread_local! {
+    static IDENTIFIERS: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Identifiers made of one repeated byte: 0xA1, then 0xA2, and so on in each test.
+pub fn next_identifier() -> Option<[u8; 16]> {
+    IDENTIFIERS.with(|made| {
+        made.set(made.get() + 1);
+        Some([0xA0 + made.get(); 16])
+    })
 }
 
 pub fn word(bytes: &[u8], at: usize) -> u16 {

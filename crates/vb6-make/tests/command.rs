@@ -74,6 +74,7 @@ fn input(folder: &Folder, installed: &Path) -> BuildInput {
         environment_language,
         project_id: Some([0xa1; 16]),
         library_id: Some([0xb2; 16]),
+        new_identifier: system::new_identifier,
         timestamp: 0,
     }
 }
