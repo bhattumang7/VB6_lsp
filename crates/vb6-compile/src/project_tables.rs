@@ -9,8 +9,9 @@ use crate::NameRecords;
 
 /// The descriptor flag of a module that the project adds from a source file.
 const PROJECT_MODULE: u32 = 0x1;
-/// The descriptor flag of a module whose code is compiled completely.
-const FULLY_COMPILED: u32 = 0x1_0000;
+/// The descriptor flags of a module whose code is compiled completely: the two-bit compile
+/// level, which a built program records at its highest value for every module.
+const FULLY_COMPILED: u32 = 0x1_8000;
 /// The descriptor flag of a module that has the optional part of the object information.
 const OBJECT_MODULE: u32 = 0x2;
 /// The descriptor flag of an option that a class module has from the time it is added to a

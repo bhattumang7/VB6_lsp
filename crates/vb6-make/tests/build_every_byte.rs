@@ -260,7 +260,7 @@ fn object_table(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
         1,
         0,
         1252,
-        0x1_0001,
+        0x1_8001,
         0,
     ]);
     piece(0x1A4, "module descriptor", descriptor);

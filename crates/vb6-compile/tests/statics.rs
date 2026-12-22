@@ -40,7 +40,7 @@ fn static_locals_have_their_own_storage_and_description() {
         // the name, no methods, the code page and the flags.
         (0x0B0, hex("00 00 00 00  ff ff ff ff  00 00 00 00  00 00 00 00")),
         (0x0C0, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
-        (0x0D0, hex("00 00 00 00  e4 04 00 00  01 00 01 00  00 00 00 00")),
+        (0x0D0, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x0E0, b"Module1\0Project1\0\0\0\0".to_vec()),
         // The literal.
         (0x0F4, hex("02 00 00 00  61 00 00 00")),

@@ -78,9 +78,9 @@ fn a_class_without_members_has_one_interface_and_itself_as_event_source() {
 #[test]
 fn the_descriptor_flags_of_a_class_follow_its_compare_option() {
     for (option, flags) in [
-        (ModuleOption::Neither, 0x0011_0003),
-        (ModuleOption::TextCompare, 0x0011_0043),
-        (ModuleOption::DatabaseCompare, 0x0011_0103),
+        (ModuleOption::Neither, 0x0011_8003),
+        (ModuleOption::TextCompare, 0x0011_8043),
+        (ModuleOption::DatabaseCompare, 0x0011_8103),
     ] {
         assert_eq!(class_descriptor_flags(option), flags, "{option:?}");
     }

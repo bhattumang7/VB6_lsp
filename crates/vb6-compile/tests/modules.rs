@@ -66,11 +66,11 @@ fn two_modules_call_each_other_and_share_a_variable() {
         (0x10C, hex("02 00 00 00")),
         (0x110, hex("00 00 00 00  ff ff ff ff  00 00 00 00  00 00 00 00")),
         (0x120, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
-        (0x130, hex("00 00 00 00  e4 04 00 00  01 00 01 00  00 00 00 00")),
+        (0x130, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x140, hex("00 00 00 00  ff ff ff ff  00 00 00 00  00 00 00 00")),
         (0x150, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
         // Module2 compares text: 0x40 in its descriptor flags.
-        (0x160, hex("00 00 00 00  e4 04 00 00  41 00 01 00  00 00 00 00")),
+        (0x160, hex("00 00 00 00  e4 04 00 00  41 80 01 00  00 00 00 00")),
         (0x170, b"Module1\0Module2\0Project1\0\0\0\0".to_vec()),
         // The data of the two modules: 4 and 8 bytes, nothing to release.
         (0x18C, hex("0c 00 08 00  00 00 00 00  00 00 00 00")),

@@ -61,7 +61,7 @@ fn one_module_byte_for_byte() {
         // The module's descriptor: no methods, code page 1252, standard module.
         (0x0C4, hex("00 00 00 00  ff ff ff ff  00 00 00 00  00 00 00 00")),
         (0x0D4, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
-        (0x0E4, hex("00 00 00 00  e4 04 00 00  01 00 01 00  00 00 00 00")),
+        (0x0E4, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x0F4, b"Module1\0".to_vec()),
         (0x0FC, b"Project1\0\0\0\0".to_vec()),
         (0x108, hex("04 00 00 00  68 00 69 00  00 00 00 00")),
@@ -215,10 +215,10 @@ fn two_modules_share_a_string() {
         (0x10C, hex("02 00 00 00")),
         (0x110, hex("00 00 00 00  ff ff ff ff  00 00 00 00  00 00 00 00")),
         (0x120, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
-        (0x130, hex("00 00 00 00  e4 04 00 00  01 00 01 00  00 00 00 00")),
+        (0x130, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x140, hex("00 00 00 00  ff ff ff ff  00 00 00 00  00 00 00 00")),
         (0x150, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
-        (0x160, hex("00 00 00 00  e4 04 00 00  01 00 01 00  00 00 00 00")),
+        (0x160, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x170, b"Module1\0Module2\0Project1\0\0\0\0".to_vec()),
         // One record for the literal both modules use, and one for their equal data.
         (0x18C, hex("04 00 00 00  68 00 69 00  00 00 00 00")),

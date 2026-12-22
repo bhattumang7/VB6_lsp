@@ -99,7 +99,7 @@ fn two_modules_with_all_the_texts() {
     assert_eq!(table.header_44, [9, 4, 0, 0, 0x0C, 4, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0]);
     assert_eq!(table.objects.len(), 2);
     for (number, (object, symbol, flags)) in
-        [(&table.objects[0], &b"_A"[..], 0x1_0041), (&table.objects[1], &b"_Module2"[..], 0x1_0101)]
+        [(&table.objects[0], &b"_A"[..], 0x1_8041), (&table.objects[1], &b"_Module2"[..], 0x1_8101)]
             .into_iter()
             .enumerate()
     {
@@ -141,7 +141,7 @@ fn a_project_without_texts_or_identifier() {
     assert_eq!(table.header_18[16..], [8, 0]);
     assert_eq!(table.project_name, Some(at(project, 1)));
     assert_eq!(table.objects[0].name, Some(at(project, 1)));
-    assert_eq!(table.objects[0].flags, 0x1_0001);
+    assert_eq!(table.objects[0].flags, 0x1_8001);
     let info = info(&arenas, project_info);
     assert_eq!((info.link_18, info.link_1c), (None, None));
     assert_eq!(info.header_20, [0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0]);
