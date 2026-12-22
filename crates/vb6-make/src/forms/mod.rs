@@ -12,6 +12,7 @@
 //! what is missing.
 
 pub mod class;
+mod format;
 mod record;
 pub mod scale;
 pub mod shortcut;

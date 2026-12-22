@@ -225,14 +225,14 @@ pub fn ansi(text: &str) -> Result<Vec<u8>, FormError> {
 
 /// What a line of a property block holds, before the object converts it to the type
 /// of its member.
-enum Member {
+pub(super) enum Member {
     Text,
     Whole(i32),
     /// A number with a sign, a fraction or an exponent: its digits.
     Real(Decimal),
 }
 
-struct Decimal {
+pub(super) struct Decimal {
     negative: bool,
     whole: String,
     fraction: String,
@@ -268,7 +268,7 @@ fn decimal(text: &str) -> Option<Decimal> {
 }
 
 impl<'a> Value<'a> {
-    fn member(&self) -> Result<Member, FormError> {
+    pub(super) fn member(&self) -> Result<Member, FormError> {
         if self.text.starts_with('"') {
             return Ok(Member::Text);
         }

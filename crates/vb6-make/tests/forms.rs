@@ -885,12 +885,12 @@ fn tab_indexes_run_over_all_containers_in_load_order() {
 }
 
 #[test]
-#[should_panic(expected = "object-valued property block DataFormat")]
-fn object_valued_blocks_are_not_written_yet() {
+#[should_panic(expected = "object-valued property block Picture")]
+fn a_picture_given_as_a_block_is_not_written_yet() {
     encode(&form(&control(
-        "TextBox",
-        "T",
-        "BeginProperty DataFormat\n EndProperty",
+        "PictureBox",
+        "P",
+        "BeginProperty Picture\n EndProperty",
     )));
 }
 

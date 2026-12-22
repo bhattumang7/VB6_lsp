@@ -6,7 +6,7 @@ use vb6_formats::frx::{self, records::StdFontRecord};
 use super::class::{Class, DefaultValue, Kind, Limit, Property, Syntax};
 use super::scale::{Axis, ClientArea, Environment, ExternalControl, Scale};
 use super::value::{self, Companions, Value};
-use super::{syntax, window, FormError};
+use super::{format, syntax, window, FormError};
 
 /// The byte that ends the properties of a record.
 const END_OF_PROPERTIES: u8 = 0xFF;
@@ -111,7 +111,9 @@ fn check_properties(
             });
         }
         if let PropKind::BeginProperty { .. } = property.kind {
-            if !property.name.eq_ignore_ascii_case("Font") {
+            let data_format = property.name.eq_ignore_ascii_case("DataFormat")
+                && class.syntax(&property.name) == Some(Syntax::Other);
+            if !property.name.eq_ignore_ascii_case("Font") && !data_format {
                 if matches!(
                     class.syntax(&property.name),
                     Some(Syntax::Picture | Syntax::Other)
@@ -604,7 +606,22 @@ fn write_property(
         // Set by the menu editor only, never by a designer line.
         Kind::Bool if property.name == "_separator" => {}
         // Objects are bound through a property block, which is rejected before this.
-        Kind::Unported(_) if matches!(property.name, "DataFormat" | "DataSource") => {}
+        Kind::Unported(_) if property.name == "DataFormat" => {
+            // Each block makes a new object; the last one stays on the control.
+            let members = block.properties.iter().rev().find_map(|p| match &p.value {
+                PropValue::Bag(members) if p.name.eq_ignore_ascii_case("DataFormat") => {
+                    Some(members)
+                }
+                _ => None,
+            });
+            if let Some(members) = members {
+                if let Some(object) = format::save(&block.name, class.name, members, companions)? {
+                    out.push(code);
+                    out.extend_from_slice(&object);
+                }
+            }
+        }
+        Kind::Unported(_) if property.name == "DataSource" => {}
         Kind::Unported(what) => unimplemented!("store {what} of {}", block.name),
         // A line that was moved starts on a whole pixel, and its ends keep their places
         // relative to its corner.
