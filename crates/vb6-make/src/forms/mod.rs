@@ -125,8 +125,6 @@ pub enum FormError {
     Companion(FrxError),
     /// Text with a character the code page does not have.
     Unmappable(String),
-    /// A menu inside something other than the root object or a menu.
-    MisplacedMenu(String),
     TooManyControls,
     /// A string or list too long for its count.
     TooLong,
@@ -148,6 +146,13 @@ pub enum FormError {
     /// The last control of the form, written twice without being an array element:
     /// VB6 never finishes loading such a form.
     LoadNeverEnds(String),
+    /// A control with the name of a single control of another class takes the name
+    /// away from it. What VB6 then stores as that control's name cannot be told.
+    NameLost(String),
+    /// A control with a window, written a second time without being an array
+    /// element, after another control with a window: which controls VB6 stores
+    /// then depends on the values of the window handles.
+    HandleDependent(String),
 }
 
 impl fmt::Display for FormError {
@@ -203,7 +208,6 @@ impl fmt::Display for FormError {
             FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
             FormError::Companion(e) => write!(f, "companion file: {e}"),
             FormError::Unmappable(text) => write!(f, "not representable in the code page: {text}"),
-            FormError::MisplacedMenu(name) => write!(f, "menu {name} is inside a control"),
             FormError::TooManyControls => write!(f, "too many controls"),
             FormError::TooLong => write!(f, "value too long"),
             FormError::FaceNameTooLong(control) => {
@@ -217,6 +221,12 @@ impl fmt::Display for FormError {
             }
             FormError::CompanionPath(file) => {
                 write!(f, "the path of the companion file {file} cannot be resolved")
+            }
+            FormError::NameLost(name) => {
+                write!(f, "the name {name} is repeated by a control of another class")
+            }
+            FormError::HandleDependent(name) => {
+                write!(f, "{name} is written twice: the result depends on window handles")
             }
             FormError::LoadNeverEnds(name) => {
                 write!(f, "loading never ends: the last control, {name}, is written twice")
@@ -442,23 +452,10 @@ impl OpenCompanion<'_, '_> {
 
     /// Whether `path` is another file than the one that is open. Case does not count.
     fn other_file(&self, path: &str) -> Result<bool, FormError> {
-        let Some(open) = &self.path else {
-            return Ok(false);
-        };
-        let capitals = |text: &str| -> Result<Vec<u8>, FormError> {
-            Ok(value::ansi(text, self.environment.code_page)?
-                .into_iter()
-                .map(|b| self.files.capitals[usize::from(b)].unwrap_or(b))
-                .collect())
-        };
-        let (open, path) = (capitals(open)?, capitals(path)?);
-        if open == path {
-            return Ok(false);
+        match &self.path {
+            Some(open) => Ok(!names::same_path(open, path, self.environment)?),
+            None => Ok(false),
         }
-        if !open.is_ascii() || !path.is_ascii() {
-            unimplemented!("compare two companion file paths by the system's collation");
-        }
-        Ok(true)
     }
 }
 

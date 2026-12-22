@@ -627,13 +627,6 @@ fn errors() {
         error(" Icon = \"F.frx\":0000"),
         FormError::Companion(FrxError::UnexpectedEof { .. })
     ));
-    assert_eq!(
-        error(
-            "Begin VB.Frame B\n TabIndex = 0\n Left = 0\n Top = 0\n Width = 0\n Height = 0\n \
-               Begin VB.Menu M\n End\n End"
-        ),
-        FormError::MisplacedMenu("M".into())
-    );
     let many: String = (0..255)
         .map(|i| format!("Begin VB.Menu M{i}\n End\n"))
         .collect();
@@ -1273,6 +1266,9 @@ fn a_second_companion_file_of_a_control_is_refused() {
         ("a.frx", "C:\\a.frx"),
         ("a.frx", "C:a.frx"),
         ("a.frx", "\\\\server\\share\\a.frx"),
+        ("\u{e9}.frx", "\u{e8}.frx"),
+        ("\u{e9}.frx", "e.frx"),
+        ("a\u{e9}.frx", "a\u{c9}\u{c9}.frx"),
     ] {
         assert_eq!(
             two_files(first, second),
@@ -1294,6 +1290,7 @@ fn companion_names_of_one_full_path_are_one_file() {
         ("a.frx", "..\\work\\a.frx"),
         ("C:a.frx", "C:\\current\\a.frx"),
         ("\u{e9}.frx", "\u{c9}.frx"),
+        ("\u{e0}b\u{fc}\\c.frx", "\u{c0}B\u{dc}\\C.FRX"),
         ("\\\\s\\sh\\a.frx", "\\\\S\\sh\\.\\a.frx"),
     ] {
         assert_eq!(two_files(first, second).as_ref(), Ok(&expected), "{second}");

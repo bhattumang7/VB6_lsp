@@ -161,19 +161,143 @@ fn a_control_holding_blocks_after_a_menu_is_not_handled() {
     let _ = encoded(&["Begin VB.Menu M\n End".into(), nested(1, &timer("T"))]);
 }
 
-#[test]
-#[should_panic(expected = "link the menus around the left out C")]
-fn a_left_out_block_among_the_menus_is_not_handled() {
-    let _ = encoded(&[element("C", 0), "Begin VB.Menu C\n End".into()]);
+fn menu(name: &str, inner: &str) -> String {
+    format!("Begin VB.Menu {name}\n {inner}\n End")
+}
+
+/// The record of a menu with no lines, with or without a submenu.
+fn menu_record(number: u8, name: &str, submenu: bool) -> Vec<u8> {
+    let mut properties = [vec![3], text("")].concat();
+    if submenu {
+        properties.extend([7, 0xFF]);
+    }
+    record(number, None, name, 19, &properties)
+}
+
+/// The form of `controls` alone, numbering up to `highest`, with these menu
+/// records and marks after the controls.
+fn with_menu_list(controls: &[String], highest: u8, menus: &[u8]) -> Vec<u8> {
+    let without = encoded(controls);
+    let body = body_of(&without);
+    let body = [&body[..body.len() - 1], &[5], menus, &[4]].concat();
+    program_data(highest, &body)
 }
 
 #[test]
-#[should_panic(expected = "link the menus around N, which is nested too deeply to load")]
-fn a_menu_nested_too_deeply_is_not_handled() {
-    let menus = (0..24).rev().fold("Begin VB.Menu N\n End".to_string(), |inner, i| {
-        format!("Begin VB.Menu M{i}\n {inner}\n End")
-    });
-    let _ = encoded(&[menus]);
+fn the_menus_of_a_frame_are_the_menus_of_the_form() {
+    let sub_menu = menu("M", &menu("S", ""));
+    let inside = format!("{sub_menu}\n {}\n {}", timer("T"), menu("N", ""));
+    let blocks = [nested(1, &inside), menu("Z", ""), timer("U")];
+    let menus = [
+        menu_record(2, "M", true),
+        vec![2],
+        menu_record(3, "S", false),
+        vec![3, 2],
+        menu_record(5, "N", false),
+        vec![3],
+    ]
+    .concat();
+    assert_eq!(
+        encoded(&blocks),
+        with_menu_list(&[nested(1, "")], 7, &menus)
+    );
+}
+
+#[test]
+fn a_menu_in_frames_follows_the_controls_written_before_it() {
+    let inside = format!("{}\n {}", timer("T"), menu("M", ""));
+    let menus = [menu_record(4, "M", false), vec![3]].concat();
+    assert_eq!(
+        encoded(&[nested(2, &inside)]),
+        with_menu_list(&[nested(2, &timer("T"))], 4, &menus)
+    );
+}
+
+#[test]
+#[should_panic(expected = "store the menu inside P")]
+fn a_menu_in_a_picture_box_is_not_handled() {
+    let _ = encoded(&[control("PictureBox", "P", &menu("M", ""))]);
+}
+
+#[test]
+#[should_panic(expected = "store the menu inside P")]
+fn a_menu_in_a_frame_in_a_picture_box_is_not_handled() {
+    let frame = nested(1, &menu("M", ""));
+    let _ = encoded(&[control("PictureBox", "P", &frame)]);
+}
+
+#[test]
+fn a_menu_left_out_before_any_menu_is_loaded_changes_nothing() {
+    assert_eq!(
+        encoded(&[element("C", 0), menu("C", "")]),
+        encoded(&[element("C", 0)])
+    );
+}
+
+#[test]
+fn a_menu_left_out_ahead_of_the_other_items_changes_nothing() {
+    let items = format!("{}\n {}", menu("C", ""), menu("X", ""));
+    let menus = [
+        menu_record(2, "P", true),
+        vec![2],
+        menu_record(3, "X", false),
+        vec![3, 3],
+    ]
+    .concat();
+    assert_eq!(
+        encoded(&[element("C", 0), menu("P", &items)]),
+        with_menu_list(&[element("C", 0)], 3, &menus)
+    );
+    // As the only item, it leaves its menu without a submenu.
+    let menus = [menu_record(2, "P", false), vec![3]].concat();
+    assert_eq!(
+        encoded(&[element("C", 0), menu("P", &menu("C", ""))]),
+        with_menu_list(&[element("C", 0)], 2, &menus)
+    );
+}
+
+#[test]
+fn a_menu_left_out_after_an_item_makes_a_load_that_never_ends() {
+    let items = format!("{}\n {}", menu("X", ""), menu("C", ""));
+    assert_eq!(
+        refused_load(&[element("C", 0), menu("P", &items)]),
+        Err(FormError::LoadNeverEnds("C".into()))
+    );
+}
+
+#[test]
+fn below_a_menu_that_is_not_stored_a_left_out_item_changes_nothing() {
+    let items = format!("{}\n {}", menu("X", ""), menu("C", ""));
+    let blocks = [element("C", 0), nested(1, &menu("M", "")), menu("P", &items)];
+    let menus = [menu_record(3, "M", false), vec![3]].concat();
+    assert_eq!(
+        encoded(&blocks),
+        with_menu_list(&[element("C", 0), nested(1, "")], 5, &menus)
+    );
+}
+
+#[test]
+#[should_panic(expected = "link the menus around C, which is left out among controls")]
+fn a_menu_left_out_of_the_form_after_a_menu_is_not_handled() {
+    let _ = encoded(&[element("C", 0), menu("M", ""), menu("C", "")]);
+}
+
+#[test]
+#[should_panic(expected = "link the menus around the left out C")]
+fn a_left_out_block_that_holds_a_menu_is_not_handled() {
+    let _ = encoded(&[element("C", 0), menu("C", &menu("S", ""))]);
+}
+
+#[test]
+fn a_menu_nested_too_deeply_is_left_out() {
+    let deep = |inner: &str| {
+        (0..24)
+            .rev()
+            .fold(inner.to_string(), |inner, i| menu(&format!("M{i}"), &inner))
+    };
+    let mut expected = encoded(&[deep("")]);
+    expected[4] = 25;
+    assert_eq!(encoded(&[deep(&menu("N", ""))]), expected);
 }
 
 #[test]
@@ -183,10 +307,31 @@ fn a_repeated_name_without_an_index_is_not_handled() {
 }
 
 #[test]
-#[should_panic(expected = "store the name of the control whose name C of another class repeats")]
-fn a_name_repeated_after_a_single_control_is_not_handled_with_an_unknown_type() {
-    let holder = control("CommandButton", "C", "Index = -1\n TabIndex = 0");
-    let _ = encoded(&[holder, control("Grid", "C", "TabIndex = 1")]);
+fn a_single_control_whose_name_another_class_repeats_has_no_name_left() {
+    for (holder, repeat) in [
+        ("Index = -1\n TabIndex = 0", "Grid"),
+        ("TabIndex = 0", "Label"),
+    ] {
+        let holder = control("CommandButton", "C", holder);
+        assert_eq!(
+            refused_load(&[holder, control(repeat, "c", "TabIndex = 1")]),
+            Err(FormError::NameLost("c".into())),
+            "{repeat}"
+        );
+    }
+}
+
+#[test]
+fn the_name_of_a_left_out_block_is_free_to_a_control_of_another_class() {
+    let blocks = [menu("M", ""), timer("T"), menu("T", "")];
+    let menus = [
+        menu_record(1, "M", false),
+        vec![2],
+        menu_record(2, "T", false),
+        vec![3],
+    ]
+    .concat();
+    assert_eq!(encoded(&blocks), with_menu_list(&[], 2, &menus));
 }
 
 fn button_block(name: &str) -> String {
@@ -237,3 +382,73 @@ fn an_earlier_control_written_again_is_not_handled() {
     let _ = encoded(&[timer("T"), timer("U"), timer("T")]);
 }
 
+
+fn plain(class: &str, name: &str) -> String {
+    control(class, name, "")
+}
+
+#[test]
+fn a_window_loaded_twice_after_another_window_leaves_the_result_to_handles() {
+    for first in ["CommandButton", "Frame", "PictureBox", "TextBox"] {
+        let blocks = [
+            plain(first, "A"),
+            plain("CommandButton", "C"),
+            plain("CommandButton", "B"),
+            plain("CommandButton", "c"),
+        ];
+        assert_eq!(
+            refused_load(&blocks),
+            Err(FormError::HandleDependent("c".into())),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn a_last_window_written_twice_and_followed_leaves_the_result_to_handles() {
+    let blocks = [
+        plain("CommandButton", "A"),
+        plain("CommandButton", "C"),
+        plain("CommandButton", "C"),
+        timer("T"),
+    ];
+    assert_eq!(
+        refused_load(&blocks),
+        Err(FormError::HandleDependent("C".into()))
+    );
+}
+
+#[test]
+fn a_last_window_written_twice_after_another_never_finishes_loading() {
+    let blocks = [
+        plain("CommandButton", "A"),
+        plain("CommandButton", "C"),
+        plain("CommandButton", "C"),
+    ];
+    assert_eq!(
+        refused_load(&blocks),
+        Err(FormError::LoadNeverEnds("C".into()))
+    );
+}
+
+#[test]
+#[should_panic(expected = "load C, which repeats a name without being an array element")]
+fn the_first_window_written_again_later_is_not_handled() {
+    let _ = encoded(&[
+        timer("T"),
+        plain("CommandButton", "C"),
+        plain("CommandButton", "B"),
+        plain("CommandButton", "C"),
+    ]);
+}
+
+#[test]
+#[should_panic(expected = "load C, which repeats a name without being an array element")]
+fn a_control_without_a_window_written_again_later_is_not_handled() {
+    let _ = encoded(&[
+        plain("CommandButton", "A"),
+        plain("Label", "C"),
+        plain("CommandButton", "B"),
+        plain("Label", "C"),
+    ]);
+}

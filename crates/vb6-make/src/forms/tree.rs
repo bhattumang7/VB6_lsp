@@ -112,8 +112,8 @@ pub fn build<'a>(
     walk.aligned = walk.align(&form)?;
 
     walk.control(&form, Scale::TWIPS)?;
-    let menus: Vec<&BeginBlock> = root.children.iter().filter(|c| is_menu(c)).collect();
-    if !menus.is_empty() {
+    if let Some(holder) = holder_of_first_menu(root) {
+        let menus: Vec<&BeginBlock> = holder.children.iter().filter(|c| is_menu(c)).collect();
         walk.out.push(MENUS);
         walk.menus(&menus)?;
     }
@@ -122,6 +122,25 @@ pub fn build<'a>(
         highest_id,
         class_identifier,
         body: walk.out,
+    })
+}
+
+/// The form or control that holds the first menu. Its menus are the ones the form
+/// stores: in a Frame, the list ends with the Frame's, and the menus written after
+/// the Frame are left out of it.
+fn holder_of_first_menu(block: &BeginBlock) -> Option<&BeginBlock> {
+    block.children.iter().find_map(|child| {
+        if is_menu(child) {
+            return Some(block);
+        }
+        let holder = holder_of_first_menu(child)?;
+        if !child.control_type.eq_ignore_ascii_case("VB.Frame") {
+            unimplemented!(
+                "store the menu inside {}: linking it changes that control's own data",
+                child.name
+            );
+        }
+        Some(holder)
     })
 }
 
@@ -253,10 +272,7 @@ impl Walk<'_> {
         let external = external_of(block, self.environment, self.companions)?;
         let drawn = external.map_or_else(|| class.is_windowless(), |e| !e.has_window());
         let mut node = Node::new(block);
-        if let Some(menu) = block.children.iter().find(|c| is_menu(c)) {
-            return Err(FormError::MisplacedMenu(menu.name.clone()));
-        }
-        let mut inner = block.children.iter();
+        let mut inner = block.children.iter().filter(|c| !is_menu(c));
         if holds_controls(block, class, external) {
             for child in inner.by_ref() {
                 self.load(child, &mut node)?;
@@ -411,9 +427,6 @@ impl Walk<'_> {
     /// One level of menus, with the levels below.
     fn menus(&mut self, menus: &[&BeginBlock]) -> Result<(), FormError> {
         for (position, menu) in menus.iter().enumerate() {
-            if let Some(control) = menu.children.iter().find(|c| !is_menu(c)) {
-                return Err(FormError::MisplacedMenu(control.name.clone()));
-            }
             let below: Vec<&BeginBlock> = menu.children.iter().collect();
             let context = Context {
                 environment: self.environment,

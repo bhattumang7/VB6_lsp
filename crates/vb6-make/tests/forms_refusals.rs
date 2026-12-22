@@ -505,11 +505,10 @@ fn the_topic_of_a_form_is_any_text_that_is_not_too_long() {
 }
 
 #[test]
-#[should_panic(
-    expected = "store the name of the control whose name C of another class repeats"
-)]
-fn a_name_of_a_control_of_another_class_is_not_handled() {
-    encode(&form(
-        " Begin VB.CommandButton c\n End\n Begin VB.Label C\n  Index = 1\n End",
-    ));
+fn an_array_element_takes_the_name_from_a_single_control_of_another_class() {
+    let lines = " Begin VB.CommandButton c\n End\n Begin VB.Label C\n  Index = 1\n End";
+    assert_eq!(
+        encode_with(&form(lines), &[]),
+        Err(FormError::NameLost("C".into()))
+    );
 }

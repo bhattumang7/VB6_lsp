@@ -29,6 +29,14 @@ pub(super) fn same(a: &str, b: &str, environment: &Environment) -> Result<bool, 
     matches(&key(a, environment)?, &key(b, environment)?, environment)
 }
 
+/// Whether two full paths are one file: the system's case-blind comparison of the
+/// user's locale, on the ANSI bytes.
+pub(super) fn same_path(a: &str, b: &str, environment: &Environment) -> Result<bool, FormError> {
+    let a = value::ansi(a, environment.code_page)?;
+    let b = value::ansi(b, environment.code_page)?;
+    system::equal(&a, &b, false).ok_or(FormError::NoCodePage(environment.code_page))
+}
+
 /// The names of a form's controls, numbered from 1 in the order they come in. The
 /// form's own name is apart from them; its number is 0.
 #[derive(Default)]
@@ -39,9 +47,13 @@ pub(super) struct Names {
 struct Entry {
     key: Key,
     spelling: String,
-    /// The class of the control that brought the name in.
+    /// The control loaded first under the name, if one has been.
+    held_by: Option<Control>,
+}
+
+struct Control {
     control_type: String,
-    /// Whether that control is an element of a control array.
+    /// Whether it is an element of a control array.
     array: bool,
 }
 
@@ -62,21 +74,10 @@ impl Names {
         Ok(None)
     }
 
-    /// Give the name the next number, unless it has one, in which case say whose it
-    /// is. 255 means no number.
-    pub(super) fn add(
-        &mut self,
-        name: &str,
-        control_type: &str,
-        array: bool,
-        environment: &Environment,
-    ) -> Result<Option<Holder>, FormError> {
-        if let Some(at) = self.position(name, environment)? {
-            let held = &self.entries[at];
-            return Ok(Some(Holder {
-                same_class: held.control_type.eq_ignore_ascii_case(control_type),
-                array: held.array,
-            }));
+    /// Give the name the next number, unless it has one.
+    pub(super) fn add(&mut self, name: &str, environment: &Environment) -> Result<(), FormError> {
+        if self.position(name, environment)?.is_some() {
+            return Ok(());
         }
         if self.entries.len() + 1 >= usize::from(u8::MAX) {
             return Err(FormError::TooManyControls);
@@ -84,6 +85,31 @@ impl Names {
         self.entries.push(Entry {
             key: key(name, environment)?,
             spelling: name.to_string(),
+            held_by: None,
+        });
+        Ok(())
+    }
+
+    /// Load a control under a name that has a number. Says whose the name is, if a
+    /// control has been loaded under it already.
+    pub(super) fn hold(
+        &mut self,
+        name: &str,
+        control_type: &str,
+        array: bool,
+        environment: &Environment,
+    ) -> Result<Option<Holder>, FormError> {
+        let at = self
+            .position(name, environment)?
+            .expect("the name has been added");
+        let held_by = &mut self.entries[at].held_by;
+        if let Some(control) = held_by {
+            return Ok(Some(Holder {
+                same_class: control.control_type.eq_ignore_ascii_case(control_type),
+                array: control.array,
+            }));
+        }
+        *held_by = Some(Control {
             control_type: control_type.to_string(),
             array,
         });

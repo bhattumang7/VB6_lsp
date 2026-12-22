@@ -33,12 +33,15 @@ pub(super) fn load(
         unknown_types: root.children.iter().any(has_unknown_type),
         names: Names::default(),
         menus: false,
+        menus_in_control: false,
+        unstored: false,
         last: None,
+        first_window: None,
         unending: None,
     };
     let mut form = without_children(root);
-    form.children = loader.blocks(&root.children, 1)?;
-    if let Some(name) = loader.unending {
+    form.children = loader.blocks(&root.children, 1, false)?;
+    if let Some((name, _)) = loader.unending {
         return Err(FormError::LoadNeverEnds(name));
     }
     Ok((form, loader.names))
@@ -71,6 +74,32 @@ fn has_unknown_type(block: &BeginBlock) -> bool {
         || block.children.iter().any(has_unknown_type)
 }
 
+/// The built-in controls that each have a window.
+const WINDOWED: [&str; 13] = [
+    "PictureBox",
+    "TextBox",
+    "Frame",
+    "CommandButton",
+    "CheckBox",
+    "OptionButton",
+    "ComboBox",
+    "ListBox",
+    "HScrollBar",
+    "VScrollBar",
+    "DriveListBox",
+    "DirListBox",
+    "FileListBox",
+];
+
+fn has_window(control_type: &str) -> bool {
+    built_in_name(control_type)
+        .is_some_and(|n| WINDOWED.iter().any(|w| n.eq_ignore_ascii_case(w)))
+}
+
+fn is_menu(block: &BeginBlock) -> bool {
+    built_in_name(&block.control_type).is_some_and(|n| n.eq_ignore_ascii_case("Menu"))
+}
+
 struct Loader<'a> {
     environment: &'a Environment,
     companions: Files<'a>,
@@ -78,11 +107,18 @@ struct Loader<'a> {
     names: Names,
     /// A menu has been loaded.
     menus: bool,
+    /// The first menu stands inside a control.
+    menus_in_control: bool,
+    /// The blocks being read are below a menu that the form does not store.
+    unstored: bool,
     /// The name of the control loaded last.
     last: Option<String>,
+    /// The name of the first control loaded that has a window.
+    first_window: Option<String>,
     /// The control loaded last has been written again: unless another control is
-    /// loaded after it, the load of the form does not end.
-    unending: Option<String>,
+    /// loaded after it, the load of the form does not end. The flag says that the
+    /// repeat also leaves the result to window handle values.
+    unending: Option<(String, bool)>,
 }
 
 impl Loader<'_> {
@@ -90,6 +126,7 @@ impl Loader<'_> {
         &mut self,
         blocks: &[BeginBlock],
         level: usize,
+        below_menu: bool,
     ) -> Result<Vec<BeginBlock>, FormError> {
         let mut loaded = Vec::new();
         for block in blocks {
@@ -106,14 +143,9 @@ impl Loader<'_> {
             let menu = control.control_type.eq_ignore_ascii_case("VB.Menu");
 
             if level > DEEPEST_LEVEL {
-                if menu || self.menus {
-                    unimplemented!(
-                        "link the menus around {}, which is nested too deeply to load",
-                        block.name
-                    );
-                }
+                self.skip_among_menus(block, below_menu, !loaded.is_empty())?;
                 if !self.unknown_types {
-                    self.register_all(block, &control.control_type)?;
+                    self.register_all(block)?;
                 }
                 continue;
             }
@@ -126,7 +158,7 @@ impl Loader<'_> {
                     );
                 }
                 if !self.unknown_types {
-                    self.register_all(block, &control.control_type)?;
+                    self.register_all(block)?;
                 }
                 continue;
             }
@@ -141,31 +173,44 @@ impl Loader<'_> {
             } else {
                 index.is_some()
             };
+            self.names.add(&block.name, self.environment)?;
             match self
                 .names
-                .add(&block.name, &control.control_type, array, self.environment)?
+                .hold(&block.name, &control.control_type, array, self.environment)?
             {
                 Some(holder) if !holder.same_class => {
+                    // The control that has the name would be left without one.
                     if !holder.array {
-                        unimplemented!(
-                            "store the name of the control whose name {} of another class repeats",
-                            block.name
-                        );
+                        return Err(FormError::NameLost(block.name.clone()));
                     }
-                    if self.menus || menu {
+                    if block.children.iter().any(is_menu) {
                         unimplemented!("link the menus around the left out {}", block.name);
                     }
-                    loaded.extend(self.blocks(&block.children, level + 1)?);
+                    if self.menus {
+                        if !block.children.is_empty() {
+                            unimplemented!("link the menus around the left out {}", block.name);
+                        }
+                        self.skip_among_menus(block, below_menu, !loaded.is_empty())?;
+                    }
+                    loaded.extend(self.blocks(&block.children, level + 1, below_menu)?);
                     continue;
                 }
                 Some(holder)
                     if !holder.array && index.is_none() && !menu && self.is_last(&block.name)? =>
                 {
-                    self.unending = Some(block.name.clone());
-                    loaded.extend(self.blocks(&block.children, level + 1)?);
+                    let by_handles = self.by_handles(&block.name, &control.control_type)?;
+                    self.unending = Some((block.name.clone(), by_handles));
+                    loaded.extend(self.blocks(&block.children, level + 1, below_menu)?);
                     continue;
                 }
                 Some(holder) => {
+                    if !holder.array
+                        && index.is_none()
+                        && !menu
+                        && self.by_handles(&block.name, &control.control_type)?
+                    {
+                        return Err(FormError::HandleDependent(block.name.clone()));
+                    }
                     if !holder.array || index.is_none_or(|i| i == -1) {
                         unimplemented!(
                             "load {}, which repeats a name without being an array element",
@@ -178,33 +223,82 @@ impl Loader<'_> {
                 }
                 None => {}
             }
-            if let Some(name) = &self.unending {
+            if let Some((name, by_handles)) = &self.unending {
+                if *by_handles {
+                    return Err(FormError::HandleDependent(name.clone()));
+                }
                 unimplemented!("store the controls after {name}, which is written twice");
+            }
+            if menu && !self.menus {
+                self.menus_in_control = level > 1;
             }
             self.menus |= menu;
             self.last = Some(block.name.clone());
-            control.children = self.blocks(&block.children, level + 1)?;
+            if self.first_window.is_none() && has_window(&control.control_type) {
+                self.first_window = Some(block.name.clone());
+            }
+            let unstored = self.unstored;
+            self.unstored |= menu && level == 1 && self.menus_in_control;
+            control.children = self.blocks(&block.children, level + 1, menu)?;
+            self.unstored = unstored;
             loaded.push(control);
         }
         Ok(loaded)
     }
 
+    /// A block that is left out once a menu has been loaded still takes a place in
+    /// the list of menus: that of the control it stands in. Below a menu, before
+    /// any other item of its level that changes nothing. After one, the list comes
+    /// back to the menu above and never ends.
+    fn skip_among_menus(
+        &self,
+        block: &BeginBlock,
+        below_menu: bool,
+        after_an_item: bool,
+    ) -> Result<(), FormError> {
+        if !self.menus {
+            return Ok(());
+        }
+        if !below_menu {
+            unimplemented!(
+                "link the menus around {}, which is left out among controls",
+                block.name
+            );
+        }
+        if after_an_item && !self.unstored {
+            return Err(FormError::LoadNeverEnds(block.name.clone()));
+        }
+        Ok(())
+    }
+
     fn is_last(&self, name: &str) -> Result<bool, FormError> {
-        let Some(last) = &self.last else {
-            return Ok(false);
-        };
+        match &self.last {
+            Some(last) => self.same_name(last, name),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether loading a second time the control that has this name leaves what
+    /// is stored to the handle values of its two windows: it does when a control
+    /// with a window was loaded before it.
+    fn by_handles(&self, name: &str, control_type: &str) -> Result<bool, FormError> {
+        match &self.first_window {
+            Some(first) if has_window(control_type) => Ok(!self.same_name(first, name)?),
+            _ => Ok(false),
+        }
+    }
+
+    fn same_name(&self, a: &str, b: &str) -> Result<bool, FormError> {
         let number = |name| self.names.find(name, self.environment).map(|(n, _)| n);
-        Ok(number(last)? == number(name)?)
+        Ok(number(a)? == number(b)?)
     }
 
     /// Number the names of a block and of the blocks inside it.
-    fn register_all(&mut self, block: &BeginBlock, control_type: &str) -> Result<(), FormError> {
-        let array = value::find(block, "Index", self.companions).is_some();
-        self.names
-            .add(&block.name, control_type, array, self.environment)?;
+    fn register_all(&mut self, block: &BeginBlock) -> Result<(), FormError> {
+        self.names.add(&block.name, self.environment)?;
         block
             .children
             .iter()
-            .try_for_each(|child| self.register_all(child, &child.control_type))
+            .try_for_each(|child| self.register_all(child))
     }
 }
