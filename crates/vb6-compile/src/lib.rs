@@ -40,5 +40,5 @@ pub use procedure::{
 pub use project_tables::{
     class_descriptor_flags, ModuleEntry, ModuleOption, ModuleStatics, ProjectFacts, ProjectTables,
 };
-pub use public_variable::{public_type, PublicMember, PublicType};
+pub use public_variable::{public_type, ClassTarget, Creation, PublicMember, PublicType};
 pub use stubs::{is_startup_procedure, procedure_stub, ProcedureKind};

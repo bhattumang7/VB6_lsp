@@ -71,11 +71,16 @@ impl Extent {
 pub(crate) type NamedTypes = HashMap<String, (usize, ExternalDecl)>;
 
 /// One module as the types of its declarations are found.
+/// The classes of the project a module names, by lowercase name, with their modules.
+pub(crate) type ClassNames = std::collections::BTreeMap<String, usize>;
+
 pub(crate) struct TypedModule<'a> {
     pub bound: &'a BoundModule,
     /// The symbols of `bound` are those of this scanner.
     pub context: &'a ScannerContext,
     pub named: &'a NamedTypes,
+    /// The classes of the project `bound` names.
+    pub classes: &'a ClassNames,
 }
 
 /// Describes the variables of one module; record layouts go into the project's descriptions.

@@ -253,3 +253,158 @@ fn the_name_of_a_class_variable_stands_for_nothing_elsewhere() {
         "{error:?}"
     );
 }
+
+/// `Module1`, `Class1` declaring `variables`, and an empty `Class2`.
+fn compiled_with_two_classes(variables: &str) -> Result<Vec<u8>, CompileError> {
+    let main = parse("Module1", "Sub Main()\nEnd Sub\n");
+    let other = parse("Class2", "Attribute VB_Name = \"Class2\"\nOption Explicit\n");
+    let class = format!("{HEADER}{variables}");
+    let class = parse("Class1", class.leak());
+    let identity = |module, seed: u8| ClassModule {
+        module,
+        identity: ClassIdentity { build_id: [seed; 16], interface_id: [seed + 1; 16] },
+    };
+    compile_project_with_classes(
+        project(vec![main.module(), other.module(), class.module()]),
+        &[identity(1, 0xC1), identity(2, 0xA1)],
+        start,
+        b"a.obj",
+        0x1234_5678,
+    )
+}
+
+/// The name of the module whose object information is at `info`.
+fn module_of(object: &Object, info: usize) -> String {
+    let text = &object.section(".text").data;
+    let name = target(object, target(object, info + 0x18) + 0x18);
+    let len = text[name..].iter().position(|&byte| byte == 0).unwrap();
+    String::from_utf8(text[name..name + len].to_vec()).unwrap()
+}
+
+/// The private object and the object information of `Class1`. The two point at each other.
+fn declaring_class(object: &Object) -> (usize, usize) {
+    let links = relocations(object.section(".text"));
+    let to = |place: usize| {
+        let (_, to) = links.iter().find(|&&(at, _)| at as usize == place)?;
+        usize::from_str_radix(to.strip_prefix(".text+0x")?, 16).ok()
+    };
+    links
+        .iter()
+        .filter_map(|&(at, _)| {
+            let private = (at as usize).checked_sub(4)?;
+            let info = to(at as usize)?;
+            (to(info + 0x0C) == Some(private)).then_some((private, info))
+        })
+        .find(|&(_, info)| module_of(object, info) == "Class1")
+        .expect("Class1 has a private object")
+}
+
+/// A stub of an `As New` variable at `offset` whose class is the constant `constant`, its two
+/// addresses left out.
+fn creating_stub(offset: u8, constant: u8) -> Vec<u8> {
+    let mut bytes = hex("58 81 04 24 00 00 00 00 68 00 00 00 00 | 68 00 00 00 00 | 50 \
+                         b9 00 00 00 00 ff e1");
+    bytes[4] = offset;
+    bytes[9] = constant;
+    bytes
+}
+
+#[test]
+fn public_variables_of_the_project_s_classes_are_described_and_accessed() {
+    let object = read(
+        &compiled_with_two_classes(
+            "Public a As Class2\nPublic b As New Class2\nPublic c As New CLASS1\n\
+             Public d As New Project1.Class2\nPublic e As Project1.Class1\n",
+        )
+        .unwrap(),
+    );
+    let text = &object.section(".text").data;
+    let (private, info) = declaring_class(&object);
+
+    // Two classes are made, so the constant table starts with one entry for each.
+    assert_eq!(&text[info + 0x28..info + 0x30], hex("02 00 20 00 02 00 00 00"));
+    assert_eq!(target(&object, info + 0x34), info + 0x78);
+    let made: Vec<String> = (0..2)
+        .map(|entry| module_of(&object, target(&object, info + 0x78 + 4 * entry)))
+        .collect();
+    assert_eq!(made, ["Class2", "Class1"]);
+
+    // Each has a function to read it, one to assign it and one to `Set` it.
+    assert_eq!(&text[info + 0x60..info + 0x64], hex("0f 00 00 00"));
+    let array = target(&object, private + 0x20);
+    let entries = target(&object, info + 0x68);
+    let variables: [(u16, u32, &str, Option<u8>); 5] = [
+        (0x1C, 0x34, "Class2", None),
+        (0x28, 0x38, "Class2", Some(0)),
+        (0x34, 0x3C, "Class1", Some(1)),
+        (0x40, 0x40, "Class2", Some(0)),
+        (0x4C, 0x44, "Class1", None),
+    ];
+    for (i, (slot, offset, class, constant)) in variables.into_iter().enumerate() {
+        let at = target(&object, array + 4 * i);
+        let mut expected = description(0x4003_0000 + i as u32, slot, offset, 0x13);
+        expected.resize(0x20, 0);
+        assert_eq!(&text[at..at + 0x20], expected, "variable {i}");
+        assert_eq!(module_of(&object, target(&object, at + 0x1C)), class, "variable {i}");
+
+        let ordinals: [u32; 3] = match constant {
+            None => [305, 311, 313],
+            Some(_) => [314, 315, 316],
+        };
+        for (number, ordinal) in ordinals.into_iter().enumerate() {
+            let at = target(&object, entries + 4 * (3 * i + number));
+            match constant {
+                None => {
+                    assert_eq!(&text[at..at + 15], stub(offset as u8), "variable {i}");
+                    assert_eq!(routine(&object, at + 9), ordinal, "variable {i}");
+                }
+                Some(constant) => {
+                    let expected = creating_stub(offset as u8, constant);
+                    assert_eq!(&text[at..at + 26], expected, "variable {i}");
+                    assert_eq!(target(&object, at + 0x0E), info + 0x78, "variable {i}");
+                    assert_eq!(routine(&object, at + 0x14), ordinal, "variable {i}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_class_without_as_new_variables_has_no_constants() {
+    let object = read(&compiled_with_two_classes("Public a As Class2\n").unwrap());
+    let text = &object.section(".text").data;
+    let (_, info) = declaring_class(&object);
+    assert_eq!(&text[info + 0x28..info + 0x30], [0; 8]);
+}
+
+#[test]
+fn a_public_variable_of_a_type_that_is_not_a_class_of_the_project_is_refused() {
+    for declared in ["x As Collection", "x As New Collection", "x(1) As Class2"] {
+        let error = compiled_with_two_classes(&format!("Public {declared}\n")).unwrap_err();
+        assert!(
+            matches!(&error, CompileError::Lower { module, error }
+                if module == "Class1" && error.kind == LowerErrorKind::Unresolved),
+            "{declared}: {error:?}"
+        );
+    }
+    // Another library's type of the same name as a class cannot be told from the class.
+    let error = compiled_with_two_classes("Public x As Other.Class2\n").unwrap_err();
+    let (module, name) = ("Class1".to_owned(), "class2".to_owned());
+    assert!(
+        matches!(&error, CompileError::Unsupported(part)
+            if *part == Unsupported::TypeName { module, name }),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_private_variable_of_a_class_type_in_a_class_is_refused() {
+    let variables = "Public x As Class2\nPrivate y As Class2\n";
+    let error = compiled_with_two_classes(variables).unwrap_err();
+    let module = "Class1".to_owned();
+    assert!(
+        matches!(&error, CompileError::Unsupported(part)
+            if *part == Unsupported::ClassMember { module }),
+        "{error:?}"
+    );
+}

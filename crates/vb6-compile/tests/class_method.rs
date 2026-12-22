@@ -19,7 +19,7 @@ fn parameter(name: &str, vba: VbaType, by_value: bool) -> MethodParameter {
 }
 
 fn variable(name: &str, vba: VbaType, position: u16) -> PublicMember {
-    PublicMember { name: name.to_owned(), ty: ty(vba), position, offset: 0x34 }
+    PublicMember { name: name.to_owned(), ty: ty(vba), position, offset: 0x34, class: None }
 }
 
 fn at(record: usize) -> Ref {

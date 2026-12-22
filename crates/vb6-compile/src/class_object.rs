@@ -11,6 +11,8 @@ use crate::{InstanceLayout, ModuleDataRecords, NameRecords};
 
 /// The length of the object information record with its optional part.
 const LEN: usize = 0x78;
+/// Where the constant table of a class starts in its object information record.
+pub(crate) const CONSTANT_TABLE: u32 = LEN as u32;
 /// The event source is a plain interface, not one derived from `IDispatch`.
 const SOURCE_FLAGS: u16 = 0x40;
 const SOURCE_EVENTS: usize = 2;

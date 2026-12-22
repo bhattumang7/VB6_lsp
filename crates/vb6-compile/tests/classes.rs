@@ -274,8 +274,9 @@ fn the_private_variables_of_a_class_are_counted_and_placed_in_its_instances() {
 fn a_variable_with_events_or_a_constant_beside_variables_is_refused() {
     // Only a class module may say `WithEvents`.
     let with_events = "Private a As Long\nPrivate WithEvents x As Thing\n";
+    let public_with_events = "Public WithEvents x As Thing\n";
     let constant = "Private a As Long, b As Long\nConst C = 1\n";
-    for text in [with_events, constant] {
+    for text in [with_events, public_with_events, constant] {
         let class = parse_as(ModuleKind::Class, "Class1", text.as_bytes());
         let result = compile_project_with_classes(
             project(vec![class.module()]),

@@ -10,7 +10,7 @@ use vb6_sema::sema::{
     ProjectScope, Qualifier, SemType, TypeName, VbaType,
 };
 
-use crate::variable::NamedTypes;
+use crate::variable::{ClassNames, NamedTypes};
 
 /// One module's name and declarations.
 pub(crate) struct Declarations<'a> {
@@ -28,6 +28,8 @@ pub(crate) struct StandardModules<'a> {
     /// The class modules. What they declare belongs to their instances, so their names stand
     /// for nothing by themselves.
     pub classes: BTreeSet<usize>,
+    /// The classes of the project each module names, by lowercase name.
+    pub class_types: RefCell<Vec<ClassNames>>,
     /// The modules that name a `Type` or `Enum` of a module listed after them.
     pub forward_types: RefCell<BTreeSet<usize>>,
     /// What each module's type names were found to stand for.
@@ -121,6 +123,22 @@ impl StandardModules<'_> {
             self.forward_types.borrow_mut().insert(from);
         }
         decl
+    }
+
+    /// Records that module `from` names a class of the project, if `ty` does.
+    fn class_reference(&self, from: usize, ty: &TypeName) {
+        let Some(&class) = self.classes.iter().find(|&&m| same(self.modules[m].name, &ty.name))
+        else {
+            return;
+        };
+        let name = ty.name.to_lowercase();
+        if ty.qualifier.as_deref().is_none_or(|q| same(q, self.project_name)) {
+            self.class_types.borrow_mut()[from].insert(name, class);
+        } else {
+            // The declaration keeps only the last part of the name, so this could not be
+            // told from the project's class.
+            self.ambiguous_types.borrow_mut().insert((from, name));
+        }
     }
 
     /// Variable or procedure `name` of module `module`, seen from `from`.
@@ -238,7 +256,10 @@ impl ProjectScope for StandardModules<'_> {
                 }
                 NameResolution::External { module, decl }
             }
-            None => NameResolution::Unresolved,
+            None => {
+                self.class_reference(from, ty);
+                NameResolution::Unresolved
+            }
         }
     }
 

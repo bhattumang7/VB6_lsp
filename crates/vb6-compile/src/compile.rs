@@ -18,16 +18,18 @@ use vb6_object::{ObjectBuilder, ObjectError, SectionFlags, SectionId};
 use vb6_sema::frontend::ast::{AstLit, ExprArena, ExprNode, NodeId, NodeSpans, ProcKind, UnOpKind};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{
-    bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, ExternalDecl, VbaType,
+    bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, ExternalClass, ExternalDecl,
+    VbaType,
 };
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
-use crate::class_object::CLASS_STORAGE;
+use crate::class_object::{CLASS_STORAGE, CONSTANT_TABLE};
 use crate::public_variable::{
-    accessors, description, entries as member_entries, member_places, public_type, PublicMember,
+    accessors, description, entries as member_entries, member_places, public_type, ClassTarget,
+    Creation, PublicMember,
 };
 use crate::scope::{Declarations, StandardModules};
-use crate::variable::{Declared, KindError, Kinds, NamedTypes, TypedModule};
+use crate::variable::{ClassNames, Declared, KindError, Kinds, NamedTypes, TypedModule};
 use crate::{
     instance_layout, order_locals, procedure_stub, ClassFacts, ClassIdentity, ClassModule,
     ConstantEntry, ConstantTable, InstanceLayout, LineNumber, ModuleDataRecords, ModuleEntry, ModuleOption, ModuleStatics,
@@ -299,12 +301,33 @@ pub fn compile_project_with_classes(
         .map(|module| encode(module.name, code_page))
         .collect::<Result<Vec<_>, _>>()?;
     let (project_name, _) = code_page.decode_without_bom_handling(&project.facts.name);
-    let (bound, named) = bind_modules(&project_name, &project.modules, checked.keys().copied().collect())?;
+    let Bindings { mut bound, named, classes: class_names } =
+        bind_modules(&project_name, &project.modules, checked.keys().copied().collect())?;
+    // A variable of a class that is declared with a class of the project is held as an object.
+    for (&index, module) in checked.keys().map(|index| (index, &project.modules[*index])) {
+        let types: Vec<u32> = class_references(module.context, &bound[index], &class_names[index])
+            .iter()
+            .filter_map(|reference| match bound[index].module_vars[reference.var_idx].vba_type {
+                VbaType::UserDefined(written) => Some(written),
+                _ => None,
+            })
+            .collect();
+        for written in types {
+            let class = ExternalClass { members: Vec::new() };
+            bound[index].class_field_info.insert(written, class);
+        }
+    }
     let typed: Vec<TypedModule> = bound
         .iter()
         .zip(&project.modules)
         .zip(&named)
-        .map(|((bound, module), named)| TypedModule { bound, context: module.context, named })
+        .zip(&class_names)
+        .map(|(((bound, module), named), classes)| TypedModule {
+            bound,
+            context: module.context,
+            named,
+            classes,
+        })
         .collect();
 
     let mut builder = ObjectBuilder::new(RUNTIME_LIBRARY);
@@ -392,12 +415,19 @@ pub fn compile_project_with_classes(
     Ok(builder.write(file_name, timestamp)?)
 }
 
+/// What binding the project gives, one item per module in each list.
+struct Bindings {
+    bound: Vec<BoundModule>,
+    named: Vec<NamedTypes>,
+    classes: Vec<ClassNames>,
+}
+
 /// Binds every module against the declarations of all of them.
 fn bind_modules(
     project_name: &str,
     modules: &[ModuleSource],
     classes: BTreeSet<usize>,
-) -> Result<(Vec<BoundModule>, Vec<NamedTypes>), CompileError> {
+) -> Result<Bindings, CompileError> {
     let declarations = modules
         .iter()
         .map(|m| Declarations {
@@ -411,6 +441,7 @@ fn bind_modules(
         modules: declarations,
         classes,
         forward_types: Default::default(),
+        class_types: std::cell::RefCell::new(vec![ClassNames::new(); modules.len()]),
         named_types: std::cell::RefCell::new(vec![NamedTypes::new(); modules.len()]),
         ambiguous_types: Default::default(),
     };
@@ -436,7 +467,8 @@ fn bind_modules(
         let (module, name) = (modules[*index].name.to_owned(), name.clone());
         return Err(Unsupported::TypeName { module, name }.into());
     }
-    Ok((bound, scope.named_types.into_inner()))
+    let named = scope.named_types.into_inner();
+    Ok(Bindings { bound, named, classes: scope.class_types.into_inner() })
 }
 
 /// A module's code and the places it has in the object file.
@@ -478,6 +510,9 @@ struct Place<'a> {
     locale: u32,
 }
 
+/// Where the object information counts the classes its variables make.
+const CREATED_CLASSES: std::ops::Range<usize> = 0x2C..0x2E;
+
 fn compile_module(
     builder: &mut ObjectBuilder,
     shared: &mut Shared,
@@ -505,7 +540,17 @@ fn compile_module(
     });
     // The object information comes first in the module's records; the stubs follow it.
     let info = Ref { arena, record: 0, offset: 0 };
-    let constants = constant_table(shared, source, modules, own)?;
+    // The classes that `As New` variables make are the first constants of a class.
+    let references = match own.class {
+        Some(_) => class_references(source.context, bound, typed[index].classes),
+        None => Vec::new(),
+    };
+    let created: Vec<Ref> = references
+        .iter()
+        .filter(|reference| reference.creating)
+        .map(|reference| object_info_of(&modules[reference.class]))
+        .collect();
+    let (constants, creations) = constant_table(shared, source, modules, own, &created)?;
     let (compare_flags, option) = match bound.option_compare {
         CompareMode::Binary => (0, ModuleOption::Neither),
         CompareMode::Text => (COMPARES_TEXT, ModuleOption::TextCompare),
@@ -532,8 +577,20 @@ fn compile_module(
     // A class's variables are in its instances, everything else's in the module's data.
     let (instance, places, size) = match class {
         Some(_) => {
+            let mut creations = creations.iter();
+            let targets = references
+                .iter()
+                .map(|reference| {
+                    let creation = reference.creating.then(|| Creation {
+                        constant: *creations.next().expect("an entry for each creation"),
+                        table: Ref { offset: CONSTANT_TABLE, ..info },
+                    });
+                    let object_info = object_info_of(&modules[reference.class]);
+                    (reference.var_idx, ClassTarget { object_info, creation })
+                })
+                .collect();
             let ClassVariables { layout, places, public } =
-                class_instance(source, bound, typed[index].named, code)?;
+                class_instance(source, bound, typed[index].named, &targets, code)?;
             let size = layout.size;
             (Some((layout, public)), places, size)
         }
@@ -610,7 +667,14 @@ fn compile_module(
             let object = ClassFacts::private_object(info, *creatable, layout, variables, Vec::new());
             let body = Body::PrivateObject(Box::new(object));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
-            class.object_info(object_info, at, entries, [None, None])
+            let mut object_info = class.object_info(object_info, at, entries, [None, None]);
+            let Body::ObjectInfo(facts) = &mut object_info.body else {
+                unreachable!("an object information record");
+            };
+            // How many of the first constants are classes that variables make.
+            let distinct = creations.iter().max().map_or(0, |last| last + 1);
+            facts.data[CREATED_CLASSES].copy_from_slice(&distinct.to_le_bytes());
+            object_info
         }
         _ => object_info,
     };
@@ -636,7 +700,8 @@ fn constant_table(
     source: &ModuleSource,
     modules: &[Laid],
     own: &Laid,
-) -> Result<ConstantTable, CompileError> {
+    created: &[Ref],
+) -> Result<(ConstantTable, Vec<u16>), CompileError> {
     let code = &own.code;
     let mut entries = Vec::with_capacity(code.constants.len());
     for constant in &code.constants {
@@ -661,11 +726,12 @@ fn constant_table(
     }
     // Every use is entered, in code order: the table's capacity depends on the uses.
     let mut table = ConstantTable::new();
+    let creations = created.iter().map(|&class| table.intern(class)).collect();
     for used in code.procs.iter().flat_map(|procedure: &Lowered| &procedure.constants) {
         let index = table.intern(entries[usize::from(used.index)]);
         assert_eq!(index, used.index, "operands are numbered in order of first use");
     }
-    Ok(table)
+    Ok((table, creations))
 }
 
 fn kind(proc: &BoundProc) -> ProcedureKind {
@@ -820,6 +886,44 @@ fn data_places(code: &ModuleCode) -> Vec<(usize, u16)> {
 }
 
 /// The variables of a class.
+/// A `Public` variable of a class that is declared with a class of the project.
+struct ClassReference {
+    var_idx: usize,
+    /// The module of the class it is declared with.
+    class: usize,
+    /// Declared `As New`.
+    creating: bool,
+}
+
+/// The `Public` variables of a class declared with a class of the project, in declaration order.
+fn class_references(
+    context: &ScannerContext,
+    bound: &BoundModule,
+    classes: &ClassNames,
+) -> Vec<ClassReference> {
+    bound
+        .module_vars
+        .iter()
+        .enumerate()
+        .filter(|(_, var)| {
+            var.is_public && var.array_dims.is_none() && var.fixed_string_len.is_none()
+        })
+        .filter_map(|(var_idx, var)| {
+            let VbaType::UserDefined(written) = var.vba_type else {
+                return None;
+            };
+            let written = context.sym_name(written as usize).to_lowercase();
+            let class = *classes.get(&written)?;
+            Some(ClassReference { var_idx, class, creating: var.is_new })
+        })
+        .collect()
+}
+
+/// The object information record of a module.
+fn object_info_of(module: &Laid) -> Ref {
+    Ref { arena: module.arena, record: 0, offset: 0 }
+}
+
 struct ClassVariables {
     layout: InstanceLayout,
     places: Vec<(usize, u16)>,
@@ -834,6 +938,7 @@ fn class_instance(
     source: &ModuleSource,
     bound: &BoundModule,
     named: &NamedTypes,
+    classes: &HashMap<usize, ClassTarget>,
     code: &ModuleCode,
 ) -> Result<ClassVariables, CompileError> {
     let mut declared: Vec<&ModuleVariable> = code.data.variables.iter().collect();
@@ -843,10 +948,19 @@ fn class_instance(
         .map(|v| {
             let var = &bound.module_vars[v.var_idx];
             if !var.is_public {
-                return Ok(None);
+                // Only `Public` variables of a class are compiled with a class type.
+                return match var.vba_type {
+                    VbaType::UserDefined(written) if bound.class_field_info.contains_key(&written) => {
+                        Err(Unsupported::ClassMember { module: source.name.to_owned() }.into())
+                    }
+                    _ => Ok(None),
+                };
             }
             let fixed = var.array_dims.is_some() || var.fixed_string_len.is_some();
             let name = source.context.sym_name(var.sym_id as usize);
+            if let Some(&class) = classes.get(&v.var_idx) {
+                return Ok(Some((name, class.public_type(), Some(class))));
+            }
             let ty = match var.vba_type {
                 VbaType::UserDefined(written) if !bound.class_field_info.contains_key(&written) => {
                     let written = source.context.sym_name(written as usize).to_lowercase();
@@ -857,7 +971,7 @@ fn class_instance(
                 }
                 _ => &var.vba_type,
             };
-            public_type(ty).filter(|_| !fixed).map(|ty| Some((name, ty))).ok_or_else(|| {
+            public_type(ty).filter(|_| !fixed).map(|ty| Some((name, ty, None))).ok_or_else(|| {
                 let (module, name) = (source.name.to_owned(), name.to_owned());
                 CompileError::from(Unsupported::PublicClassVariable { module, name })
             })
@@ -887,7 +1001,9 @@ fn class_instance(
         .map(|(position, (public, &(_, offset)))| {
             // The variables fit in an instance, so their positions fit.
             let position = position as u16;
-            public.map(|(name, ty)| PublicMember { name: name.to_owned(), ty, position, offset })
+            public.map(|(name, ty, class)| {
+                PublicMember { name: name.to_owned(), ty, position, offset, class }
+            })
         })
         .collect();
     Ok(ClassVariables { layout, places, public })

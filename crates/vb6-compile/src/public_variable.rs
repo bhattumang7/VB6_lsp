@@ -19,6 +19,16 @@ const STUBS_START: u32 = 8;
 const RECORD_EXTRA: u32 = 9;
 /// The length of each stub of a variable that is not of a class or record type.
 const STUB_LEN: u32 = 15;
+/// The length of each stub of a variable declared `As New`, which also names the class.
+const CREATING_STUB_LEN: u32 = 26;
+/// Automation types of a variable that holds an instance of a class of the project.
+const DISPATCH: u16 = 9;
+const CREATING: u16 = 10;
+/// The type element of a class of the project, which a pointer to the class follows.
+const CLASS_ELEMENT: u8 = 0x13;
+/// Where the element starts in a description, and where the pointer of a class element is.
+const ELEMENT: usize = 0x18;
+const CLASS_POINTER: usize = 0x1C;
 
 /// A type a `Public` variable can be described with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +59,32 @@ pub fn public_type(ty: &VbaType) -> Option<PublicType> {
     Some(PublicType { automation, element })
 }
 
+/// The class a `Public` variable is declared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassTarget {
+    /// The object information of that class.
+    pub object_info: Ref,
+    /// Set for `As New`.
+    pub creation: Option<Creation>,
+}
+
+/// What the stubs of an `As New` variable give the runtime to make the instance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Creation {
+    /// The entry naming the class in the constant table of the declaring class.
+    pub constant: u16,
+    /// That constant table.
+    pub table: Ref,
+}
+
+impl ClassTarget {
+    /// The type of a variable declared with this class.
+    pub fn public_type(&self) -> PublicType {
+        let automation = if self.creation.is_some() { CREATING } else { DISPATCH };
+        PublicType { automation, element: CLASS_ELEMENT }
+    }
+}
+
 /// One `Public` variable of a class.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicMember {
@@ -58,6 +94,9 @@ pub struct PublicMember {
     pub position: u16,
     /// The variable's offset in an instance.
     pub offset: u16,
+    /// Set when the variable is declared with a class of the project; `ty` is then
+    /// [`ClassTarget::public_type`].
+    pub class: Option<ClassTarget>,
 }
 
 /// The number a `Public` variable is known by, and where its functions start in the class's
@@ -76,7 +115,11 @@ pub fn member_places(members: &[PublicMember]) -> Vec<MemberPlace> {
         .map(|member| VariableDeclaration {
             name: member.name.clone(),
             visibility: Visibility::Public,
-            ty: TypeDesc::Simple(member.ty.automation),
+            // `As New` changes how the variable is made, not the functions it has.
+            ty: TypeDesc::Simple(match member.ty.automation {
+                CREATING => DISPATCH,
+                automation => automation,
+            }),
             with_events: false,
             attributes: Attributes::default(),
         })
@@ -100,30 +143,41 @@ pub fn description(member: &PublicMember, place: MemberPlace, name: Ref) -> Vari
     data[0x10..0x12].copy_from_slice(&PUBLIC.to_le_bytes());
     data[0x12..0x14].copy_from_slice(&place.slot.to_le_bytes());
     data[0x14..0x18].copy_from_slice(&u32::from(member.offset).to_le_bytes());
-    data[0x18] = member.ty.element;
-    Variable { data, link_00: Some(name), link_04: None, element_links: BTreeMap::new(), text: None }
+    data[ELEMENT] = member.ty.element;
+    let mut element_links = BTreeMap::new();
+    if let Some(class) = member.class {
+        data.resize(CLASS_POINTER + 4, 0);
+        element_links.insert(CLASS_POINTER as u32, class.object_info);
+    }
+    Variable { data, link_00: Some(name), link_04: None, element_links, text: None }
 }
 
 /// How many stubs, and so function table entries, a variable of `ty` has: one to read it, one
-/// to assign it and, for an `Object` or a `Variant`, one to `Set` it.
+/// to assign it and, for an object or a `Variant`, one to `Set` it.
 fn stubs(ty: PublicType) -> u32 {
-    if matches!(ty.automation, 9 | 12) { 3 } else { 2 }
+    if matches!(ty.automation, DISPATCH | CREATING | 12) { 3 } else { 2 }
+}
+
+fn stub_len(ty: PublicType) -> u32 {
+    if ty.automation == CREATING { CREATING_STUB_LEN } else { STUB_LEN }
 }
 
 /// The record holding the stubs of `member`.
 pub fn accessors(member: &PublicMember) -> Record {
+    let creation = member.class.and_then(|class| class.creation);
     let body = Body::Accessors(Accessors {
-        len: stubs(member.ty) * STUB_LEN + RECORD_EXTRA,
+        len: stubs(member.ty) * stub_len(member.ty) + RECORD_EXTRA,
         offset: member.offset,
         type_code: member.ty.automation,
-        extra: 0,
-        constants: None,
+        extra: creation.map_or(0, |creation| creation.constant),
+        constants: creation.map(|creation| creation.table),
     });
     Record { name: None, body }
 }
 
 /// The function table entries of `member`, whose stubs are in the record at `record`.
-pub fn entries(member: &PublicMember, record: Ref) -> impl Iterator<Item = Ref> {
-    (0..stubs(member.ty))
-        .map(move |stub| Ref { offset: STUBS_START + stub * STUB_LEN, ..record })
+pub fn entries(member: &PublicMember, record: Ref) -> impl Iterator<Item = Ref> + use<> {
+    let (count, len) = (stubs(member.ty), stub_len(member.ty));
+    (0..count)
+        .map(move |stub| Ref { offset: STUBS_START + stub * len, ..record })
 }
