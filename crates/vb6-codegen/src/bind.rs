@@ -32,6 +32,7 @@
 
 use std::collections::HashMap;
 
+use crate::module_data::DataBlock;
 use crate::node::{NodeArena, NodeRef};
 
 /// A 10-byte per-slot descriptor. Only the fields the codegen path reads are
@@ -194,6 +195,8 @@ pub struct LocalVar {
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeclError {
     AlreadyDeclared,
+    /// The module data passes the 64 KB limit.
+    DataTooLarge,
 }
 
 /// A `Type...End Type` (UDT) local's frame binding: the struct's own base
@@ -603,17 +606,15 @@ pub struct GlobalVar {
     /// Module-object descriptor word assigned by the compiled form: `0x0008` for the
     /// first (and typically only) module in a single-module project.
     pub module_desc: u16,
-    /// Byte offset of this variable within the module's global data block.
-    /// The first declared global starts at 0; each subsequent global advances
-    /// by the variable's frame size (4 bytes for Integer/Long/Single/Object,
-    /// 8 bytes for Double/Currency).
+    /// Byte offset of this variable within the module's global data block: the
+    /// next multiple of its size, or of four for larger types.
     pub field_offset: u16,
 }
 
 /// Module-level global variable frame allocator.
 ///
 /// Assigns each declared global variable a `field_offset` within the module's
-/// data block, starting at 0 and incrementing by the type's frame size.
+/// data block, starting at 0, in declaration order.
 ///
 /// # Example
 /// ```
@@ -627,14 +628,14 @@ pub struct GlobalVar {
 #[derive(Debug)]
 pub struct GlobalFrame {
     module_desc: u16,
-    cursor: u16,
+    block: DataBlock,
     vars: HashMap<String, GlobalVar>,
 }
 
 impl GlobalFrame {
     /// Create a new global frame for the module with the given descriptor word.
     pub fn new(module_desc: u16) -> Self {
-        Self { module_desc, cursor: 0, vars: HashMap::new() }
+        Self { module_desc, block: DataBlock::default(), vars: HashMap::new() }
     }
 
     /// Declare a named module-level global.  Returns `Err(DeclError::AlreadyDeclared)`
@@ -647,21 +648,15 @@ impl GlobalFrame {
         if self.vars.contains_key(name) {
             return Err(DeclError::AlreadyDeclared);
         }
-        let var = self.alloc(type_ctx);
+        let var = self.alloc(type_ctx)?;
         self.vars.insert(name.to_string(), var);
         Ok(var)
     }
 
-    /// Allocate a global slot by declaration index (anonymous).  Used when
-    /// globals are identified by index rather than by name.
-    pub fn declare_anon_global(&mut self, type_ctx: usize) -> GlobalVar {
-        self.alloc(type_ctx)
-    }
-
-    fn alloc(&mut self, type_ctx: usize) -> GlobalVar {
-        let offset = self.cursor;
-        self.cursor += frame_size_of_ctx(type_ctx) as u16;
-        GlobalVar { type_ctx, module_desc: self.module_desc, field_offset: offset }
+    fn alloc(&mut self, type_ctx: usize) -> Result<GlobalVar, DeclError> {
+        let size = frame_size_of_ctx(type_ctx) as u32;
+        let offset = self.block.place_sized(size).map_err(|_| DeclError::DataTooLarge)?;
+        Ok(GlobalVar { type_ctx, module_desc: self.module_desc, field_offset: offset })
     }
 
     /// Resolve a declared global name to its `GlobalVar`.

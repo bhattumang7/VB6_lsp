@@ -578,9 +578,8 @@ fn emit_target_store(
         }
         NameResolution::ModuleVar(idx) => {
             let ty = ctx.global_type(*idx);
-            let slot = &ctx.global_slots[*idx];
             let sctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
-            emitter.emit_global_store(sctx, slot.module_desc, slot.field_offset);
+            emitter.emit_global_store(sctx, ctx.module_desc, ctx.global_offset(*idx)?);
         }
         res if super::expr::is_project_level(res) => return Err(LowerError::UnsupportedNode),
         _ => return Err(LowerError::Unresolved),

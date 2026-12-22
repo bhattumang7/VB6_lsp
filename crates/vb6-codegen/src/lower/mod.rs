@@ -20,14 +20,16 @@ use vb6_sema::sema::{
 use vb6_syntax::frontend::ast::{ExprArena, ExprNode, AstLit, BinOpKind, UnOpKind, DoKind, ExitKind, FileIoKind, LabelRef, OnErrorKind, ResumeTarget};
 use vb6_syntax::support::arena::NodeId;
 
-use crate::bind::{GlobalFrame, GlobalVar, LocalVar, ParamVar, ProcFrame, UdtLocal};
+use crate::bind::{LocalVar, ParamVar, ProcFrame, UdtLocal};
 use crate::constants::{Code, Constant, ConstantTable, ConstantUse};
 use crate::bridge::{load_store_ctx, param_frame_from_types, type_ctx, UnsupportedType};
 use crate::emit::Emitter;
+use crate::module_data::DataBlock;
 use crate::node::{NodeArena, NodeRef};
 use crate::tables::RT_STORE_BY_CTX;
 
 mod assign;
+mod data;
 mod decl;
 mod expr;
 mod file_io;
@@ -38,6 +40,7 @@ mod stmt;
 
 use decl::*;
 use stmt::*;
+pub use data::{ModuleData, ModuleVariable, StaticData, StaticVariable};
 pub use frame::{FrameInfo, FrameVariable, LineLabel, ProcedureFrame};
 
 /// Errors that can arise while lowering a proc.
@@ -54,6 +57,9 @@ pub enum LowerError {
     ProcIndexOutOfRange,
     /// The procedure does not fit the 16-bit offsets of its descriptor.
     ProcedureTooLarge,
+    /// Module or static data, a record or an in-place array passes the
+    /// 64 KB limit.
+    DataTooLarge,
     /// A numeric line label outside the range of line numbers.
     LineNumberOutOfRange,
 }
@@ -136,21 +142,6 @@ fn is_comparison_op(op: BinOpKind) -> bool {
     )
 }
 
-/// Allocate global slots from module-level variable types in declaration order.
-/// Mirrors [`frame_from_local_types`] for the global data block.
-pub fn global_frame_from_types(
-    types: &[VbaType],
-    module_desc: u16,
-) -> Result<Vec<GlobalVar>, UnsupportedType> {
-    let mut frame = GlobalFrame::new(module_desc);
-    let mut out = Vec::with_capacity(types.len());
-    for ty in types {
-        let ctx = type_ctx(ty).ok_or(UnsupportedType)?;
-        out.push(frame.declare_anon_global(ctx));
-    }
-    Ok(out)
-}
-
 /// Count the number of For loops directly or indirectly in an AST subtree.
 /// Each For loop needs 2 hidden Long slots in the frame.
 fn count_for_loops(node_id: NodeId, expr_arena: &ExprArena) -> usize {
@@ -195,6 +186,10 @@ pub struct ModuleCode {
     pub procs: Vec<ProcCode>,
     /// The frame of each procedure, parallel to `procs`.
     pub frames: Vec<ProcedureFrame>,
+    /// Where the module-level variables live.
+    pub data: ModuleData,
+    /// Where the `Static` locals of all procedures live.
+    pub statics: StaticData,
 }
 
 /// The p-code of one procedure.
@@ -228,7 +223,9 @@ pub fn lower_module_with_classes(
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<ModuleCode, LowerError> {
     let mut table = ConstantTable::default();
-    let mut static_base: u16 = 0;
+    let data = data::module_data(module, expr_arena)?;
+    let mut static_block = DataBlock::default();
+    let mut statics = Vec::new();
     let mut procs = Vec::with_capacity(module.procs.len());
     let mut frames = Vec::with_capacity(module.procs.len());
     for idx in 0..module.procs.len() {
@@ -240,13 +237,15 @@ pub fn lower_module_with_classes(
             frames.push(ProcedureFrame::External);
             continue;
         }
-        let body = lower_body(module, idx, expr_arena, module_desc, static_base)?;
-        static_base = body.static_cursor;
+        let body = lower_body(module, idx, expr_arena, module_desc, static_block)?;
+        static_block = body.static_block;
+        statics.extend(body.statics);
         frames.push(body.frame);
         let (code, constants) = table.number(body.code);
         procs.push(ProcCode { code, constants });
     }
-    Ok(ModuleCode { constants: table.into_entries(), procs, frames })
+    let statics = StaticData { variables: statics, size: static_block.size() };
+    Ok(ModuleCode { constants: table.into_entries(), procs, frames, data, statics })
 }
 
 /// Lower one procedure as if it were the only one of its module: its constant
@@ -270,14 +269,15 @@ pub fn lower_proc_with_classes(
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<Vec<u8>, LowerError> {
-    let body = lower_body(module, proc_idx, expr_arena, module_desc, 0)?;
+    let body = lower_body(module, proc_idx, expr_arena, module_desc, DataBlock::default())?;
     Ok(ConstantTable::default().number(body.code).0)
 }
 
 struct LoweredBody {
     code: Code,
-    /// The static-block cursor after the procedure's `Static` locals.
-    static_cursor: u16,
+    /// The static block after the procedure's `Static` locals.
+    static_block: DataBlock,
+    statics: Vec<StaticVariable>,
     frame: ProcedureFrame,
 }
 
@@ -295,7 +295,7 @@ fn lower_body(
     proc_idx: usize,
     expr_arena: &ExprArena,
     module_desc: u16,
-    static_base: u16,
+    static_block: DataBlock,
 ) -> Result<LoweredBody, LowerError> {
     let proc = module.procs.get(proc_idx).ok_or(LowerError::ProcIndexOutOfRange)?;
 
@@ -307,8 +307,8 @@ fn lower_body(
     // `local_idx` still maps directly. For-loop hidden slots and Select-subject
     // temps are declared on the same frame, after the user locals.
     let mut frame = ProcFrame::new();
-    let LocalLayout { slots: mut local_slots, udts, classes, static_offsets, static_cursor } =
-        layout_user_locals(module, proc, &mut frame, static_base)?;
+    let LocalLayout { slots: mut local_slots, udts, classes, static_offsets, statics, static_block } =
+        layout_user_locals(module, proc_idx, expr_arena, &mut frame, static_block)?;
     let locals = frame::frame_variables(proc, &local_slots, &udts);
     let locals_low = frame.low();
 
@@ -373,11 +373,12 @@ fn lower_body(
     }
     let param_types: Vec<VbaType> = proc.params.iter().map(|p| p.vba_type.clone()).collect();
     let param_byref: Vec<bool> = proc.params.iter().map(|p| !p.flags.by_val).collect();
-    let global_types: Vec<VbaType> =
-        module.module_vars.iter().map(|v| v.vba_type.clone()).collect();
 
     let (param_slots, parameters_end) = param_frame_from_types(&param_types, &param_byref)?;
-    let global_slots = global_frame_from_types(&global_types, module_desc)?;
+    let mut global_offsets = vec![None; module.module_vars.len()];
+    for variable in data::module_data(module, expr_arena)?.variables {
+        global_offsets[variable.var_idx] = Some(variable.offset);
+    }
 
     let frame_low = frame.low();
     let unlisted_temporaries = frame_low != locals_low;
@@ -389,7 +390,7 @@ fn lower_body(
         local_udts: udts,
         local_classes: classes,
         param_slots,
-        global_slots,
+        global_offsets,
         user_local_count,
         for_next_pair: Cell::new(0),
         select_base,
@@ -449,7 +450,7 @@ fn lower_body(
             wide_operands: Vec::new(),
         },
     )?;
-    Ok(LoweredBody { code: out, static_cursor, frame })
+    Ok(LoweredBody { code: out, static_block, statics, frame })
 }
 
 /// A statement marker whose 1-byte operand is the distance to the next one.
@@ -514,8 +515,9 @@ struct LocalLayout {
     /// Byte offset of each local within the static block (meaningful only for
     /// static locals).
     static_offsets: Vec<u16>,
-    /// The static-block cursor after the last static local.
-    static_cursor: u16,
+    statics: Vec<StaticVariable>,
+    /// The static block after the last static local.
+    static_block: DataBlock,
 }
 
 /// One local's binding: its frame slot plus the optional UDT / class binding.
@@ -524,32 +526,44 @@ type LocalBinding = (LocalVar, Option<UdtLocal>, Option<ExternalClass>);
 /// An index-aligned slot for a local that owns no frame storage of its own.
 const PLACEHOLDER_SLOT: LocalVar = LocalVar { type_ctx: 0, frame_offset: 0 };
 
-/// Lay out every user-declared local. Static locals live in a per-procedure
-/// static block (not the frame): each is assigned a byte offset within that
-/// block, packed by type size in declaration order.
+/// Lay out every user-declared local. Static locals live in the module's static
+/// block, not in the frame.
 fn layout_user_locals(
     module: &BoundModule,
-    proc: &BoundProc,
+    proc_idx: usize,
+    expr_arena: &ExprArena,
     frame: &mut ProcFrame,
-    static_base: u16,
+    static_block: DataBlock,
 ) -> Result<LocalLayout, LowerError> {
+    let proc = &module.procs[proc_idx];
     let n = proc.locals.len();
     let mut layout = LocalLayout {
         slots: Vec::with_capacity(n),
         udts: Vec::with_capacity(n),
         classes: Vec::with_capacity(n),
         static_offsets: Vec::with_capacity(n),
-        static_cursor: static_base,
+        statics: Vec::new(),
+        static_block,
     };
-    for v in &proc.locals {
+    for (local_idx, v) in proc.locals.iter().enumerate() {
         let (slot, udt, class) = if v.is_static {
-            // The static block has no layout for records, objects of a class
-            // or arrays yet.
-            if matches!(v.vba_type, VbaType::UserDefined(_) | VbaType::Array(_)) {
+            // Access to static records, class references, arrays and
+            // fixed-length strings is not lowered.
+            if matches!(v.vba_type, VbaType::UserDefined(_) | VbaType::Array(_))
+                || v.fixed_string_len.is_some()
+            {
                 return Err(LowerError::UnsupportedType);
             }
-            layout.static_offsets.push(layout.static_cursor);
-            layout.static_cursor += static_var_size(&v.vba_type);
+            let kind = data::variable_kind(module, expr_arena, v)?;
+            let offset = layout.static_block.place(&kind)?;
+            layout.static_offsets.push(offset);
+            layout.statics.push(StaticVariable {
+                proc_idx,
+                local_idx,
+                sym_id: v.sym_id,
+                offset,
+                kind,
+            });
             // No frame slot: a placeholder keeps local_idx aligned.
             (PLACEHOLDER_SLOT, None, None)
         } else {
@@ -654,7 +668,8 @@ struct LowerCtx<'m> {
     /// for every non-class local).
     local_classes: Vec<Option<ExternalClass>>,
     param_slots: Vec<ParamVar>,
-    global_slots: Vec<GlobalVar>,
+    /// Data offset of each module variable; `None` for a `Const`.
+    global_offsets: Vec<Option<u16>>,
     /// Number of user-declared locals (hidden For-loop slots come after).
     user_local_count: usize,
     /// Which hidden-slot pair the next For loop should use.
@@ -740,6 +755,11 @@ impl<'m> LowerCtx<'m> {
     fn param_type(&self, idx: usize) -> &VbaType {
         &self.proc.params[idx].vba_type
     }
+    /// The data offset of a module variable.
+    fn global_offset(&self, idx: usize) -> Result<u16, LowerError> {
+        self.global_offsets[idx].ok_or(LowerError::Unresolved)
+    }
+
     fn global_type(&self, idx: usize) -> &VbaType {
         &self.module.module_vars[idx].vba_type
     }

@@ -33,6 +33,7 @@ pub mod decl;
 pub mod emit;
 pub mod heap;
 pub mod lower;
+pub mod module_data;
 pub mod node;
 pub mod proc_binder;
 pub mod resolver;
@@ -47,8 +48,8 @@ pub use emit::{Emitter, RefDescriptor, SymbolContext};
 pub use heap::{HeapContext, NIL};
 pub use lower::{
     lower_proc, lower_proc_with_classes, lower_module, lower_module_with_classes,
-    global_frame_from_types, FrameInfo, FrameVariable, LineLabel, LowerError, ModuleCode, ProcCode,
-    ProcedureFrame,
+    FrameInfo, FrameVariable, LineLabel, LowerError, ModuleCode, ProcCode,
+    ProcedureFrame, ModuleData, ModuleVariable, StaticData, StaticVariable,
 };
 pub use node::{NodeArena, NodeRef, RawNode};
 pub use proc_binder::ProcBinder;

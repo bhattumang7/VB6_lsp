@@ -297,10 +297,9 @@ fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Res
             out.extend_from_slice(&slot.frame_offset.to_le_bytes());
         }
         NameResolution::ModuleVar(idx) => {
-            let slot = &ctx.global_slots[*idx];
             out.push(0x07);
-            out.extend_from_slice(&slot.module_desc.to_le_bytes());
-            out.extend_from_slice(&slot.field_offset.to_le_bytes());
+            out.extend_from_slice(&ctx.module_desc.to_le_bytes());
+            out.extend_from_slice(&ctx.global_offset(*idx)?.to_le_bytes());
         }
         _ => return Err(LowerError::UnsupportedNode),
     }

@@ -462,18 +462,14 @@ fn lower_module_var_ref(
 ) -> Result<NodeRef, LowerError> {
     // A module-level `Const` is folded to its literal value at the use
     // site, exactly like a procedure-level `Const` — it has no real storage,
-    // just a wasted (but harmless) global-frame slot from the generic
-    // module-var allocation, which does not distinguish const from
-    // non-const declarations: a module-level `Const` has no storage and must not
-    // be read as a global variable.
+    // and has no storage.
     let mv = &ctx.module.module_vars[idx];
     if mv.is_const {
         return fold_const_ref(mv, arena);
     }
     let ty = ctx.global_type(idx);
-    let slot = &ctx.global_slots[idx];
     let lctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
-    Ok(build_global_load_node(arena, lctx, slot.module_desc, slot.field_offset))
+    Ok(build_global_load_node(arena, lctx, ctx.module_desc, ctx.global_offset(idx)?))
 }
 
 /// True for the resolution kinds that name something outside the module's own
