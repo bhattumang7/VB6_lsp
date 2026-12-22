@@ -9,10 +9,12 @@ mod names;
 mod object_info;
 mod procedure;
 mod project_tables;
+mod scope;
 mod stubs;
+mod variable;
 
 pub use compile::{compile_project, CompileError, ModuleSource, ProjectSource, Unsupported};
-pub use constants::ConstantTable;
+pub use constants::{ConstantEntry, ConstantTable};
 pub use literals::StringLiterals;
 pub use local_order::order_locals;
 pub use module_data::ModuleDataRecords;

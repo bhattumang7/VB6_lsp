@@ -202,8 +202,19 @@ fn an_in_frame_array_needs_an_entry_only_for_elements_to_release() {
 fn an_array_without_a_header_takes_the_short_entry() {
     let kind = ArrayType { no_header: true, ..array(SlotKind::Text, Vec::new()) };
     let (table, links) = one_array(kind);
-    assert_eq!(table, words(&[0x16, 0, 0, 1, 0, 0, 0xFF60, 0x105, 0, 0, 0]));
+    assert_eq!(table, words(&[0x16, 0, 0, 1, 0, 0, 0xFF60, 0x105, 0, 0, 1]));
     assert!(links.is_empty());
+}
+
+#[test]
+fn records_without_a_header_take_the_long_entry_and_link_their_layout() {
+    let element = record(true, false, false);
+    let kind = ArrayType { no_header: true, ..array(element, Vec::new()) };
+    let (table, links) = one_array(kind);
+    let mut expected = words(&[0x2C, 0, 0, 1, 0, 0, 0xFF60, 0x105, 0, 0, 0x29]);
+    expected.resize(0x2C, 0);
+    assert_eq!(table, expected);
+    assert_eq!(links, BTreeMap::from([(0x0C + 0x0C, to(5))]));
 }
 
 #[test]

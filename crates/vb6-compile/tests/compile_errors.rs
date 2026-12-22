@@ -30,12 +30,6 @@ fn a_declare_statement() {
 }
 
 #[test]
-fn a_module_that_compares_text() {
-    let source = parse("Module1", "Option Compare Text\n");
-    assert_eq!(unsupported(refused(&source, |_| {})), Unsupported::TextCompare { module: module() });
-}
-
-#[test]
 fn a_module_that_states_binary_comparison_compiles_like_one_that_does_not() {
     let stated = parse("Module1", "Option Compare Binary\nSub S()\nEnd Sub\n");
     let silent = parse("Module1", "Sub S()\nEnd Sub\n");
@@ -44,23 +38,9 @@ fn a_module_that_states_binary_comparison_compiles_like_one_that_does_not() {
 }
 
 #[test]
-fn a_function() {
-    let source = parse("Module1", "Function F() As Long\nEnd Function\n");
-    let expected = Unsupported::Result { module: module(), procedure: "F".to_owned() };
-    assert_eq!(unsupported(refused(&source, |_| {})), expected);
-}
-
-#[test]
 fn a_procedure_with_temporaries() {
     let source = parse("Module1", "Sub S()\n    Dim i As Long\n    For i = 1 To 2\n    Next\nEnd Sub\n");
     let expected = Unsupported::Temporaries { module: module(), procedure: "S".to_owned() };
-    assert_eq!(unsupported(refused(&source, |_| {})), expected);
-}
-
-#[test]
-fn an_array_local() {
-    let source = parse("Module1", "Sub S()\n    Dim a(3) As Long\nEnd Sub\n");
-    let expected = Unsupported::VariableType { module: module(), vba_type: source.bound.procs[0].locals[0].vba_type.clone() };
     assert_eq!(unsupported(refused(&source, |_| {})), expected);
 }
 
@@ -91,6 +71,23 @@ fn a_call_into_another_module() {
     let source = parse("Module1", "Sub S()\n    Elsewhere\nEnd Sub\n");
     match refused(&source, |_| {}) {
         CompileError::Lower { module, .. } => assert_eq!(module, "Module1"),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_frame_past_its_limit() {
+    let source = parse(
+        "Module1",
+        "Sub S()\n    Dim t As String * 20000\n    Dim u As String * 20000\nEnd Sub\n",
+    );
+    let expected = source.bound().diagnostics.items().to_vec();
+    assert_eq!(expected.len(), 1);
+    match refused(&source, |_| {}) {
+        CompileError::Binding { module, diagnostics } => {
+            assert_eq!(module, "Module1");
+            assert_eq!(diagnostics, expected);
+        }
         other => panic!("{other:?}"),
     }
 }

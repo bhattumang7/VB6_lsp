@@ -1,11 +1,11 @@
 //! A project of standard modules, from its bound modules to the bytes of its object file.
 
+use std::collections::HashMap;
 use std::fmt;
 
 use encoding_rs::Encoding;
-use vb6_codegen::module_data::DataKind;
 use vb6_codegen::{
-    lower_module, Constant as Operand, FrameInfo, FrameVariable, LowerError, ModuleCode,
+    lower_module_in_project, Constant as Operand, FrameInfo, FrameVariable, LowerError, ModuleCode,
     ModuleVariable, ProcCode as Lowered, ProcedureFrame,
 };
 use vb6_image::{
@@ -13,14 +13,17 @@ use vb6_image::{
     PROJECT_HEADER_LEN,
 };
 use vb6_object::{ObjectBuilder, ObjectError, SectionFlags, SectionId};
-use vb6_sema::frontend::ast::{ExprArena, ExprNode, NodeId, ProcKind};
+use vb6_sema::frontend::ast::{ExprArena, NodeId, NodeSpans, ProcKind};
 use vb6_sema::frontend::scanner::ScannerContext;
-use vb6_sema::sema::{BoundModule, BoundProc, VbaType};
+use vb6_sema::sema::{bind, bind_in_project, BoundModule, BoundProc, CompareMode, VbaType};
+use vb6_syntax::frontend::diagnostics::Diagnostic;
 
+use crate::scope::{Declarations, StandardModules};
+use crate::variable::{slot_kind, Declared, KindError};
 use crate::{
-    order_locals, procedure_stub, ConstantTable, LineNumber, ModuleDataRecords, ModuleEntry,
-    ModuleOption, Procedure, ProcedureError, ProcedureKind, ProjectFacts, ProjectTables, Slot,
-    SlotKind, StandardModule, StringLiterals,
+    order_locals, procedure_stub, ConstantEntry, ConstantTable, LineNumber, ModuleDataRecords,
+    ModuleEntry, ModuleOption, Procedure, ProcedureError, ProcedureKind, ProjectFacts,
+    ProjectTables, Slot, SlotKind, StandardModule, StringLiterals,
 };
 
 const RUNTIME_LIBRARY: &[u8] = b"MSVBVM60.DLL";
@@ -34,18 +37,23 @@ const MODULE_STORAGE: u32 = 8;
 const UNINITIALIZED_SIZE: std::ops::Range<usize> = 0x14..0x18;
 /// The flag of a procedure descriptor that the object information counts.
 const COUNTED_PROCEDURE: u16 = 8;
-/// The longest `String * n` that is certain to be stored in place with nothing to release.
-const LONGEST_PLAIN_FIXED_STRING: u16 = 64;
+/// The word the code of a module puts before the offset of one of the module's own variables.
+const OWN_DATA_WORD: u16 = 8;
+/// The descriptor flags of `Option Compare Text` and `Option Compare Database`.
+const COMPARES_TEXT: u16 = 2;
+const COMPARES_DATABASE: u16 = 4;
 
-/// One standard module and what the project says about it. The names in `bound` are those of
-/// `context`, and its expression nodes are those of `arena`.
+/// One parsed standard module and what the project says about it. The symbols are those of
+/// `context`, and the nodes those of `arena`.
 pub struct ModuleSource<'a> {
     pub name: &'a str,
-    pub bound: &'a BoundModule,
-    pub arena: &'a ExprArena,
     pub context: &'a ScannerContext,
-    /// The word the module's code addresses the module's data through.
-    pub descriptor_word: u16,
+    pub arena: &'a ExprArena,
+    /// The module's top-level nodes.
+    pub top: &'a [NodeId],
+    pub spans: &'a NodeSpans,
+    /// Which declarations are written `Public` or `Private`, by symbol.
+    pub visibility: &'a HashMap<u32, bool>,
     pub method_count: u32,
 }
 
@@ -66,14 +74,12 @@ pub struct ProjectSource<'a> {
 pub enum Unsupported {
     /// A `Declare` statement.
     Declare { module: String },
-    /// A `Function` or `Property Get`.
-    Result { module: String, procedure: String },
     /// A procedure whose frame holds temporaries.
     Temporaries { module: String, procedure: String },
     /// A variable of a type whose frame or data entry cannot be described.
     VariableType { module: String, vba_type: VbaType },
-    /// `Option Compare Text`: there is no code for text comparison.
-    TextCompare { module: String },
+    /// A fixed-size array whose elements take more than the language allows.
+    ArrayTooLarge { module: String },
     /// A `Static` local.
     Static { module: String },
     /// A constant of a kind there is no record for.
@@ -84,7 +90,15 @@ pub enum Unsupported {
 
 #[derive(Debug)]
 pub enum CompileError {
-    Lower { module: String, error: LowerError },
+    /// The module's names do not bind.
+    Binding {
+        module: String,
+        diagnostics: Vec<Diagnostic>,
+    },
+    Lower {
+        module: String,
+        error: LowerError,
+    },
     Unsupported(Unsupported),
     Procedure(ProcedureError),
     Image(ImageError),
@@ -94,6 +108,9 @@ pub enum CompileError {
 impl fmt::Display for CompileError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            CompileError::Binding { module, diagnostics } => {
+                write!(f, "{module}: {diagnostics:?}")
+            }
             CompileError::Lower { module, error } => write!(f, "{module}: {error:?}"),
             CompileError::Unsupported(part) => write!(f, "not supported: {part:?}"),
             CompileError::Procedure(error) => error.fmt(f),
@@ -137,30 +154,6 @@ fn encode(name: &str, code_page: &'static Encoding) -> Result<Vec<u8>, CompileEr
     Ok(bytes.into_owned())
 }
 
-/// What releasing a variable of a type takes, as far as the type alone says.
-fn slot_kind(vba_type: &VbaType, fixed_length: Option<u16>, array: bool) -> Option<SlotKind> {
-    if array {
-        return None;
-    }
-    if let Some(length) = fixed_length {
-        return (length <= LONGEST_PLAIN_FIXED_STRING).then_some(SlotKind::Plain);
-    }
-    match vba_type {
-        VbaType::Byte
-        | VbaType::Boolean
-        | VbaType::Integer
-        | VbaType::Long
-        | VbaType::Single
-        | VbaType::Double
-        | VbaType::Currency
-        | VbaType::Date => Some(SlotKind::Plain),
-        VbaType::String => Some(SlotKind::Text),
-        VbaType::Variant => Some(SlotKind::Variant),
-        VbaType::Object => Some(SlotKind::Object),
-        VbaType::Decimal | VbaType::Any | VbaType::UserDefined(_) | VbaType::Array(_) => None,
-    }
-}
-
 /// The entry of a variable of a standard module or of one of its procedures, which has no
 /// member number.
 fn slot(offset: i16, kind: SlotKind) -> Slot {
@@ -193,6 +186,8 @@ pub fn compile_project(
         .iter()
         .map(|module| encode(module.name, code_page))
         .collect::<Result<Vec<_>, _>>()?;
+    let (project_name, _) = code_page.decode_without_bom_handling(&project.facts.name);
+    let bound = bind_modules(&project_name, &project.modules)?;
 
     let mut builder = ObjectBuilder::new(RUNTIME_LIBRARY);
     builder.set_code_page(code_page);
@@ -208,6 +203,24 @@ pub fn compile_project(
         data: ModuleDataRecords::new(first),
     };
 
+    let standard: Vec<Option<&BoundModule>> = bound.iter().map(Some).collect();
+    // Every module's code and storage is known before any module's records are made, since a
+    // module's constants point into the others.
+    let mut lowered = Vec::new();
+    for (index, module) in project.modules.iter().enumerate() {
+        let code = lower_module_in_project(&standard, index, module.arena, OWN_DATA_WORD)
+            .map_err(|error| CompileError::Lower { module: module.name.to_owned(), error })?;
+        if code.statics.size != 0 {
+            return Err(Unsupported::Static { module: module.name.to_owned() }.into());
+        }
+        lowered.push(Laid {
+            arena: ArenaId(shared.arenas.0.len() + index),
+            data_base: builder.reserve_uninitialized(MODULE_STORAGE),
+            storage: builder.reserve_uninitialized(code.data.size.into()),
+            code,
+        });
+    }
+
     let mut entries = Vec::new();
     let mut outputs = Vec::new();
     for (index, (module, name)) in (0u16..).zip(project.modules.iter().zip(&names)) {
@@ -220,7 +233,9 @@ pub fn compile_project(
             code_page_id,
             locale,
         };
-        let (entry, output) = compile_module(&mut builder, &mut shared, module, &place)?;
+        let bound = &bound[usize::from(index)];
+        let (entry, output) =
+            compile_module(&mut builder, &mut shared, module, bound, &lowered, &place)?;
         entries.push(entry);
         outputs.push(output);
     }
@@ -244,6 +259,52 @@ pub fn compile_project(
     Ok(builder.write(file_name, timestamp)?)
 }
 
+/// Binds every module against the declarations of all of them.
+fn bind_modules(
+    project_name: &str,
+    modules: &[ModuleSource],
+) -> Result<Vec<BoundModule>, CompileError> {
+    let declarations = modules
+        .iter()
+        .map(|m| Declarations {
+            name: m.name,
+            context: m.context,
+            bound: bind(m.context, m.arena, m.top, m.spans, m.visibility),
+        })
+        .collect();
+    let scope = StandardModules { project_name, modules: declarations };
+    modules
+        .iter()
+        .enumerate()
+        .map(|(index, m)| {
+            let bound =
+                bind_in_project(m.context, m.arena, m.top, m.spans, m.visibility, index, &scope);
+            if bound.diagnostics.is_empty() {
+                Ok(bound)
+            } else {
+                let diagnostics = bound.diagnostics.items().to_vec();
+                Err(CompileError::Binding { module: m.name.to_owned(), diagnostics })
+            }
+        })
+        .collect()
+}
+
+/// A module's code and the places it has in the object file.
+struct Laid {
+    code: ModuleCode,
+    /// The arena of its records: the object information, then a stub per procedure.
+    arena: ArenaId,
+    data_base: u32,
+    /// Where its data starts in uninitialised storage.
+    storage: u32,
+}
+
+impl Laid {
+    fn stub(&self, procedure: usize) -> Ref {
+        Ref { arena: self.arena, record: 1 + procedure, offset: 0 }
+    }
+}
+
 /// Where a module stands in its project.
 struct Place<'a> {
     index: u16,
@@ -260,44 +321,45 @@ fn compile_module(
     builder: &mut ObjectBuilder,
     shared: &mut Shared,
     source: &ModuleSource,
+    bound: &BoundModule,
+    modules: &[Laid],
     place: &Place,
 ) -> Result<(ModuleEntry, ModuleOutput), CompileError> {
     let module = || source.name.to_owned();
-    if source.bound.procs.iter().any(|proc| proc.body == u32::MAX) {
+    if bound.procs.iter().any(|proc| proc.body == u32::MAX) {
         return Err(Unsupported::Declare { module: module() }.into());
     }
-    if compares_text(source.arena) {
-        return Err(Unsupported::TextCompare { module: module() }.into());
-    }
-    let code = lower_module(source.bound, source.arena, source.descriptor_word)
-        .map_err(|error| CompileError::Lower { module: module(), error })?;
+    let own = &modules[usize::from(place.index)];
+    let code = &own.code;
 
     let section = builder.add_section(SectionFlags(NAMED_DATA));
     let arena = shared.arenas.push(TypeArena { section, records: Vec::new() });
+    assert_eq!(arena.0, own.arena.0, "one arena per module, in order");
     // The object information comes first in the module's records; the stubs follow it.
     let info = Ref { arena, record: 0, offset: 0 };
-    let stubs: Vec<Ref> =
-        (1..=code.procs.len()).map(|record| Ref { arena, record, offset: 0 }).collect();
-    let constants = constant_table(shared, source, &code, &stubs)?;
-    let procedures = procedures(source, &code, place)?
-        .iter()
-        .map(|procedure| Ok((procedure.flags, procedure.assemble(info)?)))
+    let constants = constant_table(shared, source, modules, own)?;
+    let (compare_flags, option) = match bound.option_compare {
+        CompareMode::Binary => (0, ModuleOption::Neither),
+        CompareMode::Text => (COMPARES_TEXT, ModuleOption::TextCompare),
+        CompareMode::Database => (COMPARES_DATABASE, ModuleOption::DatabaseCompare),
+    };
+    let procedures = procedures(source, bound, code, place)?
+        .into_iter()
+        .map(|mut procedure| {
+            procedure.flags |= compare_flags;
+            Ok((procedure.flags, procedure.assemble(info)?))
+        })
         .collect::<Result<Vec<_>, ProcedureError>>()?;
 
-    if code.statics.size != 0 {
-        return Err(Unsupported::Static { module: module() }.into());
-    }
-    let size = code.data.size;
-    let data = shared.data.intern(&mut shared.arenas, size, &variables(source, &code)?)?;
-    let data_base = builder.reserve_uninitialized(MODULE_STORAGE);
-    let storage = builder.reserve_uninitialized(size.into());
+    let data =
+        shared.data.intern(&mut shared.arenas, code.data.size, &variables(source, bound, code)?)?;
 
     let mut slots = Vec::new();
     let mut records = Vec::new();
     let mut outputs = Vec::new();
     let mut flagged = 0;
     for ((flags, descriptor), (proc, lowered)) in
-        procedures.into_iter().zip(source.bound.procs.iter().zip(&code.procs))
+        procedures.into_iter().zip(bound.procs.iter().zip(&code.procs))
     {
         let section = builder.add_section(SectionFlags(DATA));
         let code_len = u16::try_from(lowered.code.len().next_multiple_of(4))
@@ -313,7 +375,7 @@ fn compile_module(
         index: place.index,
         object_table: place.object_table,
         descriptor: place.descriptor,
-        data_base,
+        data_base: own.data_base,
         slots,
         flagged_procedures: flagged,
         constants: &constants,
@@ -325,31 +387,36 @@ fn compile_module(
     let entry = ModuleEntry {
         info,
         data,
-        storage,
+        storage: own.storage,
         method_count: source.method_count,
         word_24: place.code_page_id.into(),
-        option: ModuleOption::Neither,
+        option,
     };
     Ok((entry, ModuleOutput { arena, second_arena: None, procedures: outputs }))
 }
 
-fn compares_text(arena: &ExprArena) -> bool {
-    (0..arena.len() as u32)
-        .any(|node| matches!(arena.get(NodeId(node)), ExprNode::OptionCompare { mode: 1 }))
-}
-
-/// The module's constant table, with a record for every entry of the code's operands.
+/// The module's constant table, with an entry for every one of the code's operands.
 fn constant_table(
     shared: &mut Shared,
     source: &ModuleSource,
-    code: &ModuleCode,
-    stubs: &[Ref],
+    modules: &[Laid],
+    own: &Laid,
 ) -> Result<ConstantTable, CompileError> {
-    let mut records = Vec::with_capacity(code.constants.len());
+    let code = &own.code;
+    let mut entries = Vec::with_capacity(code.constants.len());
     for constant in &code.constants {
-        records.push(match constant {
-            Operand::Str(value) => shared.literals.intern(&mut shared.arenas, value),
-            Operand::Procedure(index) => stubs[*index],
+        entries.push(match constant {
+            Operand::Str(value) => shared.literals.intern(&mut shared.arenas, value).into(),
+            Operand::Procedure(index) => own.stub(*index).into(),
+            Operand::ModuleProcedure { module, proc_idx } => {
+                modules[*module].stub(*proc_idx).into()
+            }
+            Operand::ModuleVariable { module, var_idx } => {
+                let other = &modules[*module];
+                let variable = other.code.data.variables.iter().find(|v| v.var_idx == *var_idx);
+                let variable = variable.expect("a variable that is named is laid out");
+                ConstantEntry::Storage(other.storage + u32::from(variable.offset))
+            }
             other => {
                 let module = source.name.to_owned();
                 let constant = other.clone();
@@ -360,7 +427,7 @@ fn constant_table(
     // Every use is entered, in code order: the table's capacity depends on the uses.
     let mut table = ConstantTable::new();
     for used in code.procs.iter().flat_map(|procedure: &Lowered| &procedure.constants) {
-        let index = table.intern(records[usize::from(used.index)]);
+        let index = table.intern(entries[usize::from(used.index)]);
         assert_eq!(index, used.index, "operands are numbered in order of first use");
     }
     Ok(table)
@@ -378,20 +445,19 @@ fn kind(proc: &BoundProc) -> ProcedureKind {
 
 fn procedures(
     source: &ModuleSource,
+    bound: &BoundModule,
     code: &ModuleCode,
     place: &Place,
 ) -> Result<Vec<Procedure>, CompileError> {
-    let procs = source.bound.procs.iter().zip(&code.procs).zip(&code.frames);
+    let procs = bound.procs.iter().zip(&code.procs).zip(&code.frames);
     procs
-        .map(|((proc, lowered), frame)| {
+        .enumerate()
+        .map(|(index, ((proc, lowered), frame))| {
             let module = source.name.to_owned();
             let procedure = source.context.sym_name(proc.sym_id as usize).to_owned();
             let info = match frame {
                 ProcedureFrame::Laid(info) => info,
                 ProcedureFrame::External => return Err(Unsupported::Declare { module }.into()),
-                ProcedureFrame::ResultNotLaidOut => {
-                    return Err(Unsupported::Result { module, procedure }.into())
-                }
             };
             if info.unlisted_temporaries {
                 return Err(Unsupported::Temporaries { module, procedure }.into());
@@ -400,7 +466,8 @@ fn procedures(
                 code: lowered.code.clone(),
                 parameters_end: info.parameters_end,
                 frame_low: info.frame_low,
-                locals: locals(source, info, place)?,
+                result: info.result.as_ref().map(|r| frame_slot(source, bound, index, r)).transpose()?,
+                locals: locals(source, bound, index, info, place)?,
                 line_numbers: info
                     .line_labels
                     .iter()
@@ -416,62 +483,71 @@ fn procedures(
 /// The frame entries of a procedure's locals, in the order they are listed in.
 fn locals(
     source: &ModuleSource,
+    bound: &BoundModule,
+    procedure: usize,
     info: &FrameInfo,
     place: &Place,
 ) -> Result<Vec<Slot>, CompileError> {
     let name = |local: &FrameVariable| source.context.sym_name(local.sym_id as usize);
     order_locals(info.locals.iter().collect(), |local| name(local), place.locale, place.code_page)
         .into_iter()
-        .map(|local| {
-            let module = || source.name.to_owned();
-            let array = local.array_dims.is_some();
-            let kind = slot_kind(&local.vba_type, local.fixed_string_len, array).ok_or_else(|| {
-                let vba_type = local.vba_type.clone();
-                Unsupported::VariableType { module: module(), vba_type }
-            })?;
-            Ok(slot(local.offset, kind))
-        })
+        .map(|local| frame_slot(source, bound, procedure, local))
         .collect()
 }
 
-/// What releasing a module variable takes.
-fn data_slot_kind(kind: &DataKind) -> Option<SlotKind> {
-    match kind {
-        DataKind::Byte
-        | DataKind::Boolean
-        | DataKind::Integer
-        | DataKind::Long
-        | DataKind::Single
-        | DataKind::Double
-        | DataKind::Currency
-        | DataKind::Date => Some(SlotKind::Plain),
-        DataKind::String => Some(SlotKind::Text),
-        DataKind::Variant => Some(SlotKind::Variant),
-        DataKind::Object => Some(SlotKind::Object),
-        DataKind::FixedString(length) => {
-            (*length <= LONGEST_PLAIN_FIXED_STRING).then_some(SlotKind::Plain)
+/// The frame entry of one variable.
+fn frame_slot(
+    source: &ModuleSource,
+    bound: &BoundModule,
+    procedure: usize,
+    variable: &FrameVariable,
+) -> Result<Slot, CompileError> {
+    let declared = Declared {
+        vba_type: &variable.vba_type,
+        fixed_length: variable.fixed_string_len,
+        dimensions: variable.array_dims,
+        bounds: bound.procs[procedure].locals[variable.local_idx].array_bounds.as_deref(),
+    };
+    Ok(slot(variable.offset, release_kind(source, bound, &declared)?))
+}
+
+fn release_kind(
+    source: &ModuleSource,
+    bound: &BoundModule,
+    declared: &Declared,
+) -> Result<SlotKind, CompileError> {
+    slot_kind(bound, declared).map_err(|error| {
+        let module = source.name.to_owned();
+        match error {
+            KindError::ArrayTooLarge => Unsupported::ArrayTooLarge { module },
+            KindError::Unsupported => {
+                let vba_type = declared.vba_type.clone();
+                Unsupported::VariableType { module, vba_type }
+            }
         }
-        DataKind::Decimal
-        | DataKind::DynamicArray
-        | DataKind::FixedArray { .. }
-        | DataKind::InlineArray { .. }
-        | DataKind::Record(_) => None,
-    }
+        .into()
+    })
 }
 
 /// The entries of the module's variables, in declaration order.
-fn variables(source: &ModuleSource, code: &ModuleCode) -> Result<Vec<Slot>, CompileError> {
-    let mut declared: Vec<&ModuleVariable> = code.data.variables.iter().collect();
-    declared.sort_by_key(|variable| variable.var_idx);
-    declared
-        .into_iter()
+fn variables(
+    source: &ModuleSource,
+    bound: &BoundModule,
+    code: &ModuleCode,
+) -> Result<Vec<Slot>, CompileError> {
+    let mut laid: Vec<&ModuleVariable> = code.data.variables.iter().collect();
+    laid.sort_by_key(|variable| variable.var_idx);
+    laid.into_iter()
         .map(|variable| {
-            let kind = data_slot_kind(&variable.kind).ok_or_else(|| Unsupported::VariableType {
-                module: source.name.to_owned(),
-                vba_type: source.bound.module_vars[variable.var_idx].vba_type.clone(),
-            })?;
+            let var = &bound.module_vars[variable.var_idx];
+            let declared = Declared {
+                vba_type: &var.vba_type,
+                fixed_length: var.fixed_string_len,
+                dimensions: var.array_dims,
+                bounds: var.array_bounds.as_deref(),
+            };
             // The entry holds the offset as a 16-bit pattern.
-            Ok(slot(variable.offset as i16, kind))
+            Ok(slot(variable.offset as i16, release_kind(source, bound, &declared)?))
         })
         .collect()
 }

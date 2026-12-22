@@ -138,7 +138,7 @@ impl ReleaseTable {
     fn push_slot(&mut self, slot: &Slot, result: bool) -> Result<(), ProcedureError> {
         // The element is examined first: it can turn the numbered form on for the array itself.
         let element = match &slot.kind {
-            SlotKind::Array(array) if !array.no_header && !array.opaque => {
+            SlotKind::Array(array) if array.no_header || !array.opaque => {
                 let mut element = self.traits(&array.element, false);
                 if element.flags != 0 && self.numbered {
                     element.flags |= WIDE_NUMBER;
@@ -249,8 +249,11 @@ fn entry_len(flags: u16, element: u16, kind: &SlotKind) -> Result<Option<usize>,
             let SlotKind::Array(array) = kind else { return Ok(None) };
             let wide = element & (BY_LAYOUT | NUMBERED_MEMBERS) != 0;
             if array.no_header {
-                // Elements are not examined here, so the entry always takes its short form.
-                0x0A
+                if element & (BY_LAYOUT | NUMBERED_MEMBERS) != 0 {
+                    0x20
+                } else {
+                    0x0A
+                }
             } else {
                 let releases = matches!(element & KIND, TEXT | VARIANT | OBJECT)
                     || element & (BY_LAYOUT | NUMBERED_MEMBERS) != 0;

@@ -2,15 +2,30 @@
 
 use vb6_image::{Constant, Ref};
 
+/// What one constant table entry points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstantEntry {
+    /// A record.
+    Record(Ref),
+    /// A place in uninitialised storage.
+    Storage(u32),
+}
+
+impl From<Ref> for ConstantEntry {
+    fn from(record: Ref) -> Self {
+        ConstantEntry::Record(record)
+    }
+}
+
 /// The largest entry count whose capacity still fits the table's 16-bit fields.
 const LIMIT: usize = 0x8000;
 const FIRST_CAPACITY: u16 = 0x20;
 
-/// One module's constant table: one entry per distinct record, numbered in order of first use
+/// One module's constant table: one entry per distinct thing pointed at, numbered in order of first use
 /// across all of the module's procedures.
 #[derive(Debug, Default)]
 pub struct ConstantTable {
-    records: Vec<Ref>,
+    records: Vec<ConstantEntry>,
     capacity: u16,
 }
 
@@ -19,8 +34,9 @@ impl ConstantTable {
         Self::default()
     }
 
-    /// The operand that names `record`, adding it to the table on first use.
-    pub fn intern(&mut self, record: Ref) -> u16 {
+    /// The operand that names `entry`, adding it to the table on first use.
+    pub fn intern(&mut self, entry: impl Into<ConstantEntry>) -> u16 {
+        let entry = entry.into();
         // Room is made before the lookup, so a repeated use of a full table grows it too.
         if self.records.len() == usize::from(self.capacity) {
             if self.records.len() == LIMIT {
@@ -31,8 +47,8 @@ impl ConstantTable {
                 full => full * 2,
             };
         }
-        let index = self.records.iter().position(|&known| known == record).unwrap_or_else(|| {
-            self.records.push(record);
+        let index = self.records.iter().position(|&known| known == entry).unwrap_or_else(|| {
+            self.records.push(entry);
             self.records.len() - 1
         });
         index as u16
@@ -50,6 +66,12 @@ impl ConstantTable {
 
     /// The entries in operand order.
     pub fn entries(&self) -> Vec<Constant> {
-        self.records.iter().map(|&record| Constant::Record(record)).collect()
+        self.records
+            .iter()
+            .map(|&entry| match entry {
+                ConstantEntry::Record(record) => Constant::Record(record),
+                ConstantEntry::Storage(offset) => Constant::Storage(offset),
+            })
+            .collect()
     }
 }

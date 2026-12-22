@@ -2,10 +2,11 @@
 
 #![allow(dead_code)]
 
+use std::collections::HashMap;
 use vb6_compile::*;
 use vb6_image::PROJECT_HEADER_LEN;
 use vb6_object::{Anchor, ObjectBuilder, ObjectError, SectionFlags, SectionId};
-use vb6_sema::frontend::ast::ExprArena;
+use vb6_sema::frontend::ast::{ExprArena, NodeId, NodeSpans};
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{bind, BoundModule};
@@ -14,7 +15,9 @@ pub struct Source {
     pub name: &'static str,
     pub context: ScannerContext,
     pub arena: ExprArena,
-    pub bound: BoundModule,
+    pub top: Vec<NodeId>,
+    pub spans: NodeSpans,
+    pub visibility: HashMap<u32, bool>,
 }
 
 pub fn parse(name: &'static str, text: &str) -> Source {
@@ -27,18 +30,23 @@ pub fn parse(name: &'static str, text: &str) -> Source {
     let spans = std::mem::take(&mut parser.node_spans);
     let visibility = std::mem::take(&mut parser.decl_public);
     drop(parser);
-    let bound = bind(&context, &arena, &top, &spans, &visibility);
-    Source { name, context, arena, bound }
+    Source { name, context, arena, top, spans, visibility }
 }
 
 impl Source {
+    /// The module bound on its own.
+    pub fn bound(&self) -> BoundModule {
+        bind(&self.context, &self.arena, &self.top, &self.spans, &self.visibility)
+    }
+
     pub fn module(&self) -> ModuleSource<'_> {
         ModuleSource {
             name: self.name,
-            bound: &self.bound,
-            arena: &self.arena,
             context: &self.context,
-            descriptor_word: 8,
+            arena: &self.arena,
+            top: &self.top,
+            spans: &self.spans,
+            visibility: &self.visibility,
             method_count: 0,
         }
     }
@@ -46,7 +54,12 @@ impl Source {
 
 pub fn project(modules: Vec<ModuleSource<'_>>) -> ProjectSource<'_> {
     ProjectSource {
-        facts: ProjectFacts { name: b"Project1".to_vec(), lcid: 0x409, second_lcid: 0x409, ..Default::default() },
+        facts: ProjectFacts {
+            name: b"Project1".to_vec(),
+            lcid: 0x409,
+            second_lcid: 0x409,
+            ..Default::default()
+        },
         code_page: encoding_rs::WINDOWS_1252,
         code_page_id: 1252,
         header: [0; PROJECT_HEADER_LEN],
@@ -111,7 +124,8 @@ pub fn read(object: &[u8]) -> Object {
         } else {
             text(&record[..8])
         };
-        let (value, section, class, aux) = (word(record, 8), short(record, 12), record[16], record[17]);
+        let (value, section, class, aux) =
+            (word(record, 8), short(record, 12), record[16], record[17]);
         if class == 3 && name.starts_with("$V") {
             targets[index] = format!("{}+{value:#x}", section_name(section));
         } else {
@@ -129,7 +143,11 @@ pub fn read(object: &[u8]) -> Object {
                 (word(h, 16), word(h, 20) as usize, word(h, 24) as usize, short(h, 32));
             Section {
                 name: text(&h[..8]),
-                data: if data == 0 { Vec::new() } else { object[data..data + size as usize].to_vec() },
+                data: if data == 0 {
+                    Vec::new()
+                } else {
+                    object[data..data + size as usize].to_vec()
+                },
                 size,
                 relocations: (0..usize::from(count))
                     .map(|r| {

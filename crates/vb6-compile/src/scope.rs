@@ -1,0 +1,329 @@
+//! What the modules of a project of standard modules see of one another.
+
+use vb6_sema::frontend::ast::ProcKind;
+use vb6_sema::frontend::scanner::ScannerContext;
+use vb6_sema::sema::{
+    Access, Arity, BoundModule, ExternalDecl, MemberHit, MemberLookup, NameResolution,
+    ProjectScope, Qualifier, SemType, TypeName, VbaType,
+};
+
+/// One module's name and declarations.
+pub(crate) struct Declarations<'a> {
+    pub name: &'a str,
+    /// The symbols of `bound` are those of this scanner.
+    pub context: &'a ScannerContext,
+    pub bound: BoundModule,
+}
+
+/// The project as its modules are bound against it. A name that several modules declare
+/// publicly stands for the first one's declaration.
+pub(crate) struct StandardModules<'a> {
+    pub project_name: &'a str,
+    pub modules: Vec<Declarations<'a>>,
+}
+
+fn same(one: &str, other: &str) -> bool {
+    one.to_lowercase() == other.to_lowercase()
+}
+
+fn external(module: usize, decl: ExternalDecl, sem: SemType) -> MemberHit {
+    MemberHit { resolution: NameResolution::External { module, decl }, sem, callable: None }
+}
+
+fn module_hit(module: usize) -> MemberHit {
+    MemberHit {
+        resolution: NameResolution::Module(module),
+        sem: SemType::Namespace(Qualifier::Module(module)),
+        callable: None,
+    }
+}
+
+impl Declarations<'_> {
+    fn named(&self, sym_id: u32, name: &str) -> bool {
+        same(self.context.sym_name(sym_id as usize), name)
+    }
+}
+
+/// Whether a procedure of this kind is what an access of a name uses.
+fn serves(kind: ProcKind, access: Access) -> bool {
+    match access {
+        Access::Get => matches!(kind, ProcKind::Sub | ProcKind::Function | ProcKind::PropGet),
+        Access::Let => kind == ProcKind::PropLet,
+        Access::Set => kind == ProcKind::PropSet,
+    }
+}
+
+impl StandardModules<'_> {
+    /// The type of a declaration of module `module` whose type is `ty`.
+    fn declared(&self, module: usize, ty: &VbaType) -> SemType {
+        match ty {
+            VbaType::Array(inner) => SemType::Array(Box::new(self.declared(module, inner))),
+            VbaType::Variant | VbaType::Object | VbaType::Any => SemType::LateBound,
+            VbaType::UserDefined(sym) => {
+                let name = self.modules[module].context.sym_name(*sym as usize).to_owned();
+                self.sem_of_type_name(module, &TypeName { qualifier: None, name })
+            }
+            other => SemType::Value(other.clone()),
+        }
+    }
+
+    /// The `Type` or `Enum` a type name stands for, seen from module `from`: its own before
+    /// the public ones of the others.
+    fn type_decl(&self, from: usize, ty: &TypeName) -> Option<(usize, ExternalDecl)> {
+        let found = |module: usize| {
+            let declarations = &self.modules[module];
+            let visible = |public: bool| public || module == from;
+            let types = &declarations.bound.type_decls;
+            let record = types
+                .iter()
+                .position(|t| visible(t.is_public) && declarations.named(t.sym_id, &ty.name))
+                .map(ExternalDecl::Type);
+            record
+                .or_else(|| {
+                    let enums = &declarations.bound.enum_decls;
+                    enums
+                        .iter()
+                        .position(|e| {
+                            visible(e.is_public) && declarations.named(e.sym_id, &ty.name)
+                        })
+                        .map(ExternalDecl::Enum)
+                })
+                .map(|decl| (module, decl))
+        };
+        match &ty.qualifier {
+            Some(qualifier) => {
+                let module = self.modules.iter().position(|m| same(m.name, qualifier));
+                match module {
+                    Some(module) => found(module),
+                    None if same(self.project_name, qualifier) => {
+                        (0..self.modules.len()).find_map(found)
+                    }
+                    None => None,
+                }
+            }
+            None => found(from).or_else(|| (0..self.modules.len()).find_map(found)),
+        }
+    }
+
+    /// Variable or procedure `name` of module `module`, seen from `from`.
+    fn member(
+        &self,
+        from: Option<usize>,
+        module: usize,
+        name: &str,
+        access: Access,
+    ) -> MemberLookup {
+        let declarations = &self.modules[module];
+        let visible = |public: bool| public || from == Some(module);
+        let variables = &declarations.bound.module_vars;
+        if let Some(index) = variables
+            .iter()
+            .position(|v| visible(v.is_public) && declarations.named(v.sym_id, name))
+        {
+            let sem = self.declared(module, &variables[index].vba_type);
+            return MemberLookup::Found(external(module, ExternalDecl::Var(index), sem));
+        }
+        let procs = &declarations.bound.procs;
+        let mut named = procs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| visible(p.is_public) && declarations.named(p.sym_id, name))
+            .peekable();
+        if named.peek().is_none() {
+            return MemberLookup::NoSuchMember;
+        }
+        match named.find(|(_, p)| serves(p.kind, access)) {
+            Some((index, proc)) => {
+                let sem = match access {
+                    Access::Get => self.declared(module, &proc.ret_type),
+                    Access::Let | Access::Set => SemType::LateBound,
+                };
+                let hit = external(module, ExternalDecl::Proc(index), sem);
+                let callable = Some(Arity::Known(proc.params.len()));
+                MemberLookup::Found(MemberHit { callable, ..hit })
+            }
+            None => MemberLookup::MissingAccessor(access),
+        }
+    }
+
+    /// Enum `name` of module `module`, or a member of one of its enums, seen from `from`.
+    fn enumeration(&self, from: Option<usize>, module: usize, name: &str) -> Option<MemberHit> {
+        let declarations = &self.modules[module];
+        let visible = |public: bool| public || from == Some(module);
+        let enums = &declarations.bound.enum_decls;
+        let namespace = enums
+            .iter()
+            .position(|e| visible(e.is_public) && declarations.named(e.sym_id, name))
+            .map(|idx| {
+                let sem = SemType::Namespace(Qualifier::Enum { module, idx });
+                external(module, ExternalDecl::Enum(idx), sem)
+            });
+        namespace.or_else(|| {
+            enums
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| visible(e.is_public))
+                .find_map(|(idx, _)| self.enum_member(module, idx, name))
+        })
+    }
+
+    fn enum_member(&self, module: usize, enum_idx: usize, name: &str) -> Option<MemberHit> {
+        let declarations = &self.modules[module];
+        let members = &declarations.bound.enum_decls[enum_idx].members;
+        let member_idx = members.iter().position(|m| declarations.named(m.sym_id, name))?;
+        let decl = ExternalDecl::EnumMember { enum_idx, member_idx };
+        Some(external(module, decl, SemType::Value(VbaType::Long)))
+    }
+
+    /// The public declaration `name` of one module that is a project-wide name.
+    fn public(&self, module: usize, name: &str) -> Option<MemberHit> {
+        let declarations = &self.modules[module];
+        let bound = &declarations.bound;
+        if let Some(index) =
+            bound.procs.iter().position(|p| p.is_public && declarations.named(p.sym_id, name))
+        {
+            let proc = &bound.procs[index];
+            let sem = self.declared(module, &proc.ret_type);
+            let hit = external(module, ExternalDecl::Proc(index), sem);
+            return Some(MemberHit { callable: Some(Arity::Known(proc.params.len())), ..hit });
+        }
+        if let Some(index) =
+            bound.module_vars.iter().position(|v| v.is_public && declarations.named(v.sym_id, name))
+        {
+            let sem = self.declared(module, &bound.module_vars[index].vba_type);
+            return Some(external(module, ExternalDecl::Var(index), sem));
+        }
+        self.enumeration(None, module, name)
+    }
+}
+
+impl ProjectScope for StandardModules<'_> {
+    fn sem_of_type_name(&self, from: usize, ty: &TypeName) -> SemType {
+        match self.type_decl(from, ty) {
+            Some((module, ExternalDecl::Type(idx))) => SemType::Udt { module, idx },
+            Some(_) => SemType::Value(VbaType::Long),
+            None => SemType::Unknown(ty.name.to_lowercase()),
+        }
+    }
+
+    fn resolve_type_decl(&self, from: usize, ty: &TypeName) -> NameResolution {
+        match self.type_decl(from, ty) {
+            Some((module, decl)) => NameResolution::External { module, decl },
+            None => NameResolution::Unresolved,
+        }
+    }
+
+    fn resolve_qualifier(&self, _from: usize, qualifier: &str) -> NameResolution {
+        if same(self.project_name, qualifier) {
+            return NameResolution::Project;
+        }
+        match self.modules.iter().position(|m| same(m.name, qualifier)) {
+            Some(module) => NameResolution::Module(module),
+            None => NameResolution::Unresolved,
+        }
+    }
+
+    fn type_name(&self, ty: &SemType) -> String {
+        match ty {
+            SemType::Udt { module, idx } => {
+                let declarations = &self.modules[*module];
+                let sym_id = declarations.bound.type_decls[*idx].sym_id;
+                declarations.context.sym_name(sym_id as usize).to_owned()
+            }
+            SemType::Value(value) => format!("{value:?}"),
+            SemType::Array(inner) => format!("{}()", self.type_name(inner)),
+            SemType::Unknown(name) | SemType::LibraryNotLoaded(name) => name.clone(),
+            SemType::LateBound => "Variant".to_owned(),
+            SemType::Class { .. }
+            | SemType::Lib { .. }
+            | SemType::Namespace(_)
+            | SemType::Unresolved => String::new(),
+        }
+    }
+
+    fn self_type(&self, _from: usize) -> SemType {
+        SemType::LateBound
+    }
+
+    /// A standard module has no controls and no designer.
+    fn lookup_module_scope(&self, _: usize, _: &str, _: Access) -> Option<MemberHit> {
+        None
+    }
+
+    fn lookup_global(&self, _from: usize, name: &str) -> Option<MemberHit> {
+        (0..self.modules.len())
+            .find_map(|module| self.public(module, name))
+            .or_else(|| self.modules.iter().position(|m| same(m.name, name)).map(module_hit))
+            .or_else(|| {
+                same(self.project_name, name).then_some(MemberHit {
+                    resolution: NameResolution::Project,
+                    sem: SemType::Namespace(Qualifier::Project),
+                    callable: None,
+                })
+            })
+    }
+
+    fn lookup_member(
+        &self,
+        from: usize,
+        base: &SemType,
+        name: &str,
+        access: Access,
+    ) -> MemberLookup {
+        let found =
+            |hit: Option<MemberHit>| hit.map_or(MemberLookup::NoSuchMember, MemberLookup::Found);
+        match base {
+            SemType::Udt { module, idx } => {
+                let declarations = &self.modules[*module];
+                let members = &declarations.bound.type_decls[*idx].members;
+                found(members.iter().position(|m| declarations.named(m.sym_id, name)).map(
+                    |member_idx| {
+                        let sem = self.declared(*module, &members[member_idx].vba_type);
+                        let decl = ExternalDecl::TypeMember { type_idx: *idx, member_idx };
+                        external(*module, decl, sem)
+                    },
+                ))
+            }
+            SemType::Namespace(Qualifier::Module(module)) => {
+                match self.member(Some(from), *module, name, access) {
+                    MemberLookup::NoSuchMember => {
+                        found(self.enumeration(Some(from), *module, name))
+                    }
+                    other => other,
+                }
+            }
+            SemType::Namespace(Qualifier::Project) => {
+                if let Some(module) = self.modules.iter().position(|m| same(m.name, name)) {
+                    return MemberLookup::Found(module_hit(module));
+                }
+                (0..self.modules.len())
+                    .find_map(|module| match self.member(None, module, name, access) {
+                        MemberLookup::NoSuchMember => {
+                            self.enumeration(None, module, name).map(MemberLookup::Found)
+                        }
+                        other => Some(other),
+                    })
+                    .unwrap_or(MemberLookup::NoSuchMember)
+            }
+            SemType::Namespace(Qualifier::Enum { module, idx }) => {
+                found(self.enum_member(*module, *idx, name))
+            }
+            SemType::Value(_)
+            | SemType::LateBound
+            | SemType::Array(_)
+            | SemType::Unknown(_)
+            | SemType::LibraryNotLoaded(_)
+            | SemType::Unresolved
+            | SemType::Class { .. }
+            | SemType::Lib { .. }
+            | SemType::Namespace(Qualifier::Library(_) | Qualifier::LibraryEnum { .. }) => {
+                MemberLookup::NoSuchMember
+            }
+        }
+    }
+
+    /// Only objects have default members.
+    fn default_member(&self, _: usize, _: &SemType) -> Option<MemberHit> {
+        None
+    }
+}
