@@ -175,6 +175,37 @@ fn a_required_license_key_is_flagged_in_the_header() {
 }
 
 #[test]
+fn the_help_context_is_kept_in_the_project_tables() {
+    let cases = [("", 0), ("HelpContextID=\"12\"", 12), ("HelpContextID=\" -2x\"", -2i32 as u32)];
+    for (line, context) in cases {
+        let folder = Folder::new("help_context");
+        folder.write("p.vbp", &format!("{PCODE}{line}\r\n"));
+        folder.write("Module1.bas", MODULE);
+        let image = Image::read(&std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap());
+        let header = dword(image.at(image.entry, 5), 1);
+        let object_table = image.dword(dword(image.at(header, 0x78), 0x30) + 4);
+        let information = image.dword(object_table + 8);
+        assert_eq!(image.dword(information + 0x20), u32::MAX, "{line:?}");
+        assert_eq!(image.dword(information + 0x24), context, "{line:?}");
+    }
+}
+
+#[test]
+fn an_icon_form_setting_without_forms_leaves_the_program_as_it_is() {
+    let images: Vec<_> = ["", "IconForm=\"Gone\"", "DllRestrictions=1"]
+        .into_iter()
+        .map(|line| {
+            let folder = Folder::new("unused_settings");
+            folder.write("p.vbp", &format!("{PCODE}{line}\r\n"));
+            folder.write("Module1.bas", MODULE);
+            std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap()
+        })
+        .collect();
+    assert_eq!(images[1], images[0]);
+    assert_eq!(images[2], images[0]);
+}
+
+#[test]
 fn a_module_with_string_variant_and_object_variables() {
     let folder = Folder::new("variable_types");
     folder.write("p.vbp", PCODE);

@@ -180,6 +180,7 @@ RelatedDoc=notes.txt\r\n\
 Module=Module1; .\\Module1.bas\r\n\
 RelatedDoc=sub\\..\\more.txt\r\n\
 Reference=*\\G{00020430-0000-0000-C000-000000000046}#2.0#0#.\\my.tlb#Mine\r\n\
+DllRestrictions=1\r\n\
 IconForm=\"Gone\"\r\n\
 Startup=\"(None)\"\r\n\
 HelpFile=\"h.chm\"\r\n\
@@ -306,12 +307,26 @@ fn debug_startups() {
 }
 
 #[test]
+fn the_compatibility_mode_is_saved_as_the_build_read_it() {
+    // Without a component, only project compatibility goes on to build. A
+    // number that is no mode is no compatibility.
+    let cases = [("1", "1"), ("3", "0"), ("-1", "0")];
+    for (index, (mode, written)) in cases.iter().enumerate() {
+        let settings = format!("CompatibleMode=\"{mode}\"\r\n");
+        let folder = folder(&format!("inc_mode{index}"), &project(&settings), MAIN);
+        let (report, file) = run(&folder, &folder.input("p.vbp"));
+        report.result.unwrap();
+        let expected = saved(5).replace("CompatibleMode=\"0\"", &format!("CompatibleMode=\"{written}\""));
+        assert_eq!(file, expected, "{mode}");
+    }
+}
+
+#[test]
 fn settings_whose_saved_form_is_not_implemented_refuse_the_build() {
     let gone = "Reference=*\\G{11111111-2222-3333-4444-555555555555}#1.0#0#gone.tlb#Gone\r\n";
     let cases = [
         ("constants", "CondComp=\"a = 1\"\r\n", Unsupported::SavedConstants),
-        ("mode", "CompatibleMode=\"1\"\r\n", Unsupported::SavedCompatibility),
-        ("mode_high", "CompatibleMode=\"3\"\r\n", Unsupported::SavedCompatibility),
+        ("compatible_path", "CompatibleEXE32=\"old.exe.\"\r\n", Unsupported::SavedCompatibility),
         ("name", "Name=\"\"\r\n", Unsupported::SavedName),
         ("reference", gone, Unsupported::SavedReference),
         ("debug", "DebugStartupOption=1\r\n", Unsupported::SavedDebugStartup),

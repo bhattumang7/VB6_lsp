@@ -4,6 +4,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use vb6_formats::vbp::CompatibilityMode;
 use vb6_typelib::load_library;
 
 use super::project::{Module, Project};
@@ -37,14 +38,13 @@ pub(super) fn saved_project(
     }
     let name = value("Name").filter(|v| !v.is_empty()).ok_or_else(|| refuse(Unsupported::SavedName, ""))?;
     let compatible = value("CompatibleEXE32");
-    let mode = match number("CompatibleMode") {
-        Some(mode) => mode,
-        None if compatible.is_some() && number("VersionCompatible32").is_some_and(|n| n != 0) => 2,
-        None => 0,
+    // Any other number than 1 or 2 is no compatibility, and a build that asks
+    // for a component it can read, or for one that is missing, has ended by now.
+    let compatible_mode = match project.file.compatibility.mode {
+        CompatibilityMode::NoCompatibility => 0,
+        CompatibilityMode::Project => 1,
+        CompatibilityMode::Binary => 2,
     };
-    if mode != 0 {
-        return Err(refuse(Unsupported::SavedCompatibility, mode.to_string()));
-    }
     let relative = |path: &str, part: Unsupported| -> Result<String, BuildError> {
         let full = full_path(path, &directory).map_err(|_| refuse(part, path))?;
         Ok(relative_path(&full, &directory))
@@ -109,7 +109,7 @@ pub(super) fn saved_project(
         name: name.to_string(),
         help_context: number("HelpContextID").unwrap_or(0),
         description: string("Description"),
-        compatible_mode: 0,
+        compatible_mode,
         compatible_exe,
         version_compatible: false,
         major: settings.version.major,
