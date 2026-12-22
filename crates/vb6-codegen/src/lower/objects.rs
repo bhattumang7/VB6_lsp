@@ -113,7 +113,7 @@ fn lower_object_variable(
                 && !ctx.proc.locals[*local_idx].is_static =>
         {
             out.push(0x04);
-            out.extend_from_slice(&ctx.local_slots[*local_idx].frame_offset.to_le_bytes());
+            out.extend_from_slice(&ctx.local_slot(*local_idx)?.frame_offset.to_le_bytes());
             Ok(ObjectOperand::VariantAddress)
         }
         NameResolution::Local { local_idx, .. }

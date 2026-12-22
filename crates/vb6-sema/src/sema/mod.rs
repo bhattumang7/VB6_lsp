@@ -4,6 +4,7 @@
 
 pub mod binder;
 pub mod builtins;
+pub mod operators;
 pub mod project;
 pub mod symbol;
 pub mod types;
@@ -20,4 +21,5 @@ pub use symbol::{
     ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RtcArg, TypeName,
     UnaryIntrinsic,
 };
+pub use operators::{operator_types, OperatorTypes};
 pub use types::VbaType;

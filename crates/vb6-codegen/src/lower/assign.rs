@@ -1,3 +1,4 @@
+use vb6_sema::sema::operator_types;
 use crate::constants::{Code, Constant};
 use super::*;
 use super::decl::*;
@@ -119,6 +120,21 @@ pub(super) enum Slot {
 }
 
 impl Slot {
+    /// Push the value held by a variable of context `type_ctx`.
+    pub(super) fn emit_value(self, ctx: &LowerCtx, type_ctx: usize, out: &mut Code) {
+        let arena = NodeArena::new();
+        let mut em = Emitter::new(&arena);
+        match self {
+            Slot::Frame(offset) => em.emit_typed_load(type_ctx, offset),
+            Slot::ByRef(offset) => em.emit_byref_load(type_ctx, offset),
+            Slot::Module(offset) => em.emit_global_load(type_ctx, ctx.module_desc, offset),
+            Slot::Imported { module, var } => {
+                em.emit_import_load(type_ctx, Constant::ModuleVariable { module, var_idx: var })
+            }
+        }
+        out.append(&em.into_code());
+    }
+
     /// Store the value on the stack; see `Emitter::emit_var_store` for the
     /// store contexts.
     pub(super) fn emit_store(self, ctx: &LowerCtx, store_ctx: usize, out: &mut Code) {
@@ -172,12 +188,15 @@ pub(super) fn variable_slot<'a>(
     ctx: &'a LowerCtx,
     resolution: &NameResolution,
 ) -> Result<(Slot, &'a VbaType), LowerError> {
+    if ctx.is_constant(resolution) {
+        return Err(LowerError::UnsupportedNode);
+    }
     match resolution {
         NameResolution::Local { local_idx, .. } => {
             if ctx.proc.locals[*local_idx].is_static {
                 return Err(LowerError::UnsupportedType);
             }
-            let offset = ctx.local_slots[*local_idx].frame_offset;
+            let offset = ctx.local_slot(*local_idx)?.frame_offset;
             Ok((Slot::Frame(offset), ctx.local_type(*local_idx)))
         }
         NameResolution::Param { param_idx, .. } => {
@@ -598,6 +617,19 @@ pub(super) fn emit_concat_operands(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<Vec<i16>, LowerError> {
+    // A join that makes a `Variant` (a `Boolean` or a date with a `String`,
+    // among others) is made in temporaries of its own.
+    let mut joined: Option<VbaType> = None;
+    for op in ops {
+        let ty = ctx.module.types.get(&op.0).ok_or(LowerError::Unresolved)?;
+        joined = Some(match joined {
+            None => ty.clone(),
+            Some(left) => match operator_types(BinOpKind::Cat, &left, ty) {
+                Some(types) if types.result == VbaType::String => types.result,
+                _ => return Err(LowerError::UnsupportedType),
+            },
+        });
+    }
     let mut temps: Vec<i16> = Vec::new();
     for (i, &op) in ops.iter().enumerate() {
         emit_concat_operand(ctx, op, expr_arena, out)?;
@@ -738,7 +770,7 @@ fn object_typed_local(ctx: &LowerCtx, node_id: NodeId, expr_arena: &ExprArena) -
             if !matches!(local.vba_type, VbaType::Object) {
                 return None;
             }
-            Some(ctx.local_slots[*local_idx].frame_offset)
+            Some(ctx.local_slot(*local_idx).ok()?.frame_offset)
         }
         _ => None,
     }

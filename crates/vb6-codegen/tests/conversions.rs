@@ -53,10 +53,6 @@ fn a_boolean_converts_in_its_own_way() {
     check("Dim b As Boolean\nDim y As Byte\ny = b", "6b 7a ff fc f0 78 ff 14");
     check("Dim b As Boolean\nDim l As Long\nl = b", "6b 7a ff e7 71 74 ff 14");
     check("Dim b As Boolean\nDim s As String\ns = b", "6b 7a ff fe c7 31 74 ff 14");
-    check(
-        "Dim s As String\nDim b As Boolean\ns = b & \"x\"",
-        "6b 76 ff fe c7 23 70 ff 1b 00 00 2a 31 78 ff 2f 70 ff 14",
-    );
 }
 
 #[test]
@@ -124,8 +120,9 @@ fn an_array_index_is_converted_to_long() {
 
 #[test]
 fn conversions_that_are_not_implemented_are_refused() {
-    refused("Dim s As String\nDim l As Long\nl = s + 1", LowerError::UnsupportedType);
     refused("Dim o As Object\nDim l As Long\nl = o", LowerError::UnsupportedType);
     refused("Dim v\nv = v + 1.5", LowerError::UnsupportedNode);
     refused("Dim b As Boolean\nDim s As String\ns = CStr(b)", LowerError::UnsupportedNode);
+    // A `Boolean` joined with a `String` makes a `Variant`.
+    refused("Dim s As String\nDim b As Boolean\ns = b & \"x\"", LowerError::UnsupportedType);
 }

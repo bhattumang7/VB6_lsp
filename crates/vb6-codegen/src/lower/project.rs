@@ -43,9 +43,21 @@ impl<'m> LowerCtx<'m> {
         }
     }
 
+    /// True when the resolution names a constant, which has a value and no
+    /// storage.
+    pub(super) fn is_constant(&self, resolution: &NameResolution) -> bool {
+        match resolution {
+            NameResolution::Local { local_idx, .. } => self.proc.locals[*local_idx].is_const,
+            other => self.module_variable(other).is_some_and(|(var, _)| var.is_const),
+        }
+    }
+
     /// True when the expression is a variable written as a name, alone or
-    /// qualified by its module.
+    /// qualified by its module or project.
     pub(super) fn is_variable_name(&self, expr_arena: &ExprArena, node: NodeId) -> bool {
+        if self.module.resolutions.get(&node.0).is_some_and(|r| self.is_constant(r)) {
+            return false;
+        }
         match expr_arena.get(node) {
             ExprNode::NameRef { .. } => true,
             ExprNode::MemberAccess { .. } => self.names_module_variable(node),

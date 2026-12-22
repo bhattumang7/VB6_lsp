@@ -210,13 +210,16 @@ pub(super) fn fixed_length(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
 fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<&'a VbaType, LowerError> {
     // Only a plain name is supported: an array element or a member needs its own
     // address computation, and any other expression a temporary copy.
+    if ctx.module.resolutions.get(&node.0).is_some_and(|r| ctx.is_constant(r)) {
+        unimplemented!("file statement operand that is a constant copy or a whole array");
+    }
     if !ctx.is_variable_name(expr_arena, node) {
         unimplemented!("address of an array element, member or temporary copy of an expression");
     }
     match ctx.module.resolutions.get(&node.0).ok_or(LowerError::Unresolved)? {
         NameResolution::Local { local_idx, .. } => {
             let local = &ctx.proc.locals[*local_idx];
-            if local.is_const || local.array_dims.is_some() {
+            if local.array_dims.is_some() {
                 unimplemented!("file statement operand that is a constant copy or a whole array");
             }
             Ok(&local.vba_type)
@@ -230,7 +233,7 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
         resolution => {
             let (var, _) =
                 ctx.module_variable(resolution).ok_or(LowerError::UnsupportedNode)?;
-            if var.is_const || var.array_dims.is_some() {
+            if var.array_dims.is_some() {
                 unimplemented!("file statement operand that is a constant copy or a whole array");
             }
             Ok(&var.vba_type)
@@ -248,7 +251,7 @@ fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Res
                 emit_static_access(ctx, &mut out, &[0x06], ctx.static_offsets[*local_idx]);
             } else {
                 out.push(0x04);
-                out.extend_from_slice(&ctx.local_slots[*local_idx].frame_offset.to_le_bytes());
+                out.extend_from_slice(&ctx.local_slot(*local_idx)?.frame_offset.to_le_bytes());
             }
         }
         NameResolution::Param { param_idx, .. } => {

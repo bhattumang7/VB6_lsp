@@ -575,7 +575,7 @@ impl<'a> Emitter<'a> {
     }
 }
 
-// ── `ConvertExpressionType`'s 4-word node accessors ──────────────────────────
+// ── Accessors for the 4-word type and expression nodes ──────────────────────
 // word0 = kind; word1 low16 = flags (byte `+4` = `flags1_byte`, the same
 // convention `RefDescriptor::flags1` uses); word1 high16 = the `+6`
 // accumulator field; word2 high16 = the `+0xa` accumulator field (also

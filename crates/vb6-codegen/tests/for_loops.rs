@@ -144,7 +144,36 @@ fn a_string_or_boolean_cannot_count() {
 }
 
 #[test]
-fn a_variant_variable_as_a_variant_counters_start_is_refused() {
-    let source = "Sub S()\nDim i As Variant\nDim w As Variant\nFor i = w To 2\nNext\nEnd Sub\n";
-    assert_eq!(refused(source), LowerError::UnsupportedNode);
+fn variant_variables_are_pushed_without_temporaries_of_their_own() {
+    // The start is converted into a temporary; the limit and step are read
+    // from the variable.
+    check(
+        "Dim i, a\nFor i = 1 To a Step a\nNext",
+        "28 4c ff 01 00 04 6c ff 04 5c ff 04 5c ff fe 70 2c ff 1d 00 04 6c ff fe 86 2c ff 14 00 14",
+        -212,
+        &[
+            list(TemporaryKind::PlainVariant, false, &[-180]),
+            list(TemporaryKind::Variant, true, &[-196, -212]),
+        ],
+    );
+}
+
+#[test]
+fn a_module_level_variant_as_start_and_limit() {
+    let lowered = lower("Dim m\nSub S()\nDim i\nFor i = m To m\nNext\nEnd Sub\n");
+    assert_eq!(
+        lowered.module().procs[0].code.to_vec(),
+        bytes(
+            "07 08 00 00 00 04 6c ff 07 08 00 00 00 fe 68 3c ff 1c 00 \
+             04 6c ff fe 7e 3c ff 13 00 14"
+        )
+    );
+}
+
+#[test]
+fn a_byref_variant_as_a_for_value_is_refused() {
+    assert_eq!(
+        refused("Sub S(a)\nDim i\nFor i = a To 2\nNext\nEnd Sub\n"),
+        LowerError::UnsupportedNode
+    );
 }

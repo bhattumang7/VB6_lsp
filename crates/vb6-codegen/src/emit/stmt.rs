@@ -5,7 +5,7 @@ impl<'a> Emitter<'a> {
 
     /// Resolve `n_opc` through [`RT_OPCODE_BYTE`] and emit it: a single byte when
     /// `< 0xfb`, otherwise the escape byte followed by `n_opc as u8`.
-    pub(super) fn emit_value2(&mut self, n_opc: usize) {
+    pub(crate) fn emit_value2(&mut self, n_opc: usize) {
         let rt_byte = RT_OPCODE_BYTE[n_opc];
         if rt_byte < 0xfb {
             self.stream.emit_byte(rt_byte);
@@ -16,7 +16,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit the opcode byte(s) for `n_opc`, then a 2-byte little-endian operand.
-    pub(super) fn emit_opcode2(&mut self, n_opc: usize, operand: u16) {
+    pub(crate) fn emit_opcode2(&mut self, n_opc: usize, operand: u16) {
         self.emit_value2(n_opc);
         self.stream.emit_word(operand);
     }
@@ -41,7 +41,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit a bare 2-byte little-endian value (no opcode byte).
-    pub(super) fn emit_word2(&mut self, value: u16) {
+    pub(crate) fn emit_word2(&mut self, value: u16) {
         self.stream.emit_word(value);
     }
 

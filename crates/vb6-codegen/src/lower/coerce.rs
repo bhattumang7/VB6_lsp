@@ -46,7 +46,7 @@ pub(super) fn coerce_assign_value(
 }
 
 /// Convert the value `root`, of the type `source` tags, to the type `target` tags.
-fn convert(
+pub(super) fn convert(
     source: u16,
     root: NodeRef,
     target: u16,

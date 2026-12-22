@@ -146,7 +146,7 @@ pub(super) fn plain_object_local(
             if !ctx.module.class_field_info.contains_key(sym) {
                 return None;
             }
-            Some((*sym, ctx.local_slots[*local_idx].frame_offset, local.is_new))
+            Some((*sym, ctx.local_slot(*local_idx).ok()?.frame_offset, local.is_new))
         }
         _ => None,
     }
@@ -286,7 +286,7 @@ pub(super) fn array_local_info(ctx: &LowerCtx, func_id: NodeId) -> Option<(i16, 
         let var = &ctx.proc.locals[*local_idx];
         if let VbaType::Array(elem) = &var.vba_type {
             let dims = var.array_dims.unwrap_or(1);
-            return Some((ctx.local_slots[*local_idx].frame_offset, (**elem).clone(), dims));
+            return Some((ctx.local_slot(*local_idx).ok()?.frame_offset, (**elem).clone(), dims));
         }
     }
     None
@@ -410,7 +410,9 @@ pub(super) fn emit_sized_value_load(size: u16, off: i16, buf: &mut Code) {
 /// Frame offset of a local-variable argument (for a ByRef argument's LdAddr).
 pub(super) fn arg_var_offset(ctx: &LowerCtx, arg_id: NodeId) -> Option<i16> {
     match ctx.module.resolutions.get(&arg_id.0) {
-        Some(NameResolution::Local { local_idx, .. }) => Some(ctx.local_slots[*local_idx].frame_offset),
+        Some(NameResolution::Local { local_idx, .. }) => {
+            Some(ctx.local_slot(*local_idx).ok()?.frame_offset)
+        }
         _ => None,
     }
 }

@@ -60,23 +60,26 @@ pub struct LineLabel {
 /// The locals that own frame storage: all but `Static` and `Const` ones.
 pub(super) fn frame_variables(
     proc: &BoundProc,
-    slots: &[LocalVar],
+    slots: &[Option<LocalVar>],
     udts: &[Option<UdtLocal>],
-) -> Vec<FrameVariable> {
+) -> Option<Vec<FrameVariable>> {
     proc.locals
         .iter()
         .enumerate()
         .filter(|(_, v)| !v.is_static && !v.is_const)
-        .map(|(local_idx, v)| FrameVariable {
-            local_idx,
-            sym_id: v.sym_id,
-            offset: udts[local_idx]
-                .as_ref()
-                .map_or(slots[local_idx].frame_offset, |udt| udt.base_offset),
-            vba_type: v.vba_type.clone(),
-            fixed_string_len: v.fixed_string_len,
-            array_dims: v.array_dims,
-            is_new: v.is_new,
+        .map(|(local_idx, v)| {
+            Some(FrameVariable {
+                local_idx,
+                sym_id: v.sym_id,
+                offset: match &udts[local_idx] {
+                    Some(udt) => udt.base_offset,
+                    None => slots[local_idx]?.frame_offset,
+                },
+                vba_type: v.vba_type.clone(),
+                fixed_string_len: v.fixed_string_len,
+                array_dims: v.array_dims,
+                is_new: v.is_new,
+            })
         })
         .collect()
 }

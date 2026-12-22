@@ -92,7 +92,10 @@ pub(super) fn lower_stmt(
             let (tgt, val) = (*target, *value);
             lower_set_assign(ctx, tgt, val, expr_arena, out)
         }
-        ExprNode::DimItem { .. } => Ok(()),
+        ExprNode::DimItem { name, .. } => {
+            let declared = ctx.proc.locals.iter().position(|local| local.sym_id == *name);
+            ctx.place_local(declared.ok_or(LowerError::Unresolved)?)
+        }
         ExprNode::Block { stmts } => {
             let ids: Vec<NodeId> = stmts.clone();
             for id in ids {
@@ -121,6 +124,10 @@ pub(super) fn lower_stmt(
                 body_id: *body,
             };
             lower_for(ctx, &parts, expr_arena, out)
+        }
+        ExprNode::ForEach { var, collection, body, .. } => {
+            let parts = ForEachParts { var_id: *var, collection_id: *collection, body_id: *body };
+            lower_for_each(ctx, &parts, expr_arena, out)
         }
         ExprNode::SelectCase { subject, pre, cases } => {
             if !pre.is_empty() {
@@ -266,26 +273,39 @@ fn class_member_access_base(ctx: &LowerCtx, expr_arena: &ExprArena, id: NodeId) 
     }
 }
 
-/// `Exit For`/`Exit Do` = unconditional jump (0x1e) to the enclosing loop's end
-/// offset, backpatched when the loop finishes emitting; `Exit Sub`/`Exit
-/// Function`/`Exit Property` = the instruction that leaves the procedure.
+/// `Exit For`/`Exit Do` jumps past the end of the innermost loop of that kind,
+/// backpatched when the loop finishes; leaving a `For Each` names its state
+/// instead. `Exit Sub`/`Exit Function`/`Exit Property` = the instruction that
+/// leaves the procedure.
 fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), LowerError> {
     match kind {
-        ExitKind::For | ExitKind::Do => {
-            let patch = emit_branch_placeholder(out, 0x1e);
-            ctx.exit_stack
-                .borrow_mut()
-                .last_mut()
-                .ok_or(LowerError::UnsupportedNode)?
-                .push(patch);
-            Ok(())
-        }
+        ExitKind::For => exit_loop(ctx, LoopKind::For, out),
+        ExitKind::Do => exit_loop(ctx, LoopKind::Do, out),
         ExitKind::Sub | ExitKind::Function | ExitKind::Property => {
             let result = ResultKind::of(ctx.module, ctx.proc)?;
             out.extend_from_slice(exit_code(result));
             Ok(())
         }
     }
+}
+
+fn exit_loop(ctx: &LowerCtx, kind: LoopKind, out: &mut Code) -> Result<(), LowerError> {
+    let mut loops = ctx.loops.borrow_mut();
+    let scope = loops
+        .iter_mut()
+        .rev()
+        .find(|scope| scope.kind == kind)
+        .ok_or(LowerError::UnsupportedNode)?;
+    let patch = match &scope.leave {
+        Some(leave) => {
+            out.append(leave);
+            out.extend_from_slice(&[0, 0]);
+            out.len() - 2
+        }
+        None => emit_branch_placeholder(out, 0x1e),
+    };
+    scope.exits.push(patch);
+    Ok(())
 }
 
 /// `Mid(s, start[, len]) = value`: LdAddr the target string, push start and
@@ -307,7 +327,7 @@ fn lower_mid_assign(
         return Err(LowerError::UnsupportedNode);
     }
     let s_off = match ctx.module.resolutions.get(&arg_ids[0].0) {
-        Some(NameResolution::Local { local_idx, .. }) => ctx.local_slots[*local_idx].frame_offset,
+        Some(NameResolution::Local { local_idx, .. }) => ctx.local_slot(*local_idx)?.frame_offset,
         _ => return Err(LowerError::UnsupportedNode),
     };
     out.push(0x04);
@@ -362,7 +382,12 @@ fn lower_redim(
     out: &mut Code,
 ) -> Result<(), LowerError> {
     let (local_idx, vartype, size) = redim_target(ctx, name)?;
-    let arr_off = ctx.local_slots[local_idx].frame_offset;
+    // An array declared by the `ReDim` itself (or declared only further down)
+    // has no frame layout yet.
+    if !ctx.is_placed(local_idx) {
+        return Err(LowerError::UnsupportedNode);
+    }
+    let arr_off = ctx.local_slot(local_idx)?.frame_offset;
     let bounds_id = bounds.ok_or(LowerError::UnsupportedNode)?;
     let dim_ids = match expr_arena.get(bounds_id) {
         ExprNode::ArgList { args } => args.clone(),
@@ -698,7 +723,7 @@ pub(super) fn lower_negated_condition_bytes(
         if let Some(neg) = negate_comparison(*op) {
             let (lhs_id, rhs_id) = (*lhs, *rhs);
             let mut arena = NodeArena::new();
-            let root = lower_binop(ctx, cond_id, neg, lhs_id, rhs_id, expr_arena, &mut arena)?;
+            let root = lower_binop(ctx, neg, lhs_id, rhs_id, expr_arena, &mut arena)?;
             let mut emitter = Emitter::new(&arena);
             emitter.emit_expr(root, 0);
             return Ok(Some(emitter.into_code()));
@@ -717,9 +742,9 @@ pub(super) fn lower_do(
 ) -> Result<(), LowerError> {
     // Open an Exit-Do patch scope; every `Exit Do` in the body is backpatched to
     // the loop-end offset (the byte just past the loop's back-branch).
-    ctx.exit_stack.borrow_mut().push(Vec::new());
+    ctx.loops.borrow_mut().push(LoopScope::new(LoopKind::Do, None));
     let result = lower_do_inner(ctx, kind, cond_id, body_id, expr_arena, out);
-    let exits = ctx.exit_stack.borrow_mut().pop().unwrap_or_default();
+    let exits = ctx.loops.borrow_mut().pop().map(|scope| scope.exits).unwrap_or_default();
     let end = out.len() as u16;
     for patch in exits {
         out[patch..patch + 2].copy_from_slice(&end.to_le_bytes());
@@ -875,20 +900,39 @@ fn lower_for_value(
     Ok(emitter.into_code())
 }
 
-/// The start, limit and step of a `Variant` counter, each placed in a temporary.
-/// The temporaries are created for the step, then the limit, then the start; a
-/// loop without `Step` still creates the one for its implied step.
+/// The start, limit and step of a `Variant` counter. A `Variant` variable is
+/// pushed as it is; any other value is placed in a temporary. The temporaries
+/// are created for the step, then the limit, then the start; a loop without
+/// `Step` still creates the one for its implied step.
 fn lower_for_variant_values(
     ctx: &LowerCtx,
     parts: &ForParts,
     expr_arena: &ExprArena,
 ) -> Result<(Code, Code, Option<Code>), LowerError> {
-    let step_temp = ctx.take_temp(10, false);
-    let limit_temp = ctx.take_temp(10, false);
-    let start_temp = ctx.take_temp(10, false);
-    let value = |id: NodeId, temp: i16| -> Result<Code, LowerError> {
+    let variable = |id: NodeId| -> Option<Slot> {
+        if !ctx.is_variable_name(expr_arena, id) {
+            return None;
+        }
+        match variable_slot(ctx, ctx.module.resolutions.get(&id.0)?) {
+            // A `ByRef` value is first copied through its reference.
+            Ok((slot, VbaType::Variant)) if !matches!(slot, Slot::ByRef(_)) => Some(slot),
+            _ => None,
+        }
+    };
+    let temporary = |id: Option<NodeId>| match id.and_then(variable) {
+        Some(_) => None,
+        None => Some(ctx.take_temp(10, false)),
+    };
+    let step_temp = temporary(parts.step_id);
+    let limit_temp = temporary(Some(parts.end_id));
+    let start_temp = temporary(Some(parts.start_id));
+    let value = |id: NodeId, temp: Option<i16>| -> Result<Code, LowerError> {
         let mut code = Code::default();
-        emit_variant_temp_init(ctx, id, temp, expr_arena, &mut code)?;
+        match (variable(id), temp) {
+            (Some(slot), _) => slot.emit_value(ctx, 10, &mut code),
+            (None, Some(temp)) => emit_variant_temp_init(ctx, id, temp, expr_arena, &mut code)?,
+            (None, None) => return Err(LowerError::UnsupportedNode),
+        }
         Ok(code)
     };
     let start = value(parts.start_id, start_temp)?;
@@ -954,7 +998,7 @@ pub(super) fn lower_for(
     let body_start = out.len() as u16;
 
     // Open an Exit-For patch scope for this loop's body.
-    ctx.exit_stack.borrow_mut().push(Vec::new());
+    ctx.loops.borrow_mut().push(LoopScope::new(LoopKind::For, None));
     lower_block(ctx, body_id, expr_arena, out)?;
 
     counter.emit_address(ctx, out);
@@ -963,14 +1007,7 @@ pub(super) fn lower_for(
     out.append(&emitter.into_code());
     out.extend_from_slice(&body_start.to_le_bytes());
 
-    // Backpatch the loop's exit offset, and every `Exit For` jump emitted inside
-    // the body to the same place.
-    let exit_offset = out.len() as u16;
-    out[exit_patch..exit_patch + 2].copy_from_slice(&exit_offset.to_le_bytes());
-    let exits = ctx.exit_stack.borrow_mut().pop().unwrap_or_default();
-    for patch in exits {
-        out[patch..patch + 2].copy_from_slice(&exit_offset.to_le_bytes());
-    }
+    ctx.end_loop(exit_patch, out);
 
     Ok(())
 }
@@ -1180,7 +1217,7 @@ pub(super) fn lower_array_store(
             (ExprNode::NameRef { .. }, Some(NameResolution::Local { local_idx, .. }))
                 if matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Variant)) =>
             {
-                ctx.local_slots[*local_idx].frame_offset
+                ctx.local_slot(*local_idx)?.frame_offset
             }
             _ => return Err(LowerError::UnsupportedNode),
         };

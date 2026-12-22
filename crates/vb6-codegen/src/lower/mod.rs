@@ -10,7 +10,7 @@
 //! Unhandled constructs return [`LowerError::UnsupportedNode`] or
 //! [`LowerError::UnsupportedType`] — never a silently wrong byte.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use vb6_sema::sema::{
@@ -33,6 +33,7 @@ mod data;
 mod decl;
 mod expr;
 mod file_io;
+mod for_each;
 mod frame;
 mod intrinsics;
 mod objects;
@@ -45,6 +46,7 @@ mod set;
 mod stmt;
 
 use stmt::*;
+use for_each::{lower_for_each, ForEachParts};
 use coerce::{coerce_assign_value, conversion_tag};
 use result::{exit_code, ResultKind};
 pub use data::{ModuleData, ModuleVariable, StaticData, StaticVariable};
@@ -75,6 +77,41 @@ pub enum LowerError {
 impl From<UnsupportedType> for LowerError {
     fn from(_: UnsupportedType) -> Self {
         LowerError::UnsupportedType
+    }
+}
+
+/// The statements an `Exit` can leave.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoopKind {
+    For,
+    Do,
+}
+
+/// A loop being lowered.
+struct LoopScope {
+    kind: LoopKind,
+    /// What leaves a loop that has to be told it is left; other loops are left
+    /// by a plain jump.
+    leave: Option<Code>,
+    /// Where the offset of the loop's end is still to be written.
+    exits: Vec<usize>,
+}
+
+impl LoopScope {
+    fn new(kind: LoopKind, leave: Option<Code>) -> Self {
+        Self { kind, leave, exits: Vec::new() }
+    }
+}
+
+impl LowerCtx<'_> {
+    /// Close a `For` loop: its entry and every `Exit For` inside it continue
+    /// here.
+    fn end_loop(&self, entry_patch: usize, out: &mut Code) {
+        let end = (out.len() as u16).to_le_bytes();
+        let exits = self.loops.borrow_mut().pop().map(|scope| scope.exits).unwrap_or_default();
+        for patch in std::iter::once(entry_patch).chain(exits) {
+            out[patch..patch + 2].copy_from_slice(&end);
+        }
     }
 }
 
@@ -326,12 +363,9 @@ fn lower_body<'m>(
     // occupies NO frame space (VB6 folds it to a literal at each use site), but
     // keeps an index-aligned placeholder slot so `NameResolution::Local`'s
     // `local_idx` still maps directly.
-    let mut frame = ProcFrame::new();
     let LocalLayout { slots: local_slots, udts, classes, static_offsets, statics, static_block } =
-        layout_user_locals(module, proc_idx, &mut frame, static_block)?;
-    let mut locals = frame::frame_variables(proc, &local_slots, &udts);
+        layout_user_locals(module, proc_idx, static_block)?;
     let result_kind = result::ResultKind::of(module, proc)?;
-    let result = frame::take_result(&mut locals, result_kind.is_some());
 
     // `ParamArray` is the variadic inter-procedure-call argument mechanism (the
     // callee receives a packed array of the caller's trailing arguments); it
@@ -367,18 +401,19 @@ fn lower_body<'m>(
     let ctx = LowerCtx {
         module,
         proc,
-        local_slots,
-        local_udts: udts,
+        local_slots: RefCell::new(local_slots),
+        local_udts: RefCell::new(udts),
+        used_before_placed: Cell::new(false),
         local_classes: classes,
         param_slots,
         global_offsets,
-        temps: RefCell::new(temps::TempPool::new(frame)),
+        temps: RefCell::new(temps::TempPool::new(ProcFrame::new())),
         redimmed_arrays: RefCell::new(std::collections::HashSet::new()),
         labels: RefCell::new(Vec::new()),
         goto_patches: RefCell::new(Vec::new()),
         numeric_labels: RefCell::new(Vec::new()),
         wide_operands: RefCell::new(Vec::new()),
-        exit_stack: RefCell::new(Vec::new()),
+        loops: RefCell::new(Vec::new()),
         module_desc: place.module_desc,
         project: place.project,
         module_index: place.module_index,
@@ -387,6 +422,15 @@ fn lower_body<'m>(
         line_markers: RefCell::new(Vec::new()),
         member_symbol: RefCell::new(None),
     };
+
+    // What no statement declares, such as a function's result, comes first in
+    // the frame.
+    let declared = declared_names(NodeId(proc.body), expr_arena);
+    for (local_idx, local) in proc.locals.iter().enumerate() {
+        if !declared.contains(&local.sym_id) {
+            ctx.place_local(local_idx)?;
+        }
+    }
 
     let mut out = Code::new();
     // When the procedure needs line tracking, the table opens with a header marker
@@ -410,6 +454,12 @@ fn lower_body<'m>(
     // two (`Sub Main() : Exit Sub : End Sub` is `14 14`).
     out.extend_from_slice(result::exit_code(result_kind));
 
+    // A variable read before the statement that declares it has no slot.
+    if ctx.used_before_placed.get() {
+        return Err(LowerError::UnsupportedNode);
+    }
+    let mut locals = ctx.frame_variables()?;
+    let result = frame::take_result(&mut locals, result_kind.is_some());
     let (frame_low, temporaries) = {
         let temps = ctx.temps.borrow();
         (temps.frame_low(), temps.lists())
@@ -478,7 +528,7 @@ fn patch_goto_jumps(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
 /// The user-declared locals' frame bindings, all parallel to the procedure's
 /// declared locals.
 struct LocalLayout {
-    slots: Vec<LocalVar>,
+    slots: Vec<Option<LocalVar>>,
     udts: Vec<Option<UdtLocal>>,
     classes: Vec<Option<ExternalClass>>,
     /// Byte offset of each local within the static block (meaningful only for
@@ -490,31 +540,50 @@ struct LocalLayout {
 }
 
 /// One local's binding: its frame slot plus the optional UDT / class binding.
-type LocalBinding = (LocalVar, Option<UdtLocal>, Option<ExternalClass>);
+/// The names a body's `Dim`, `Static`, `Const` and `ReDim` statements name.
+fn declared_names(body: NodeId, expr_arena: &ExprArena) -> std::collections::HashSet<u32> {
+    let mut names = std::collections::HashSet::new();
+    let mut pending = vec![body];
+    while let Some(id) = pending.pop() {
+        match expr_arena.get(id) {
+            ExprNode::DimItem { name, .. } | ExprNode::ReDimItem { name, base: None, .. } => {
+                names.insert(*name);
+            }
+            _ => {}
+        }
+        expr_arena.get(id).for_each_child(&mut |child| pending.push(child));
+    }
+    names
+}
 
-/// An index-aligned slot for a local that owns no frame storage of its own.
-const PLACEHOLDER_SLOT: LocalVar = LocalVar { type_ctx: 0, frame_offset: 0 };
+type LocalBinding = (LocalVar, Option<UdtLocal>);
 
-/// Lay out every user-declared local. Static locals live in the module's static
-/// block, not in the frame.
+/// A record local's entry in the slot list, which keeps it index-aligned; its
+/// binding is in the record list.
+const RECORD_SLOT: LocalVar = LocalVar { type_ctx: 0, frame_offset: 0 };
+
+/// Lay out the `Static` locals, which live in the module's static block, and
+/// resolve the class each class reference names. The other locals are placed as
+/// their declarations are reached.
 fn layout_user_locals(
     module: &BoundModule,
     proc_idx: usize,
-    frame: &mut ProcFrame,
     static_block: DataBlock,
 ) -> Result<LocalLayout, LowerError> {
     let proc = &module.procs[proc_idx];
     let n = proc.locals.len();
     let mut layout = LocalLayout {
-        slots: Vec::with_capacity(n),
-        udts: Vec::with_capacity(n),
+        slots: vec![None; n],
+        udts: vec![None; n],
         classes: Vec::with_capacity(n),
         static_offsets: Vec::with_capacity(n),
         statics: Vec::new(),
         static_block,
     };
     for (local_idx, v) in proc.locals.iter().enumerate() {
-        let (slot, udt, class) = if v.is_static {
+        let mut class = None;
+        let mut static_offset = 0;
+        if v.is_static {
             // Access to static records, class references, arrays and
             // fixed-length strings is not lowered.
             if matches!(v.vba_type, VbaType::UserDefined(_) | VbaType::Array(_))
@@ -523,23 +592,18 @@ fn layout_user_locals(
                 return Err(LowerError::UnsupportedType);
             }
             let kind = data::variable_kind(module, v)?;
-            let offset = layout.static_block.place(&kind)?;
-            layout.static_offsets.push(offset);
+            static_offset = layout.static_block.place(&kind)?;
             layout.statics.push(StaticVariable {
                 proc_idx,
                 local_idx,
                 sym_id: v.sym_id,
-                offset,
+                offset: static_offset,
                 kind,
             });
-            // No frame slot: a placeholder keeps local_idx aligned.
-            (PLACEHOLDER_SLOT, None, None)
-        } else {
-            layout.static_offsets.push(0);
-            layout_frame_local(module, v, frame)?
-        };
-        layout.slots.push(slot);
-        layout.udts.push(udt);
+        } else if let (false, VbaType::UserDefined(type_sym)) = (v.is_const, &v.vba_type) {
+            class = module.class_field_info.get(type_sym).cloned();
+        }
+        layout.static_offsets.push(static_offset);
         layout.classes.push(class);
     }
     Ok(layout)
@@ -551,23 +615,20 @@ fn layout_frame_local(
     v: &BoundVar,
     frame: &mut ProcFrame,
 ) -> Result<LocalBinding, LowerError> {
-    if v.is_const {
-        return Ok((PLACEHOLDER_SLOT, None, None));
-    }
     if let Some(n) = v.fixed_string_len {
         // A fixed-length string (`As String * n`) holds an inline Unicode
         // buffer of `n` chars = 2*n bytes.
         let size = 2 * (n as i16);
-        return Ok((frame.declare_anon_bytes(size), None, None));
+        return Ok((frame.declare_anon_bytes(size), None));
     }
     if matches!(v.vba_type, VbaType::Array(_)) {
-        return Ok((layout_array_local(v, frame), None, None));
+        return Ok((layout_array_local(v, frame), None));
     }
     if let VbaType::UserDefined(type_sym) = &v.vba_type {
         return layout_user_defined_local(module, *type_sym, frame);
     }
     let tctx = type_ctx(&v.vba_type).ok_or(LowerError::UnsupportedType)?;
-    Ok((frame.declare_anon(tctx), None, None))
+    Ok((frame.declare_anon(tctx), None))
 }
 
 fn layout_array_local(v: &BoundVar, frame: &mut ProcFrame) -> LocalVar {
@@ -594,7 +655,7 @@ fn layout_user_defined_local(
     type_sym: u32,
     frame: &mut ProcFrame,
 ) -> Result<LocalBinding, LowerError> {
-    if let Some(class) = module.class_field_info.get(&type_sym) {
+    if module.class_field_info.contains_key(&type_sym) {
         // A class-instance local (`Dim o As New ClassName`): a plain
         // 4-byte object reference (ctx 0 — the same "Object/untyped
         // pointer" frame class already mapped in bridge.rs::type_ctx),
@@ -603,7 +664,7 @@ fn layout_user_defined_local(
         // vtable-dispatch mechanism (emit/reference.rs's class-member
         // path), not a frame offset. The slot list keeps an
         // index-aligned slot; the real binding lives in the class list.
-        return Ok((frame.declare_anon(0), None, Some(class.clone())));
+        return Ok((frame.declare_anon(0), None));
     }
     // A `Type...End Type`-typed local: lay out one frame slot sized for
     // every declared field (uniform-size fields only — see
@@ -620,7 +681,7 @@ fn layout_user_defined_local(
         .map(|m| type_ctx(&m.vba_type).ok_or(LowerError::UnsupportedType))
         .collect::<Result<_, _>>()?;
     let udt = frame.declare_anon_udt(&field_ctxs);
-    Ok((PLACEHOLDER_SLOT, Some(udt), None))
+    Ok((RECORD_SLOT, Some(udt)))
 }
 
 // ── Internal lowering context ─────────────────────────────────────────────────
@@ -632,10 +693,12 @@ struct LowerCtx<'m> {
     project: &'m [Option<&'m BoundModule>],
     module_index: Option<usize>,
     proc: &'m BoundProc,
-    local_slots: Vec<LocalVar>,
+    local_slots: RefCell<Vec<Option<LocalVar>>>,
     /// A `Type...End Type`-typed local's UDT binding, parallel to
     /// `local_slots` (`None` for every non-UDT local).
-    local_udts: Vec<Option<UdtLocal>>,
+    local_udts: RefCell<Vec<Option<UdtLocal>>>,
+    /// Set when a slot was asked for before its declaration placed it.
+    used_before_placed: Cell<bool>,
     /// A class-instance local's field list, parallel to `local_slots` (`None`
     /// for every non-class local).
     local_classes: Vec<Option<ExternalClass>>,
@@ -659,9 +722,8 @@ struct LowerCtx<'m> {
     numeric_labels: RefCell<Vec<LabelRef>>,
     /// Values of operands too wide for their instruction, by index.
     wide_operands: RefCell<Vec<u16>>,
-    /// Stack of `Exit For`/`Exit Do` patch lists — one per active loop; each entry
-    /// is a byte offset to backpatch with the loop-end offset.
-    exit_stack: RefCell<Vec<Vec<usize>>>,
+    /// The loops around the statement being lowered, innermost last.
+    loops: RefCell<Vec<LoopScope>>,
     /// Compiled module-object descriptor word (used to address module globals and
     /// per-procedure static storage).
     module_desc: u16,
@@ -712,7 +774,36 @@ impl<'m> LowerCtx<'m> {
         &self.proc.locals[idx].vba_type
     }
     fn local_udt(&self, idx: usize) -> Option<UdtLocal> {
-        self.local_udts[idx].clone()
+        self.local_udts.borrow()[idx].clone()
+    }
+    /// Give a local its place in the frame. It is taken when the declaring
+    /// statement is reached, after the temporaries of the statements before it.
+    /// `Static` and `Const` locals take none.
+    fn place_local(&self, idx: usize) -> Result<(), LowerError> {
+        let local = &self.proc.locals[idx];
+        if local.is_static || local.is_const || self.is_placed(idx) {
+            return Ok(());
+        }
+        let (slot, udt) =
+            layout_frame_local(self.module, local, self.temps.borrow_mut().frame_mut())?;
+        self.local_slots.borrow_mut()[idx] = Some(slot);
+        self.local_udts.borrow_mut()[idx] = udt;
+        Ok(())
+    }
+    fn is_placed(&self, idx: usize) -> bool {
+        self.local_slots.borrow()[idx].is_some()
+    }
+    fn local_slot(&self, idx: usize) -> Result<LocalVar, LowerError> {
+        self.local_slots.borrow()[idx].ok_or_else(|| {
+            self.used_before_placed.set(true);
+            LowerError::UnsupportedNode
+        })
+    }
+    /// The locals that own frame storage, once all are placed.
+    fn frame_variables(&self) -> Result<Vec<FrameVariable>, LowerError> {
+        let slots = self.local_slots.borrow();
+        let udts = self.local_udts.borrow();
+        frame::frame_variables(self.proc, &slots, &udts).ok_or(LowerError::UnsupportedNode)
     }
     fn local_class(&self, idx: usize) -> Option<&ExternalClass> {
         self.local_classes[idx].as_ref()

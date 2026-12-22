@@ -2195,8 +2195,11 @@ impl<'a> Binder<'a> {
                 self.resolutions.insert(id.0, res);
             }
         }
-        // `Module.name` has the type its module declares.
-        let qualified = matches!(self.resolutions.get(&base_id.0), Some(NameResolution::Module(_)));
+        // `Module.name` and `Project.name` have the type the module declares.
+        let qualified = matches!(
+            self.resolutions.get(&base_id.0),
+            Some(NameResolution::Module(_) | NameResolution::Project)
+        );
         let ty = match self.sem_types.get(&id.0) {
             Some(SemType::Value(ty)) if qualified => ty.clone(),
             _ => self.resolve_member_type(id, base_id, member_sym),
@@ -3366,8 +3369,15 @@ fn binop_type(
     rhs: &VbaType,
 ) -> VbaType {
     use crate::frontend::ast::BinOpKind as B;
+    // A `Variant` made from operands that are not `Variant`s keeps the type the
+    // operator has in the language.
+    match super::operators::operator_types(op, lhs, rhs) {
+        Some(types) if types.result != VbaType::Variant => return types.result,
+        _ => {}
+    }
+    // Operand types that do not go together, or are objects, records or arrays.
     match op {
-        // Comparison ops always return Boolean.
+        // Comparison ops return Boolean.
         B::Eq | B::Ne | B::Lt | B::Gt | B::Le | B::Ge
         | B::Like | B::Is
             => VbaType::Boolean,

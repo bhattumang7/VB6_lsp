@@ -72,6 +72,7 @@ impl<'a> Emitter<'a> {
             6 => 5, // Currency
             7 => 0, // Byte
             8 => 7, // String
+            10 => 6, // Variant
             _ => unimplemented!("no load opcode for type context {}", type_ctx),
         };
         self.emit_value2(family + class);

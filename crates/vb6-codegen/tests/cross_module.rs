@@ -98,6 +98,13 @@ impl ProjectScope for Scope<'_> {
         None
     }
     fn lookup_global(&self, from: usize, name: &str) -> Option<MemberHit> {
+        if name.eq_ignore_ascii_case("Project1") {
+            return Some(MemberHit {
+                resolution: NameResolution::Project,
+                sem: SemType::Namespace(Qualifier::Project),
+                callable: None,
+            });
+        }
         if let Some(module) = self.0.iter().position(|s| s.name.eq_ignore_ascii_case(name)) {
             return Some(MemberHit {
                 resolution: NameResolution::Module(module),
@@ -111,6 +118,18 @@ impl ProjectScope for Scope<'_> {
         match base {
             SemType::Namespace(Qualifier::Module(module)) => {
                 self.member(*module, name).map_or(MemberLookup::NoSuchMember, MemberLookup::Found)
+            }
+            SemType::Namespace(Qualifier::Project) => {
+                let module = self.0.iter().position(|s| s.name.eq_ignore_ascii_case(name));
+                let found = match module {
+                    Some(module) => Some(MemberHit {
+                        resolution: NameResolution::Module(module),
+                        sem: SemType::Namespace(Qualifier::Module(module)),
+                        callable: None,
+                    }),
+                    None => (0..self.0.len()).find_map(|m| self.member(m, name)),
+                };
+                found.map_or(MemberLookup::NoSuchMember, MemberLookup::Found)
             }
             _ => MemberLookup::NoSuchMember,
         }
@@ -288,6 +307,23 @@ fn a_public_constant_of_another_module_is_folded() {
             &[]
         )]
     );
+}
+
+#[test]
+fn a_constant_qualified_by_the_project_is_folded() {
+    for constant in ["Other.Limit", "Project1.Limit", "Project1.Other.Limit"] {
+        let module = lower(
+            &format!("Sub S()\nDim n As Integer\nn = {constant}\nEnd Sub\n"),
+            "Public Const Limit As Integer = 7\n",
+        )
+        .expect("lowers");
+        assert_eq!(module.constants, [], "{constant}");
+        assert_eq!(
+            module.procs,
+            [proc(&[0xf4, 7, 0x70, 0x7a, 0xff, 0x14], &[])],
+            "{constant}"
+        );
+    }
 }
 
 #[test]

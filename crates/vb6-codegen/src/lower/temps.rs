@@ -100,6 +100,11 @@ impl TempPool {
         self.queued.insert(TemporaryKind::of(type_ctx, owns), offsets.into());
     }
 
+    /// The frame the local variables share with the temporaries.
+    pub(super) fn frame_mut(&mut self) -> &mut ProcFrame {
+        &mut self.frame
+    }
+
     pub(super) fn frame_low(&self) -> i16 {
         self.frame.low()
     }
