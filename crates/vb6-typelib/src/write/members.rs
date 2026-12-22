@@ -57,6 +57,47 @@ fn names_of(member: &Member) -> Vec<String> {
     std::iter::once(member.name.clone()).chain(member.params[..named].iter().map(|p| p.0.clone())).collect()
 }
 
+/// The names of a procedure as declared: its own and every parameter's. The result of a
+/// procedure has an empty name, which is no name.
+fn declared_names(member: &Member) -> Vec<String> {
+    let mut names: Vec<String> =
+        std::iter::once(member.name.clone()).chain(member.params.iter().map(|p| p.0.clone())).collect();
+    if member.params.last().is_some_and(|p| p.1.flags & PARAMFLAG_FRETVAL != 0) {
+        if let Some(result) = names.last_mut() {
+            result.clear();
+        }
+    }
+    names
+}
+
+/// The names a public procedure is published with. They are those of the first procedure
+/// with its id, so the accessors of a property all take the names of the one declared first,
+/// each as many as it has places for.
+fn published_names(class: &Class, procedure: &Procedure) -> Vec<String> {
+    let member = &procedure.member;
+    let shares_id = |p: &&Procedure| p.member.id == member.id;
+    let assigns = matches!(member.invoke, InvokeKind::PropertyLet | InvokeKind::PropertySet);
+    let places = 1 + member.params.len() - usize::from(assigns);
+    let taken = |from: &Procedure| {
+        let mut names = declared_names(&from.member);
+        names.truncate(places);
+        names
+    };
+    if class.variables.iter().chain(&class.with_events_variables).any(|v| v.getter.id == member.id) {
+        unimplemented!("name the parameters of `{}`, which has the id of a public variable", member.name);
+    }
+    let first_public = class.procedures.iter().filter(|p| p.public).find(shares_id).unwrap_or(procedure);
+    let names = taken(first_public);
+    let first = class.procedures.iter().find(shares_id).unwrap_or(procedure);
+    if !first.public && taken(first) != names {
+        unimplemented!(
+            "name the parameters of `{}`, whose first accessor is not public and names them differently",
+            member.name
+        );
+    }
+    names
+}
+
 /// A member as a dispatch interface of events declares it.
 pub(super) fn as_event(member: &Member) -> Member {
     let mut event = member.clone();
@@ -193,14 +234,7 @@ impl Builder<'_> {
         for procedure in class.procedures.iter().filter(|p| p.public) {
             let mut member = procedure.member.clone();
             member.kind = FunctionKind::PureVirtual;
-            let mut names = names_of(&member);
-            // The result of a procedure has an empty name, which is no name.
-            if member.params.last().is_some_and(|p| p.1.flags & PARAMFLAG_FRETVAL != 0) {
-                if let Some(result) = names.get_mut(member.params.len()) {
-                    result.clear();
-                }
-            }
-            self.add_function(ty, next, &member, names)?;
+            self.add_function(ty, next, &member, published_names(class, procedure))?;
             next += 1;
         }
         if class.repeat_base_members {

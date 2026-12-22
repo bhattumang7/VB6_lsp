@@ -258,6 +258,77 @@ fn public_procedures_are_published_with_their_documentation() {
     );
 }
 
+/// The names each function of a class with these procedures is published with.
+fn published(procedures: Vec<(bool, Member)>) -> Vec<(InvokeKind, Vec<String>)> {
+    let mut c = class("Thing");
+    c.procedures = procedures.into_iter().map(|(public, member)| Procedure { public, member }).collect();
+    let calls = built(&project(vec![c]));
+    function(&calls, 0).into_iter().map(|added| (added.1, added.4)).collect()
+}
+
+/// An accessor of the property `P`, with index parameters and then the value or result.
+fn accessor(invoke: InvokeKind, index: &[&str], last: &str) -> Member {
+    let mut params: Vec<(&str, Element<NamedType>)> =
+        index.iter().map(|name| (*name, param_in(TypeDesc::Simple(3)))).collect();
+    let flags = if invoke == InvokeKind::PropertyGet { 0xa } else { 1 };
+    params.push((last, Element { ty: TypeDesc::Simple(3), flags, default: None }));
+    member("P", 2, invoke, params)
+}
+
+fn strings(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+#[test]
+fn the_accessors_after_a_get_take_its_names() {
+    use InvokeKind::{PropertyGet as Get, PropertyLet as Let, PropertySet as Set};
+    let found = published(vec![
+        (true, accessor(Get, &["a", "b"], "")),
+        (true, accessor(Let, &["c", "d"], "v")),
+        (true, accessor(Set, &["e", "f"], "w")),
+    ]);
+    assert_eq!(
+        found,
+        [(Get, strings(&["P", "a", "b", ""])), (Let, strings(&["P", "a", "b"])), (Set, strings(&["P", "a", "b"]))]
+    );
+}
+
+#[test]
+fn a_get_after_an_assigning_accessor_names_its_result_after_the_value() {
+    use InvokeKind::{PropertyGet as Get, PropertyLet as Let, PropertySet as Set};
+    let found = published(vec![
+        (true, accessor(Set, &["a"], "w")),
+        (true, accessor(Get, &["b"], "")),
+        (true, accessor(Let, &["c"], "v")),
+    ]);
+    assert_eq!(found, [(Set, strings(&["P", "a"])), (Get, strings(&["P", "a", "w"])), (Let, strings(&["P", "a"]))]);
+}
+
+#[test]
+fn a_hidden_first_accessor_that_names_alike_changes_nothing() {
+    use InvokeKind::{PropertyGet as Get, PropertyLet as Let};
+    let same = published(vec![(false, accessor(Get, &["a"], "")), (true, accessor(Let, &["a"], "v"))]);
+    assert_eq!(same, [(Let, strings(&["P", "a"]))]);
+}
+
+#[test]
+#[should_panic(expected = "first accessor is not public")]
+fn a_hidden_first_accessor_that_names_otherwise_is_not_implemented() {
+    use InvokeKind::{PropertyGet as Get, PropertyLet as Let};
+    published(vec![(false, accessor(Get, &["a"], "")), (true, accessor(Let, &["b"], "v"))]);
+}
+
+#[test]
+#[should_panic(expected = "id of a public variable")]
+fn a_procedure_with_the_id_of_a_variable_is_not_implemented() {
+    let mut c = class("Thing");
+    let v = variable("X", TypeDesc::Simple(3));
+    let id = v.getter.id;
+    c.variables.push(v);
+    c.procedures = vec![Procedure { public: true, member: member("Run", id, InvokeKind::Method, vec![]) }];
+    built(&project(vec![c]));
+}
+
 #[test]
 fn base_members_are_inserted_ahead_of_the_class_members() {
     let base = |name: &str, kind, flags, dual, root, bases| BaseInterface {
