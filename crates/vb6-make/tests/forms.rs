@@ -3,7 +3,9 @@
 use vb6_formats::frm::parse_frm;
 use vb6_formats::frx::records::StdFontRecord;
 use vb6_formats::frx::{FrxError, FrxValue, PropKind};
-use vb6_make::forms::{encode_form, Environment, FormError, FormIdentity, Scale};
+use vb6_make::forms::{
+    encode_form, Axis, Environment, FormError, FormIdentity, Scale, ScrollBarMetrics,
+};
 
 fn environment() -> Environment {
     Environment {
@@ -15,6 +17,12 @@ fn environment() -> Environment {
             weight: 400,
             size_times_10k: 82500,
             name: b"MS Sans Serif".to_vec(),
+        },
+        scroll_bars: ScrollBarMetrics {
+            vertical_width: 17,
+            vertical_arrow_height: 18,
+            horizontal_height: 19,
+            horizontal_arrow_width: 21,
         },
     }
 }
@@ -274,7 +282,7 @@ fn a_pixel_scaled_container_converts_its_children() {
 }
 
 #[test]
-fn the_scale_of_the_form_applies_to_the_controls_but_not_to_its_client_area() {
+fn placement_lines_stay_twips_in_a_scaled_container() {
     let lines = format!(
         " ScaleMode = 2\n{}",
         "Begin VB.Frame B\n TabIndex = 0\n Left = 1\n Top = 2\n Width = 3\n Height = 4\n End"
@@ -286,10 +294,118 @@ fn the_scale_of_the_form_applies_to_the_controls_but_not_to_its_client_area() {
         None,
         "B",
         3,
-        &[5, 20, 0, 40, 0, 60, 0, 80, 0, 18, 0, 0],
+        &[5, 1, 0, 2, 0, 3, 0, 4, 0, 18, 0, 0],
     ));
     body.extend([2, 4]);
     assert_eq!(body_of(&encode(&form(&lines))), body);
+}
+
+#[test]
+fn a_scaled_container_drops_the_fraction_that_a_twips_container_rounds() {
+    let inner = "Begin VB.Frame B\n TabIndex = 0\n Left = 1.5\n Top = 2.7\n \
+                 Width = -3.5\n Height = 4.4\n End\n \
+                 Begin VB.Timer T\n Left = 7.9\n Top = 8.5\n End";
+    let frame = |v: [i16; 4]| {
+        let mut p = vec![5];
+        p.extend(v.iter().flat_map(|n| n.to_le_bytes()));
+        p.extend([18, 0, 0]);
+        record(1, None, "B", 3, &p)
+    };
+    let timer = |x: u8, y: u8| record(2, None, "T", 11, &[7, x, 0, 0, 0, 8, y, 0, 0, 0]);
+
+    // The frame has a window, so it comes before the timer. In twips the number is rounded,
+    // and the negative width is refused, which leaves the frame without one.
+    let expected = body_with(&[frame([2, 3, 0, 4]), timer(8, 8)]);
+    assert_eq!(body_of(&encode(&form(inner))), expected);
+
+    // In pixels the fraction is dropped and the size loses its sign.
+    let mut body = record(0, None, "F", 13, &[&[25, 3, 0, 3, 0][..], &CLIENT].concat());
+    body.push(1);
+    body.extend(frame([1, 2, 3, 4]));
+    body.push(3);
+    body.extend(timer(7, 8));
+    body.extend([2, 4]);
+    let lines = format!(" ScaleMode = 3\n{inner}");
+    assert_eq!(body_of(&encode(&form(&lines))), body);
+}
+
+#[test]
+fn only_a_size_that_stays_below_zero_is_refused_in_twips() {
+    let inner = "Begin VB.Frame B\n TabIndex = 0\n Left = -1.5\n Top = -2.5\n \
+                 Width = -0.4\n Height = -0.6\n End";
+    let mut properties = vec![5];
+    properties.extend([-2i16, -2, 0, 0].iter().flat_map(|n| n.to_le_bytes()));
+    properties.extend([18, 0, 0]);
+    let expected = body_with(&[record(1, None, "B", 3, &properties)]);
+    assert_eq!(body_of(&encode(&form(inner))), expected);
+}
+
+#[test]
+fn positions_keep_their_sign_and_sizes_lose_it_in_units_of_the_container() {
+    let pixels = Scale::Pixels { x: 15.0, y: 12.0 };
+    assert_eq!(pixels.position(Axis::Horizontal, -31.9), -31);
+    assert_eq!(pixels.size(Axis::Horizontal, -31.9), 31);
+    assert_eq!(pixels.position(Axis::Vertical, 25.5), 25);
+    assert_eq!(pixels.size(Axis::Vertical, -0.9), 0);
+
+    // Every whole number of twips comes back from the units of each fixed scale.
+    for mode in 1..=7 {
+        let scale = Scale::of_mode(mode, &environment()).unwrap();
+        for n in -20_000..=20_000 {
+            let value = n as f32;
+            for axis in [Axis::Horizontal, Axis::Vertical] {
+                assert_eq!(scale.position(axis, value), n, "mode {mode}");
+                let size = if mode == 1 { n.max(0) } else { n.abs() };
+                assert_eq!(scale.size(axis, value), size, "mode {mode}");
+            }
+        }
+    }
+}
+
+#[test]
+fn numbers_too_large_for_the_units_of_the_container() {
+    // Ties go to even in twips.
+    assert_eq!(Scale::TWIPS.position(Axis::Horizontal, 2.5), 2);
+    assert_eq!(Scale::TWIPS.position(Axis::Horizontal, 3.5), 4);
+    assert_eq!(Scale::TWIPS.position(Axis::Vertical, 3e9), i32::MIN);
+    assert_eq!(Scale::TWIPS.size(Axis::Vertical, 3e9), 0);
+    // Only the low 32 bits of the whole number reach a scaled container.
+    let points = Scale::of_mode(2, &environment()).unwrap();
+    assert_eq!(points.position(Axis::Horizontal, 4_294_967_296.0), 0);
+}
+
+#[test]
+fn a_control_without_a_size_gets_that_of_its_class() {
+    // Class, type byte, code of the position, code of the tab index, size in twips.
+    let cases: [(&str, u8, u8, u8, i16, i16); 4] = [
+        ("Frame", 3, 5, 18, 1200, 384),
+        ("CommandButton", 4, 4, 17, 1200, 384),
+        ("HScrollBar", 9, 2, 9, 1575, 228),
+        ("VScrollBar", 10, 2, 9, 255, 1080),
+    ];
+    for (class, type_code, code, tab, width, height) in cases {
+        let source = form(&format!(
+            "Begin VB.{class} C\n TabIndex = 0\n Left = 1\n Top = 2\n End"
+        ));
+        let mut properties = vec![code, 1, 0, 2, 0];
+        properties.extend(width.to_le_bytes());
+        properties.extend(height.to_le_bytes());
+        properties.extend([tab, 0, 0]);
+        let expected = body_with(&[record(1, None, "C", type_code, &properties)]);
+        assert_eq!(body_of(&encode(&source)), expected, "{class}");
+    }
+}
+
+#[test]
+fn a_data_control_without_a_size() {
+    let lines = "Begin VB.Data D\n Connect = \"A\"\n DatabaseName = \"\"\n Exclusive = 0\n \
+                 ReadOnly = 0\n RecordSource = \"\"\n Options = 0\n RecordsetType = 1\n \
+                 DefaultType = 2\n DefaultCursorType = 0\n Left = 1\n Top = 2\n End";
+    let mut properties = vec![2, 1, 0, 2, 0, 0x74, 4, 0xC0, 0];
+    properties.extend([18, 1, 0, b'A', 0, 19, 0, 0, 22, 0, 23, 0, 24, 0, 0]);
+    properties.extend([27, 0, 0, 37, 1, 44, 2, 45, 0]);
+    let expected = body_with(&[record(1, None, "D", 37, &properties)]);
+    assert_eq!(body_of(&encode(&form(lines))), expected);
 }
 
 #[test]
@@ -632,15 +748,97 @@ fn controls_of_other_libraries_are_not_written_yet() {
 }
 
 #[test]
-#[should_panic(expected = "the value a new CommandButton has for TabIndex")]
+#[should_panic(expected = "the value a new Line has for X1")]
 fn a_property_that_is_always_stored_has_to_be_set() {
-    encode(&form(&control("CommandButton", "C", "")));
+    encode(&form("Begin VB.Line C\n End"));
 }
 
 #[test]
-#[should_panic(expected = "the Left a new control has")]
-fn a_position_has_to_be_set() {
-    encode(&form("Begin VB.Frame B\n TabIndex = 0\n End"));
+fn a_control_without_a_place_is_at_the_origin() {
+    let inner = "Begin VB.Frame B\n TabIndex = 0\n Width = 30\n Height = 45\n End\n \
+                 Begin VB.Timer T\n End";
+    let mut properties = vec![5];
+    properties.extend([0i16, 0, 30, 45].iter().flat_map(|n| n.to_le_bytes()));
+    properties.extend([18, 0, 0]);
+    let expected = body_with(&[
+        record(1, None, "B", 3, &properties),
+        record(2, None, "T", 11, &[7, 0, 0, 0, 0, 8, 0, 0, 0, 0]),
+    ]);
+    assert_eq!(body_of(&encode(&form(inner))), expected);
+}
+
+/// The tab indexes stored for command buttons whose lines are given, in load order.
+fn tab_indexes(lines: &[Option<&str>]) -> Vec<i16> {
+    let buttons: Vec<String> = lines
+        .iter()
+        .enumerate()
+        .map(|(i, line)| {
+            let tab = line.map_or(String::new(), |n| format!(" TabIndex = {n}\n"));
+            format!("Begin VB.CommandButton B{i}\n{tab} Width = 0\n Height = 0\n End")
+        })
+        .collect();
+    let output = encode(&form(&buttons.join("\n")));
+    let stored: Vec<i16> = (0..lines.len())
+        .map(|i| {
+            // A record ends with the code of the tab index, the index and the end mark.
+            let name = text(&format!("B{i}"));
+            let at = output
+                .windows(name.len())
+                .position(|w| w == name)
+                .expect("a record");
+            let length = usize::from(output[at - 5]);
+            let end = at - 5 + length;
+            assert_eq!((output[end - 4], output[end - 1]), (17, 0xFF));
+            i16::from_le_bytes([output[end - 3], output[end - 2]])
+        })
+        .collect();
+    stored
+}
+
+#[test]
+fn tab_indexes_become_a_full_order() {
+    let order = |lines: &[&str]| tab_indexes(&lines.iter().map(|&l| Some(l)).collect::<Vec<_>>());
+    assert_eq!(order(&["2", "0", "1"]), [2, 0, 1]);
+    // A number past the last is given up for the first free one.
+    assert_eq!(order(&["0", "5"]), [0, 1]);
+    assert_eq!(order(&["9", "1", "32767"]), [0, 1, 2]);
+    // The first control to take a number keeps it.
+    assert_eq!(order(&["1", "1", "1"]), [1, 0, 2]);
+    assert_eq!(tab_indexes(&[None, Some("0"), None]), [1, 0, 2]);
+    // A negative number is refused: the control keeps its place in the load order, which
+    // does not take the number from the others.
+    assert_eq!(order(&["2", "-1", "1"]), [2, 1, 1]);
+    assert_eq!(order(&["-1", "0"]), [0, 0]);
+}
+
+#[test]
+fn tab_indexes_run_over_all_containers_in_load_order() {
+    let inner = "Begin VB.Frame A\n Width = 0\n Height = 0\n \
+                 Begin VB.Label L\n Width = 0\n Height = 0\n End\n End\n \
+                 Begin VB.Timer T\n End\n \
+                 Begin VB.Frame C\n TabIndex = 0\n Width = 0\n Height = 0\n End";
+    let zero = [0i16; 4].iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    let with = |code: u8, tail: &[u8]| [&[code][..], &zero, tail].concat();
+    let mut body = record(0, None, "F", 13, &[&[25, 1, 0, 2, 0][..], &CLIENT].concat());
+    body.push(1);
+    body.extend(record(1, None, "A", 3, &with(5, &[18, 1, 0])));
+    body.push(1);
+    body.extend(record(2, None, "L", 1, &with(5, &[18, 2, 0])));
+    body.push(2);
+    body.push(3);
+    body.extend(record(3, None, "T", 11, &[7, 0, 0, 0, 0, 8, 0, 0, 0, 0]));
+    body.push(3);
+    body.extend(record(4, None, "C", 3, &with(5, &[18, 0, 0])));
+    body.extend([2, 4]);
+    assert_eq!(body_of(&encode(&form(inner))), body);
+}
+
+#[test]
+#[should_panic(expected = "the Height a new ComboBox has")]
+fn the_height_of_a_combo_box_has_to_be_set() {
+    encode(&form(
+        "Begin VB.ComboBox B\n TabIndex = 0\n Left = 0\n Top = 0\n End",
+    ));
 }
 
 #[test]

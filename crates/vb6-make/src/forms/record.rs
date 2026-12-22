@@ -4,7 +4,7 @@ use vb6_formats::frm::{BeginBlock, PropKind, PropValue};
 use vb6_formats::frx::records::StdFontRecord;
 
 use super::class::{Class, DefaultValue, Kind, Property};
-use super::scale::{Environment, Scale};
+use super::scale::{Axis, Environment, Scale};
 use super::value::{self, Companions, Value};
 use super::FormError;
 
@@ -23,6 +23,8 @@ pub struct Context<'a> {
     pub container: Scale,
     /// Whether the control is a menu with menus below it.
     pub has_submenu: bool,
+    /// The place in the tab order, for the classes that have one.
+    pub tab_index: Option<i16>,
 }
 
 /// Append the record of `block`.
@@ -110,10 +112,16 @@ fn write_property(
     };
 
     match property.kind {
+        _ if property.name == "TabIndex" => {
+            if let Some(index) = context.tab_index {
+                out.push(code);
+                out.extend_from_slice(&index.to_le_bytes());
+            }
+        }
         Kind::Omitted => {}
         Kind::Font => write_font(out, code, block, context)?,
         Kind::ScaleMode => write_scale_mode(out, code, block, context)?,
-        Kind::Position => write_position(out, code, block, context)?,
+        Kind::Position => write_position(out, class, code, block, context)?,
         Kind::ClientRect => {
             out.push(code);
             for name in ["ClientLeft", "ClientTop", "ClientWidth", "ClientHeight"] {
@@ -213,6 +221,10 @@ fn write_property(
         | Kind::Height => match line {
             Some(v) => write_number(out, property, v, context.container)?,
             None if property.default.is_some() => {}
+            None if matches!(property.name, "Left" | "Top") => {
+                out.push(code);
+                out.extend_from_slice(&0i32.to_le_bytes());
+            }
             None => missing(),
         },
     }
@@ -257,8 +269,12 @@ fn write_number(
         }
         _ => {
             let n = v.single()?;
-            let twips = match property.kind {
-                Kind::X | Kind::Width => container.x(n),
+            // A timer's place is a placement line; a line's end points are in the
+            // container's units.
+            let twips = match (property.name, property.kind) {
+                ("Left", _) => container.position(Axis::Horizontal, n),
+                ("Top", _) => container.position(Axis::Vertical, n),
+                (_, Kind::X | Kind::Width) => container.x(n),
                 _ => container.y(n),
             };
             bytes.extend_from_slice(&twips.to_le_bytes());
@@ -274,25 +290,39 @@ fn write_number(
 
 fn write_position(
     out: &mut Vec<u8>,
+    class: &Class,
     code: u8,
     block: &BeginBlock,
     context: &Context<'_>,
 ) -> Result<(), FormError> {
-    let scale = context.container;
-    let mut twips = [0i32; 4];
-    for (slot, name) in twips.iter_mut().zip(["Left", "Top", "Width", "Height"]) {
-        let Some(v) = value::find(block, name, context.companions) else {
-            unimplemented!(
-                "the {name} a new control has when {} does not set it",
-                block.name
-            );
-        };
-        let number = v.single()?;
-        *slot = match name {
-            "Left" | "Width" => scale.x(number),
-            _ => scale.y(number),
-        };
-    }
+    let container = context.container;
+    let line = |name| {
+        value::find(block, name, context.companions)
+            .map(|v| v.single())
+            .transpose()
+    };
+    let size = |name, axis| -> Result<i32, FormError> {
+        Ok(match line(name)? {
+            Some(n) => container.size(axis, n),
+            None => default_extent(class, name, context.environment).unwrap_or_else(|| {
+                unimplemented!(
+                    "the {name} a new {} has when {} does not set it",
+                    class.name,
+                    block.name
+                )
+            }),
+        })
+    };
+    // A control starts at the origin.
+    let position = |name, axis| -> Result<i32, FormError> {
+        Ok(line(name)?.map_or(0, |n| container.position(axis, n)))
+    };
+    let twips = [
+        position("Left", Axis::Horizontal)?,
+        position("Top", Axis::Vertical)?,
+        size("Width", Axis::Horizontal)?,
+        size("Height", Axis::Vertical)?,
+    ];
     out.push(code);
     if twips.iter().all(|&t| -0x8000 < t && t < 0x8000) {
         out.extend(twips.iter().flat_map(|&t| (t as i16).to_le_bytes()));
@@ -302,6 +332,29 @@ fn write_position(
         out.extend(twips.iter().flat_map(|t| t.to_le_bytes()));
     }
     Ok(())
+}
+
+/// The width or height in twips of a new control whose designer section gives none;
+/// `None` where it is not known here.
+fn default_extent(class: &Class, name: &str, environment: &Environment) -> Option<i32> {
+    let bars = &environment.scroll_bars;
+    // In pixels. Lists and combo boxes settle their own height from their font.
+    let (width, height) = match class.name {
+        "HScrollBar" => (
+            bars.horizontal_arrow_width * 5,
+            Some(bars.horizontal_height),
+        ),
+        "VScrollBar" => (bars.vertical_width, Some(bars.vertical_arrow_height * 5)),
+        "ComboBox" | "ListBox" | "DriveListBox" | "DirListBox" | "FileListBox" => (80, None),
+        "Data" => (76, Some(16)),
+        "OLE" => (200, Some(75)),
+        _ => (80, Some(32)),
+    };
+    match name {
+        "Width" => Some(width * environment.twips_per_pixel_x),
+        "Height" => height.map(|h| h * environment.twips_per_pixel_y),
+        _ => None,
+    }
 }
 
 /// The font a block sets for itself.

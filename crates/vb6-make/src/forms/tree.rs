@@ -1,6 +1,6 @@
 //! Control numbers, the order of the records and the markers between them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use vb6_formats::frm::BeginBlock;
 use vb6_formats::frx::records::StdFontRecord;
@@ -36,6 +36,7 @@ struct Walk<'a> {
     companions: &'a Companions<'a>,
     form_font: StdFontRecord,
     ids: HashMap<String, u8>,
+    tab_order: HashMap<*const BeginBlock, i16>,
     out: Vec<u8>,
 }
 
@@ -60,6 +61,7 @@ pub fn build<'a>(
         companions,
         form_font,
         ids,
+        tab_order: tab_order(root, companions)?,
         out: Vec::new(),
     };
 
@@ -89,6 +91,61 @@ fn class_of(block: &BeginBlock) -> &'static Class {
 
 fn is_menu(block: &BeginBlock) -> bool {
     block.control_type.eq_ignore_ascii_case("VB.Menu")
+}
+
+/// The tab index each control ends up with. The controls are loaded in the order of
+/// the designer section and first hold their place in that order. A line then sets the
+/// number, except that a number already taken, or none at all, leaves the control without
+/// one; a negative number is refused, so that the control keeps its place. Once all are
+/// loaded, those without a number, or with one past the last, get the free ones in turn.
+fn tab_order(
+    root: &BeginBlock,
+    companions: &Companions<'_>,
+) -> Result<HashMap<*const BeginBlock, i16>, FormError> {
+    /// The number of a control that is still waiting for one.
+    const UNNUMBERED: i16 = i16::MAX;
+
+    fn load<'a>(
+        block: &'a BeginBlock,
+        companions: &Companions<'_>,
+        taken: &mut HashSet<i16>,
+        order: &mut Vec<(&'a BeginBlock, i16)>,
+    ) -> Result<(), FormError> {
+        for child in &block.children {
+            if class_of(child).knows("TabIndex") {
+                let place = i16::try_from(order.len()).map_err(|_| FormError::TooManyControls)?;
+                let index = match value::find(child, "TabIndex", companions) {
+                    Some(v) => match v.short()? {
+                        n if n < 0 => place,
+                        n if n != UNNUMBERED && taken.insert(n) => n,
+                        _ => UNNUMBERED,
+                    },
+                    None => UNNUMBERED,
+                };
+                order.push((child, index));
+            }
+            load(child, companions, taken, order)?;
+        }
+        Ok(())
+    }
+
+    let mut taken = HashSet::new();
+    let mut order = Vec::new();
+    load(root, companions, &mut taken, &mut order)?;
+
+    let count = order.len();
+    let mut free = (0..).filter(|n| !taken.contains(n));
+    Ok(order
+        .into_iter()
+        .map(|(block, index)| {
+            let index = if usize::try_from(index).is_ok_and(|i| i >= count) {
+                free.next().expect("fewer controls than numbers")
+            } else {
+                index
+            };
+            (std::ptr::from_ref(block), index)
+        })
+        .collect())
 }
 
 /// Number the names in the order the designer section introduces them.
@@ -134,6 +191,7 @@ impl Walk<'_> {
             inherits_other_font,
             container,
             has_submenu: false,
+            tab_index: self.tab_order.get(&std::ptr::from_ref(block)).copied(),
         };
         record::write(&mut self.out, class, id, block, &context)?;
 
@@ -192,6 +250,7 @@ impl Walk<'_> {
                 inherits_other_font: false,
                 container: Scale::TWIPS,
                 has_submenu: !below.is_empty(),
+                tab_index: None,
             };
             let id = self.id(menu);
             record::write(&mut self.out, class_of(menu), id, menu, &context)?;

@@ -21,7 +21,7 @@ use std::fmt;
 use vb6_formats::frm::FrmFile;
 use vb6_formats::frx::FrxError;
 
-pub use scale::{Environment, Scale};
+pub use scale::{Axis, Environment, Scale, ScrollBarMetrics};
 pub use value::Companions;
 
 /// What the project contributes to the header of a form's data.

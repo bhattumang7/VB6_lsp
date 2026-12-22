@@ -9,6 +9,27 @@ pub struct Environment {
     pub twips_per_pixel_y: i32,
     /// The font a form has when it names none.
     pub default_font: vb6_formats::frx::records::StdFontRecord,
+    pub scroll_bars: ScrollBarMetrics,
+}
+
+/// The system's scroll bar sizes in pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScrollBarMetrics {
+    /// Width of a vertical scroll bar.
+    pub vertical_width: i32,
+    /// Height of the arrow button of a vertical scroll bar.
+    pub vertical_arrow_height: i32,
+    /// Height of a horizontal scroll bar.
+    pub horizontal_height: i32,
+    /// Width of the arrow button of a horizontal scroll bar.
+    pub horizontal_arrow_width: i32,
+}
+
+/// The direction a number is measured in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Axis {
+    Horizontal,
+    Vertical,
 }
 
 /// The coordinate system of a container.
@@ -55,11 +76,57 @@ impl Scale {
         })
     }
 
+    /// The twips stored for a `Left` or `Top` line of a control in this container. The
+    /// designer section always gives these in twips. A container measured in twips rounds
+    /// the number; any other drops the fraction, turns the whole number into its own units
+    /// and turns those back into twips.
+    pub fn position(self, axis: Axis, value: f32) -> i32 {
+        if self == Scale::TWIPS {
+            to_long(value)
+        } else {
+            self.twips(axis, self.units_of(axis, value))
+        }
+    }
+
+    /// The twips stored for a `Width` or `Height` line, read like [`Scale::position`]
+    /// except that a container with units of its own takes the size without its sign.
+    /// A control refuses a size below zero, which leaves it the zero it started with.
+    pub fn size(self, axis: Axis, value: f32) -> i32 {
+        let twips = if self == Scale::TWIPS {
+            to_long(value)
+        } else {
+            self.twips(axis, self.units_of(axis, value).abs())
+        };
+        twips.max(0)
+    }
+
+    /// The whole twips of `value`, in this container's units.
+    fn units_of(self, axis: Axis, value: f32) -> f32 {
+        // Only the low 32 bits of the whole number are kept.
+        let whole = f64::from(value as i64 as i32);
+        let units = match (self, axis) {
+            (Scale::Ratio { x: (num, den), .. }, Axis::Horizontal)
+            | (Scale::Ratio { y: (num, den), .. }, Axis::Vertical) => {
+                whole * f64::from(den) / f64::from(num)
+            }
+            (Scale::Pixels { x, .. }, Axis::Horizontal) => whole / f64::from(x),
+            (Scale::Pixels { y, .. }, Axis::Vertical) => whole / f64::from(y),
+        };
+        units as f32
+    }
+
+    fn twips(self, axis: Axis, units: f32) -> i32 {
+        match axis {
+            Axis::Horizontal => self.x(units),
+            Axis::Vertical => self.y(units),
+        }
+    }
+
     /// A horizontal position or length in twips.
     pub fn x(self, value: f32) -> i32 {
         match self {
             Scale::Ratio { x, .. } => ratio(value, x),
-            Scale::Pixels { x, .. } => (value * x).round_ties_even() as i32,
+            Scale::Pixels { x, .. } => to_long(value * x),
         }
     }
 
@@ -67,12 +134,23 @@ impl Scale {
     pub fn y(self, value: f32) -> i32 {
         match self {
             Scale::Ratio { y, .. } => ratio(value, y),
-            Scale::Pixels { y, .. } => (value * y).round_ties_even() as i32,
+            Scale::Pixels { y, .. } => to_long(value * y),
         }
     }
 }
 
 fn ratio(value: f32, (num, den): (i32, i32)) -> i32 {
     let exact = f64::from(value) * f64::from(num) / f64::from(den);
-    (exact as f32).round_ties_even() as i32
+    to_long(exact as f32)
+}
+
+/// The nearest whole number, ties to even; a number too large for 32 bits gives the
+/// smallest one.
+fn to_long(value: f32) -> i32 {
+    let rounded = f64::from(value).round_ties_even();
+    if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&rounded) {
+        rounded as i32
+    } else {
+        i32::MIN
+    }
 }
