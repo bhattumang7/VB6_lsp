@@ -173,6 +173,21 @@ fn every_type_of_variable_is_made_a_variant_in_its_own_way() {
 }
 
 #[test]
+fn a_variant_variable_is_joined_where_it_stands() {
+    check("Dim s As String, v As Variant\ns = v & \"x\"", "04 68 ff 3a 58 ff 00 00 fb ef 48 ff 60 31 78 ff 35 48 ff 14");
+    check("Dim s As String, v As Variant, w As Variant\ns = v & w", "04 68 ff 04 58 ff fb ef 48 ff 60 31 78 ff 35 48 ff 14");
+    check("Dim s As String, b As Boolean, v As Variant\ns = b & v", "6b 76 ff fd f8 54 ff 04 64 ff fb ef 44 ff 60 31 78 ff 35 44 ff 14");
+}
+
+#[test]
+fn a_variant_parameter_or_module_variable_is_joined_where_it_stands() {
+    let code = |source: &str| lower(source).module().procs[0].code.to_vec();
+    assert_eq!(code("Sub S(v As Variant)\nDim s As String\ns = v & v\nEnd Sub\n"), bytes("6c 0c 00 6c 0c 00 fb ef 68 ff 60 31 78 ff 35 68 ff 14"));
+    assert_eq!(code("Sub S(ByVal v As Variant)\nDim s As String\ns = v & v\nEnd Sub\n"), bytes("04 0c 00 04 0c 00 fb ef 68 ff 60 31 78 ff 35 68 ff 14"));
+    assert_eq!(code("Dim v As Variant\nSub S()\nDim s As String\ns = v & v\nEnd Sub\n"), bytes("07 08 00 00 00 07 08 00 00 00 fb ef 68 ff 60 31 78 ff 35 68 ff 14"));
+}
+
+#[test]
 fn variant_joins_without_an_implemented_form_are_refused() {
     // Another destination than a `String` variable.
     refused("Dim v, b As Boolean\nv = b & \"x\"", LowerErrorKind::UnsupportedNode);

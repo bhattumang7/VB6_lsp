@@ -5,7 +5,7 @@
 
 use vb6_sema::sema::operator_types;
 
-use super::assign::{variable_slot, AssignSite};
+use super::assign::{variable_slot, AssignSite, Slot};
 use super::coerce::conversion_tag;
 use super::decl::emit_variant_temp_free;
 use super::expr::lower_expr;
@@ -116,7 +116,12 @@ fn lower_operand(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
-    let (_, ty) = variable_slot(ctx, resolution)?;
+    let (slot, ty) = variable_slot(ctx, resolution)?;
+    // A `Variant` variable is the operand itself: its address is taken as it
+    // stands, with no conversion and no temporary.
+    if *ty == VbaType::Variant {
+        return Ok(variant_variable(ctx, slot, arena));
+    }
     let source = match ty {
         VbaType::Boolean
         | VbaType::Byte
@@ -132,6 +137,13 @@ fn lower_operand(
     let value = lower_expr(ctx, id, expr_arena, arena)?;
     let temp = temporary(ctx.take_temp(10, false), arena);
     Ok(arena.alloc(NodeArena::node(0x78, VARIANT, value.0, u32::from(source), temp.0, 0)))
+}
+
+fn variant_variable(ctx: &LowerCtx, slot: Slot, arena: &mut NodeArena) -> NodeRef {
+    let mut address = Code::new();
+    slot.emit_address(ctx, &mut address);
+    let blob = arena.alloc_code(&address);
+    arena.alloc(NodeArena::node(0x7e, VARIANT, blob, address.len() as u32, 0, 0))
 }
 
 fn lower_constant(

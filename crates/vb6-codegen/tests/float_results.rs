@@ -47,3 +47,15 @@ fn parameters_and_module_variables_are_pushed_as_they_are_stored() {
     let lowered = lower("Dim m As Double\nSub S(p As Double)\nPrint #1, p; m\nEnd Sub\n");
     assert_eq!(lowered.module().procs[0].code.to_vec(), bytes("95 08 00 00 00 81 0c 00 f4 01 ff 0e 00 00 18 00 14"));
 }
+
+#[test]
+fn a_print_item_is_pushed_as_computed_with_no_conversion() {
+    check(
+        "Dim x As Double\nDim y As Double\nPrint #1, x + y",
+        "6f 74 ff 6f 6c ff ab 39 f4 01 ff 0e 00 00 10 00 14",
+    );
+    check(
+        "Dim x As Single\nPrint #1, x; -x",
+        "6e 78 ff b9 37 6c 78 ff f4 01 ff 0e 00 00 10 00 14",
+    );
+}
