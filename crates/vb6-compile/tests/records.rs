@@ -275,24 +275,6 @@ fn a_member_array_of_fixed_length_strings_numbers_the_record() {
 }
 
 #[test]
-fn record_members_that_cannot_be_described_are_refused() {
-    for members in ["a(1) As Object", "a(1) As U"] {
-        let text = format!(
-            "Type U\n    x As Long\nEnd Type\nType T\n    {members}\nEnd Type\nDim v As T\n"
-        );
-        let source = parse("Module1", &text);
-        let vba_type = source.bound().module_vars[0].vba_type.clone();
-        let module = "Module1".to_owned();
-        match compile(project(vec![source.module()])) {
-            Err(CompileError::Unsupported(part)) => {
-                assert_eq!(part, Unsupported::VariableType { module, vba_type }, "{members}");
-            }
-            other => panic!("{members}: {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn every_declared_record_has_a_layout_whether_used_or_not() {
     let section = text_section(
         "Type Unused\n    s As String\nEnd Type\nType Plain\n    n As Long\nEnd Type\n\
@@ -307,7 +289,7 @@ fn every_declared_record_has_a_layout_whether_used_or_not() {
 fn an_unused_record_that_cannot_be_described_is_refused() {
     let source = parse(
         "Module1",
-        "Type U\n    x As Long\nEnd Type\nType T\n    a(1) As Object\nEnd Type\n",
+        "Type U\n    x As Long\nEnd Type\nType T\n    a(9999) As Long\n    b(9999) As Long\nEnd Type\n",
     );
     let name = source.bound().type_decls[1].sym_id;
     let expected = Unsupported::VariableType {
@@ -404,4 +386,70 @@ fn a_type_name_standing_for_two_types_in_one_module_is_refused() {
         ),
         other => panic!("{other:?}"),
     }
+}
+
+/// `IID_IDispatch`.
+const DISPATCH: [u8; 16] = [0, 4, 2, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46];
+
+/// Where the one copy of the interface of `Object` stands.
+fn dispatch_interface(section: &Section) -> usize {
+    find(section, &DISPATCH, &[])
+}
+
+#[test]
+fn arrays_of_objects_share_the_interface_their_descriptors_name() {
+    let section = text_section("Dim a(1) As Object\nDim b(2 To 4) As Object\n");
+    let found = table(
+        &section,
+        "64 00 54 00 02 00 02 00 00 00 00 00 \
+         | 10 00 05 00 00 00 00 00 03 00 00 00 00 00 00 00 \
+         | 01 00 56 04 04 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 | 00 00 00 00 \
+         | 38 00 05 00 00 00 00 00 03 00 00 00 00 00 00 00 \
+         | 01 00 56 04 04 00 00 00 00 00 00 00 00 00 00 00 03 00 00 00 02 00 00 00 | 00 00 00 00",
+        &[0x34, 0x60],
+    );
+    let interface = dispatch_interface(&section);
+    assert_eq!(pointee(&section, found + 0x34), interface);
+    assert_eq!(pointee(&section, found + 0x60), interface);
+}
+
+#[test]
+fn an_array_of_objects_of_two_dimensions_names_its_interface_after_both_bounds() {
+    let section = text_section("Dim a(1, 2) As Object\n");
+    let found = table(
+        &section,
+        "40 00 34 00 01 00 01 00 00 00 00 00 \
+         | 10 00 05 00 00 00 00 00 03 00 00 00 00 00 00 00 \
+         | 02 00 56 04 04 00 00 00 00 00 00 00 00 00 00 00 \
+         | 03 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 | 00 00 00 00",
+        &[0x3c],
+    );
+    assert_eq!(pointee(&section, found + 0x3c), dispatch_interface(&section));
+}
+
+#[test]
+fn a_record_member_array_of_objects_names_the_interface() {
+    let section = text_section("Type T\n    a(1) As Object\nEnd Type\n");
+    let found = table(
+        &section,
+        "38 00 08 00 01 00 01 00 08 00 04 0c \
+         | 00 00 05 04 01 00 00 00 03 00 00 00 00 00 00 00 \
+         | 01 00 56 04 04 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 | 00 00 00 00",
+        &[0x34],
+    );
+    assert_eq!(pointee(&section, found + 0x34), dispatch_interface(&section));
+}
+
+#[test]
+fn a_record_member_array_of_records_is_described_by_their_size() {
+    let section = text_section(
+        "Type U\n    x As Long\nEnd Type\nType T\n    a(1) As U\nEnd Type\n",
+    );
+    table(
+        &section,
+        "34 00 08 00 01 00 01 00 08 00 04 04 \
+         | 00 00 05 04 01 00 00 00 00 00 00 00 00 00 00 00 \
+         | 01 00 16 00 04 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00",
+        &[],
+    );
 }

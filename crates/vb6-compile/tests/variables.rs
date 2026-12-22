@@ -155,13 +155,6 @@ fn module() -> String {
 }
 
 #[test]
-fn fixed_arrays_of_objects_are_refused() {
-    let vba_type = VbaType::Array(Box::new(VbaType::Object));
-    let part = Unsupported::VariableType { module: module(), vba_type };
-    assert_eq!(refused("Dim a(3) As Object\n"), part);
-}
-
-#[test]
 fn a_fixed_array_lists_its_dimensions_from_the_last_to_the_first() {
     // 2 by 3 by 4 elements: three bound pairs, last dimension first.
     let entry = fixed(
@@ -233,4 +226,69 @@ fn a_fixed_array_may_take_at_most_0xffe8_bytes() {
     for text in ["Dim a(65512) As Byte\n", "Dim a(16378) As Long\n"] {
         assert_eq!(refused(text), Unsupported::ArrayTooLarge { module: module() });
     }
+}
+#[test]
+fn a_local_fixed_array_of_objects_is_refused() {
+    let source = parse("Module1", &local("a(3) As Object"));
+    let expected = Unsupported::VariableType {
+        module: "Module1".to_owned(),
+        vba_type: VbaType::Array(Box::new(VbaType::Object)),
+    };
+    match compile(project(vec![source.module()])) {
+        Err(CompileError::Unsupported(part)) => assert_eq!(part, expected),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The entry of a one-dimensional fixed array of records that release nothing: no type code
+/// follows the descriptor.
+fn records(offset: &str, size: &str, elements: &str) -> String {
+    format!(
+        "{offset} 05 00 | 00 00 00 00 | 00 00 00 00 00 00 00 00 \
+         | 01 00 16 00 {size} 00 00 00 00 00 00 00 00 00 00 00 {elements} 00 00 00 00 00 00 00"
+    )
+}
+
+#[test]
+fn a_fixed_array_of_records_at_module_level_gives_their_size_alone() {
+    let entry = records("04 00", "08", "02");
+    let expected = format!("34 00 20 00 01 00 01 00 00 00 00 00 {entry}");
+    described("Type T\n    x As Long\n    y As Integer\nEnd Type\nDim a(1) As T\n", &expected);
+}
+
+#[test]
+fn a_local_fixed_array_of_plain_records_is_listed_like_one_of_numbers() {
+    let text = "Type T\n    x As Long\nEnd Type\nSub S()\n    Dim a(3) As T\nEnd Sub\n";
+    check(text, 0x1C, table(1, &records("64 ff", "04", "04")));
+}
+
+#[test]
+fn a_fixed_array_of_records_holding_strings_leads_to_their_layout() {
+    let text = "Type T\n    s As String\nEnd Type\nDim a(1) As T\n";
+    let source = parse("Module1", text);
+    let object = read(&compile(project(vec![source.module()])).unwrap());
+    let section = object.section(".text");
+    // The layout stands at the pointer; the rest of the entry is fixed.
+    let expected = hex(
+        "44 00 20 00 01 00 01 00 00 00 00 00 \
+         | 04 00 05 20 00 00 ff ff 69 20 00 00 00 00 00 00 \
+         | 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 \
+         | 01 00 16 00 04 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00",
+    );
+    let pointer = 0x18..0x1C;
+    let found: Vec<usize> = (0..=section.data.len() - expected.len())
+        .filter(|&at| {
+            (0..expected.len()).all(|i| pointer.contains(&i) || section.data[at + i] == expected[i])
+        })
+        .collect();
+    assert_eq!(found.len(), 1, "{:02x?}", section.data);
+    let at = (found[0] + pointer.start) as u32;
+    assert!(section.relocations.iter().any(|(offset, ..)| *offset == at));
+}
+
+#[test]
+fn a_fixed_array_of_an_enumeration_has_the_code_of_a_declared_type() {
+    let entry = fixed("04 00", "00 00", "96 00", "04", "02 00 00 00 00 00 00 00", "1d");
+    let expected = format!("38 00 20 00 01 00 01 00 00 00 00 00 {entry}");
+    described("Enum E\n    one\nEnd Enum\nDim a(1) As E\n", &expected);
 }
