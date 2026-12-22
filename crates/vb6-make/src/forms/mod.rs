@@ -12,6 +12,7 @@
 pub mod class;
 mod record;
 pub mod scale;
+pub mod shortcut;
 pub mod tables;
 mod tree;
 pub mod value;
@@ -21,7 +22,7 @@ use std::fmt;
 use vb6_formats::frm::FrmFile;
 use vb6_formats::frx::FrxError;
 
-pub use scale::{Axis, Environment, Scale, ScrollBarMetrics};
+pub use scale::{Axis, Environment, InstalledFont, Scale, ScrollBarMetrics};
 pub use value::Companions;
 
 /// What the project contributes to the header of a form's data.
@@ -113,7 +114,8 @@ pub fn encode_form(
     companions: &Companions<'_>,
 ) -> Result<Vec<u8>, FormError> {
     let root = form.root.as_ref().ok_or(FormError::NotAForm)?;
-    let tree = tree::build(root, environment, companions)?;
+    let old_format = ["1.00", "2.00"].contains(&form.version.as_str());
+    let tree = tree::build(root, old_format, environment, companions)?;
 
     let mdi_child = value::find(root, "MDIChild", companions)
         .map(|v| v.boolean())

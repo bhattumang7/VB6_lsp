@@ -35,6 +35,7 @@ struct Walk<'a> {
     environment: &'a Environment,
     companions: &'a Companions<'a>,
     form_font: StdFontRecord,
+    old_format: bool,
     ids: HashMap<String, u8>,
     tab_order: HashMap<*const BeginBlock, i16>,
     out: Vec<u8>,
@@ -42,6 +43,7 @@ struct Walk<'a> {
 
 pub fn build<'a>(
     root: &BeginBlock,
+    old_format: bool,
     environment: &'a Environment,
     companions: &'a Companions<'a>,
 ) -> Result<Tree, FormError> {
@@ -54,18 +56,18 @@ pub fn build<'a>(
     let mut highest_id = 0;
     number(root, &mut ids, &mut highest_id)?;
 
-    let form_font =
-        record::own_font(root, companions)?.unwrap_or_else(|| environment.default_font.clone());
+    let form_font = record::font_of(root, &environment.default_font, environment, companions)?;
     let mut walk = Walk {
         environment,
         companions,
         form_font,
+        old_format,
         ids,
         tab_order: tab_order(root, companions)?,
         out: Vec::new(),
     };
 
-    walk.control(root, Scale::TWIPS, false)?;
+    walk.control(root, Scale::TWIPS)?;
     let menus: Vec<&BeginBlock> = root.children.iter().filter(|c| is_menu(c)).collect();
     if !menus.is_empty() {
         walk.out.push(MENUS);
@@ -176,19 +178,14 @@ impl Walk<'_> {
     }
 
     /// The record of a control and those of the controls inside it.
-    fn control(
-        &mut self,
-        block: &BeginBlock,
-        container: Scale,
-        inherits_other_font: bool,
-    ) -> Result<(), FormError> {
+    fn control(&mut self, block: &BeginBlock, container: Scale) -> Result<(), FormError> {
         let class = class_of(block);
         let id = self.id(block);
         let context = Context {
             environment: self.environment,
             companions: self.companions,
             form_font: &self.form_font,
-            inherits_other_font,
+            old_format: self.old_format,
             container,
             has_submenu: false,
             tab_index: self.tab_order.get(&std::ptr::from_ref(block)).copied(),
@@ -208,9 +205,6 @@ impl Walk<'_> {
         } else {
             Scale::TWIPS
         };
-        let other_font = inherits_other_font
-            || record::own_font(block, self.companions)?
-                .is_some_and(|f| f != self.environment.default_font);
         self.out.push(FIRST_CHILD);
         for (position, child) in children.into_iter().enumerate() {
             if position > 0 {
@@ -219,7 +213,7 @@ impl Walk<'_> {
             if let Some(menu) = child.children.iter().find(|c| is_menu(c)) {
                 return Err(FormError::MisplacedMenu(menu.name.clone()));
             }
-            self.control(child, inner, other_font)?;
+            self.control(child, inner)?;
         }
         self.out.push(END_OF_CHILDREN);
         Ok(())
@@ -247,7 +241,7 @@ impl Walk<'_> {
                 environment: self.environment,
                 companions: self.companions,
                 form_font: &self.form_font,
-                inherits_other_font: false,
+                old_format: self.old_format,
                 container: Scale::TWIPS,
                 has_submenu: !below.is_empty(),
                 tab_index: None,

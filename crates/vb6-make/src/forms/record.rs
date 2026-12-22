@@ -15,10 +15,10 @@ const END_OF_PROPERTIES: u8 = 0xFF;
 pub struct Context<'a> {
     pub environment: &'a Environment,
     pub companions: &'a Companions<'a>,
-    /// The font of the root object.
+    /// The font of the root object, which every new control starts with a copy of.
     pub form_font: &'a StdFontRecord,
-    /// Whether some object around the control has a font other than the default one.
-    pub inherits_other_font: bool,
+    /// Whether the file is of a version whose controls start with another font.
+    pub old_format: bool,
     /// The coordinate system of the container.
     pub container: Scale,
     /// Whether the control is a menu with menus below it.
@@ -230,6 +230,11 @@ fn write_property(
                 }
             }
             None if property.default.is_some() => {}
+            // A new data control names no database, table or connection.
+            None if class.name == "Data" => {
+                out.push(code);
+                out.extend_from_slice(&0u16.to_le_bytes());
+            }
             None => missing(),
         },
         Kind::Picture => {
@@ -263,10 +268,31 @@ fn write_property(
                 out.push(code);
                 out.extend_from_slice(&0i32.to_le_bytes());
             }
-            None => missing(),
+            None => match initial_value(class, property.name) {
+                Some(bytes) => {
+                    out.push(code);
+                    out.extend_from_slice(bytes);
+                }
+                None => missing(),
+            },
         },
     }
     Ok(())
+}
+
+/// The stored form of the number a new control has, for those always stored.
+fn initial_value(class: &Class, name: &str) -> Option<&'static [u8]> {
+    Some(match (class.name, name) {
+        // Both ends of a new line are at the origin.
+        ("Line", "X1" | "Y1" | "X2" | "Y2") => &[0, 0, 0, 0],
+        ("Data", "Exclusive" | "ReadOnly") => &[0],
+        ("Data", "Options") => &[0, 0],
+        // A dynaset, of the Jet engine, with the driver's choice of cursor.
+        ("Data", "RecordsetType") => &[1],
+        ("Data", "DefaultType") => &[2],
+        ("Data", "DefaultCursorType") => &[0],
+        _ => return None,
+    })
 }
 
 fn write_number(
@@ -275,13 +301,14 @@ fn write_number(
     v: Value<'_>,
     container: Scale,
 ) -> Result<(), FormError> {
-    if property.name == "Shortcut" {
-        unimplemented!("the number of a menu shortcut key from its designer spelling");
-    }
     let mut bytes = Vec::with_capacity(4);
     let number = match property.kind {
         Kind::Int => {
-            let n = v.short()?;
+            let n = if property.name == "Shortcut" {
+                v.shortcut()?
+            } else {
+                v.short()?
+            };
             bytes.extend_from_slice(&n.to_le_bytes());
             DefaultValue::Number(n.into())
         }
@@ -397,19 +424,61 @@ fn default_extent(class: &Class, name: &str, environment: &Environment) -> Optio
     }
 }
 
-/// The font a block sets for itself.
-pub fn own_font(
+/// The longest font name, in bytes, that a `FontName` line may give.
+const LONGEST_FONT_NAME: usize = 31;
+/// The largest size in points that a `FontSize` line may give.
+const LARGEST_FONT_SIZE: f32 = 2160.0;
+
+/// The font an object ends up with: `start`, changed by the separate font lines, then
+/// replaced by its `Font` block if it has one.
+pub fn font_of(
     block: &BeginBlock,
+    start: &StdFontRecord,
+    environment: &Environment,
     companions: &Companions<'_>,
-) -> Result<Option<StdFontRecord>, FormError> {
-    for property in &block.properties {
-        if let PropValue::Bag(members) = &property.value {
-            if property.name.eq_ignore_ascii_case("Font") {
-                return value::font(&block.name, members, companions).map(Some);
+) -> Result<StdFontRecord, FormError> {
+    let line = |name| value::find(block, name, companions);
+    let mut font = start.clone();
+    if let Some(v) = line("FontName") {
+        let name = v.string()?;
+        if name.len() > LONGEST_FONT_NAME {
+            return Err(v.refused());
+        }
+        // A face that is not installed has no character set of its own.
+        font.charset = environment.charset_of(&name).map_or(u16::MAX, u16::from);
+        font.name = name;
+    }
+    if let Some(v) = line("FontSize") {
+        let points = v.single()?;
+        if !(0.0..=LARGEST_FONT_SIZE).contains(&points) {
+            return Err(v.refused());
+        }
+        font.size_times_10k = (f64::from(points) * 10000.0) as u32;
+    }
+    if let Some(v) = line("FontBold") {
+        font.weight = if v.boolean()? { 700 } else { 400 };
+    }
+    for (name, bit) in [
+        ("FontItalic", 0x02),
+        ("FontStrikethru", 0x08),
+        ("FontUnderline", 0x04),
+    ] {
+        if let Some(v) = line(name) {
+            if v.boolean()? {
+                font.flags |= bit;
+            } else {
+                font.flags &= !bit;
             }
         }
     }
-    Ok(None)
+    for property in &block.properties {
+        if let PropValue::Bag(members) = &property.value {
+            if property.name.eq_ignore_ascii_case("Font") {
+                return value::font(&block.name, members, companions);
+            }
+        }
+    }
+    Ok(font)
 }
 
 fn write_font(
@@ -418,35 +487,27 @@ fn write_font(
     block: &BeginBlock,
     context: &Context<'_>,
 ) -> Result<(), FormError> {
-    for old in [
-        "FontName",
-        "FontSize",
-        "FontBold",
-        "FontItalic",
-        "FontUnderline",
-        "FontStrikethru",
-    ] {
-        if value::find(block, old, context.companions).is_some() {
-            unimplemented!("make a font from the separate {old} line of {}", block.name);
-        }
-    }
     let is_root = Class::by_designer_type(&block.control_type).is_some_and(Class::is_form);
-    let font = match own_font(block, context.companions)? {
-        Some(font) => font,
-        None if !is_root && context.inherits_other_font => {
-            unimplemented!(
-                "the font of {}, which names none inside an object with its own font",
-                block.name
-            )
-        }
-        None => context.environment.default_font.clone(),
-    };
+    let sets_whole_font = block
+        .properties
+        .iter()
+        .any(|p| matches!(p.value, PropValue::Bag(_)) && p.name.eq_ignore_ascii_case("Font"));
+    if context.old_format && !is_root && !sets_whole_font {
+        unimplemented!(
+            "the font {} starts with in a form file of version 1 or 2",
+            block.name
+        );
+    }
     // Stored only when it differs: a form's from the default, a control's from its form's.
-    let reference = if is_root {
-        &context.environment.default_font
+    let (start, reference) = if is_root {
+        (
+            &context.environment.default_font,
+            &context.environment.default_font,
+        )
     } else {
-        context.form_font
+        (context.form_font, context.form_font)
     };
+    let font = font_of(block, start, context.environment, context.companions)?;
     if font != *reference {
         out.push(code);
         font.write(out);

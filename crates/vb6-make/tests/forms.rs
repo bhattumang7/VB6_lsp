@@ -628,9 +628,28 @@ fn controls_of_other_libraries_are_not_written_yet() {
 }
 
 #[test]
-#[should_panic(expected = "the value a new Line has for X1")]
-fn a_property_that_is_always_stored_has_to_be_set() {
-    encode(&form("Begin VB.Line C\n End"));
+#[should_panic(expected = "the value a new Form has for ClientLeft")]
+fn a_form_without_a_client_area_is_not_resolved() {
+    encode("VERSION 5.00\nBegin VB.Form F\nEnd\n");
+}
+
+#[test]
+fn a_line_without_end_points_has_them_at_the_origin() {
+    let mut properties = Vec::new();
+    for code in 3..=6 {
+        properties.extend([code, 0, 0, 0, 0]);
+    }
+    let expected = body_with(&[record(1, None, "C", 23, &properties)]);
+    assert_eq!(body_of(&encode(&form("Begin VB.Line C\n End"))), expected);
+}
+
+#[test]
+fn a_data_control_with_nothing_set() {
+    let mut properties = vec![2, 0, 0, 0, 0, 0x74, 4, 0xC0, 0];
+    properties.extend([18, 0, 0, 19, 0, 0, 22, 0, 23, 0, 24, 0, 0]);
+    properties.extend([27, 0, 0, 37, 1, 44, 2, 45, 0]);
+    let expected = body_with(&[record(1, None, "D", 37, &properties)]);
+    assert_eq!(body_of(&encode(&form("Begin VB.Data D\n End"))), expected);
 }
 
 #[test]
@@ -733,24 +752,17 @@ fn auto_redraw_is_not_written_yet() {
 }
 
 #[test]
-#[should_panic(expected = "menu shortcut key")]
-fn menu_shortcuts_are_not_written_yet() {
-    encode(&form("Begin VB.Menu M\n Shortcut = ^N\n End"));
-}
-
-#[test]
-#[should_panic(expected = "names none inside an object with its own font")]
-fn an_unnamed_font_on_a_form_with_a_font_is_not_resolved() {
-    let lines = format!(
-        "{}\n{}",
-        font_block("Arial", 400, 0),
-        control("Frame", "B", "TabIndex = 0")
-    );
-    encode(&form(&lines));
-}
-
-#[test]
 #[should_panic(expected = "object-valued property block DataFormat")]
 fn object_valued_blocks_are_not_written_yet() {
     encode(&form("BeginProperty DataFormat\n EndProperty"));
+}
+
+#[test]
+fn the_classes_without_a_window() {
+    let windowless: Vec<&str> = vb6_make::forms::tables::CLASSES
+        .iter()
+        .filter(|c| c.is_windowless())
+        .map(|c| c.name)
+        .collect();
+    assert_eq!(windowless, ["Label", "Shape", "Line", "Image", "OLE"]);
 }

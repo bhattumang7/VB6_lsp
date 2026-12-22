@@ -53,7 +53,7 @@ impl Class {
 
     /// Whether controls of this class have no window of their own.
     pub fn is_windowless(&self) -> bool {
-        matches!(self.name, "Label" | "Shape" | "Line" | "Image")
+        matches!(self.name, "Label" | "Shape" | "Line" | "Image" | "OLE")
     }
 
     /// Whether the class is a designer's root object.

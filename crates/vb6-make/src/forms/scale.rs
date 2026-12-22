@@ -9,7 +9,27 @@ pub struct Environment {
     pub twips_per_pixel_y: i32,
     /// The font a form has when it names none.
     pub default_font: vb6_formats::frx::records::StdFontRecord,
+    /// The installed font faces.
+    pub installed_fonts: Vec<InstalledFont>,
     pub scroll_bars: ScrollBarMetrics,
+}
+
+/// A font face of the system.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledFont {
+    pub name: Vec<u8>,
+    /// The character set the system lists first for the face.
+    pub charset: u8,
+}
+
+impl Environment {
+    /// The character set of the face of this name, if it is installed.
+    pub fn charset_of(&self, name: &[u8]) -> Option<u8> {
+        self.installed_fonts
+            .iter()
+            .find(|f| f.name.eq_ignore_ascii_case(name))
+            .map(|f| f.charset)
+    }
 }
 
 /// The system's scroll bar sizes in pixels.

@@ -102,6 +102,13 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// The number of a menu shortcut, which the line spells without quotes.
+    pub fn shortcut(&self) -> Result<i16, FormError> {
+        // The designer reader puts a space between the parts of a spelling.
+        let spelling = self.text.replace(' ', "");
+        super::shortcut::number(&ansi(&spelling)?).ok_or_else(|| self.refused())
+    }
+
     /// The bytes of a string value: quoted in the line, or held in the companion file.
     pub fn string(&self) -> Result<Vec<u8>, FormError> {
         if let Some(reference) = frx::parse_frx_reference(self.text) {

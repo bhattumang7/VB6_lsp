@@ -1,0 +1,190 @@
+//! The fonts of forms and controls in the compiled form data.
+
+mod form_support;
+
+use form_support::*;
+use vb6_make::forms::FormError;
+
+/// Version, charset, flags, weight, size times 10000, counted name.
+fn font(name: &str, charset: u16, weight: u16, flags: u8, size: u32) -> Vec<u8> {
+    let mut out = vec![1];
+    out.extend(charset.to_le_bytes());
+    out.push(flags);
+    out.extend(weight.to_le_bytes());
+    out.extend(size.to_le_bytes());
+    out.push(name.len() as u8);
+    out.extend(name.as_bytes());
+    out
+}
+
+fn block(name: &str) -> String {
+    format!(
+        "BeginProperty Font\n Name = \"{name}\"\n Size = 9.75\n Charset = 0\n \
+         Weight = 400\n Underline = 0\n Italic = 0\n Strikethrough = 0\n EndProperty"
+    )
+}
+
+/// The record of a frame at [`POSITION`], first in the tab order, with a font or none.
+fn frame(id: u8, name: &str, tab: u8, stored: Option<Vec<u8>>) -> Vec<u8> {
+    let mut properties = [vec![5], POSITION_BYTES.to_vec(), vec![18, tab, 0]].concat();
+    if let Some(stored) = stored {
+        properties.push(27);
+        properties.extend(stored);
+    }
+    record(id, None, name, 3, &properties)
+}
+
+fn form_with_font(stored: Vec<u8>) -> Vec<u8> {
+    let stored = [vec![64], stored].concat();
+    record(0, None, "F", 13, &[&SCALE[..], &CLIENT, &stored].concat())
+}
+
+fn body(form_record: Vec<u8>, controls: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = form_record;
+    out.push(1);
+    out.extend(controls.join(&3u8));
+    out.extend([2, 4]);
+    out
+}
+
+#[test]
+fn a_control_without_font_lines_has_the_font_of_its_form() {
+    let lines = format!(
+        "{}\n{}",
+        block("Arial"),
+        control("Frame", "B", "TabIndex = 0")
+    );
+    let expected = body(
+        form_with_font(font("Arial", 0, 400, 0, 97500)),
+        &[frame(1, "B", 0, None)],
+    );
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+fn the_font_of_a_container_is_not_passed_on() {
+    let inner = control("Frame", "Inner", "TabIndex = 1");
+    let lines = format!(
+        "Begin VB.Frame Outer\n TabIndex = 0\n {}\n {POSITION}\n {inner}\n End",
+        block("Arial")
+    );
+    let mut expected = form_record(&[], &[]);
+    expected.push(1);
+    expected.extend(frame(1, "Outer", 0, Some(font("Arial", 0, 400, 0, 97500))));
+    expected.push(1);
+    expected.extend(frame(2, "Inner", 1, None));
+    expected.extend([2, 2, 4]);
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+fn separate_font_lines_change_the_starting_font() {
+    let lines = [
+        control(
+            "Frame",
+            "All",
+            "TabIndex = 0\n FontName = \"symbol\"\n FontSize = 12\n FontBold = -1\n \
+             FontItalic = -1\n FontUnderline = -1\n FontStrikethru = -1",
+        ),
+        control("Frame", "Size", "TabIndex = 1\n FontSize = 9.75"),
+        control(
+            "Frame",
+            "Unchanged",
+            "TabIndex = 2\n FontName = \"MS Sans Serif\"\n FontSize = 8.25\n FontBold = 0",
+        ),
+    ]
+    .join("\n");
+    // The unchanged one names a face the list of installed fonts lacks.
+    let expected = body(
+        form_record(&[], &[]),
+        &[
+            frame(1, "All", 0, Some(font("symbol", 2, 700, 0x0E, 120000))),
+            frame(2, "Size", 1, Some(font("MS Sans Serif", 0, 400, 0, 97500))),
+            frame(
+                3,
+                "Unchanged",
+                2,
+                Some(font("MS Sans Serif", 0xFFFF, 400, 0, 82500)),
+            ),
+        ],
+    );
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+fn font_lines_of_the_form_are_what_its_controls_start_with() {
+    let lines = format!(
+        "FontName = \"Arial\"\n FontItalic = -1\n{}\n{}",
+        control("Frame", "Same", "TabIndex = 0"),
+        control("Frame", "Upright", "TabIndex = 1\n FontItalic = 0")
+    );
+    let expected = body(
+        form_with_font(font("Arial", 0, 400, 2, 82500)),
+        &[
+            frame(1, "Same", 0, None),
+            frame(2, "Upright", 1, Some(font("Arial", 0, 400, 0, 82500))),
+        ],
+    );
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+fn a_font_block_replaces_what_the_lines_set() {
+    let lines = control(
+        "Frame",
+        "B",
+        &format!("TabIndex = 0\n FontSize = 24\n {}", block("Arial")),
+    );
+    let expected = body(
+        form_record(&[], &[]),
+        &[frame(1, "B", 0, Some(font("Arial", 0, 400, 0, 97500)))],
+    );
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+fn font_names_and_sizes_a_control_refuses() {
+    let long = "a".repeat(32);
+    for (property, value) in [
+        ("FontName", format!("\"{long}\"")),
+        ("FontSize", "-1".to_string()),
+        ("FontSize", "2161".to_string()),
+    ] {
+        let lines = control("Frame", "B", &format!("{property} = {value}"));
+        assert_eq!(
+            encode_with(&form(&lines), &[]),
+            Err(FormError::Refused {
+                control: "B".to_string(),
+                property: property.to_string(),
+                value,
+            })
+        );
+    }
+}
+
+#[test]
+fn the_longest_font_name_and_largest_size() {
+    let name = "a".repeat(31);
+    let lines = control(
+        "Frame",
+        "B",
+        &format!("TabIndex = 0\n FontName = \"{name}\"\n FontSize = 2160"),
+    );
+    let expected = body(
+        form_record(&[], &[]),
+        &[frame(
+            1,
+            "B",
+            0,
+            Some(font(&name, 0xFFFF, 400, 0, 21_600_000)),
+        )],
+    );
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+#[should_panic(expected = "the font B starts with in a form file of version 1 or 2")]
+fn the_starting_font_of_old_form_files_is_not_known_yet() {
+    let source = form(&control("Frame", "B", "TabIndex = 0")).replace("5.00", "2.00");
+    encode(&source);
+}

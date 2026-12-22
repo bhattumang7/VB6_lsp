@@ -4,7 +4,9 @@
 
 use vb6_formats::frm::parse_frm;
 use vb6_formats::frx::records::StdFontRecord;
-use vb6_make::forms::{encode_form, Environment, FormError, FormIdentity, ScrollBarMetrics};
+use vb6_make::forms::{
+    encode_form, Environment, FormError, FormIdentity, InstalledFont, ScrollBarMetrics,
+};
 
 pub fn environment() -> Environment {
     Environment {
@@ -17,6 +19,16 @@ pub fn environment() -> Environment {
             size_times_10k: 82500,
             name: b"MS Sans Serif".to_vec(),
         },
+        installed_fonts: vec![
+            InstalledFont {
+                name: b"Arial".to_vec(),
+                charset: 0,
+            },
+            InstalledFont {
+                name: b"Symbol".to_vec(),
+                charset: 2,
+            },
+        ],
         scroll_bars: ScrollBarMetrics {
             vertical_width: 17,
             vertical_arrow_height: 18,
