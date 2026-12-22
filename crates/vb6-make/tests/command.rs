@@ -62,7 +62,8 @@ fn input(folder: &Folder, installed: &Path) -> BuildInput {
             edition: Edition::Professional,
             product_directory: installed.to_path_buf(),
             requested_output: Some("expected.exe".into()),
-            output_directory: None,
+            // Without it a bare name is written in the current directory.
+            output_directory: Some(folder.path.clone()),
         },
         conditional_constants: None,
         default_icon: system::default_icon(installed).unwrap(),
@@ -161,7 +162,7 @@ fn a_failed_build_is_logged_and_exits_with_one() {
     let installed = installation(&folder);
     folder.write("Project1.vbp", PROJECT);
     folder.write("Module1.bas", "Attribute VB_Name = \"Module1\"\r\nSub Other()\r\nEnd Sub\r\n");
-    let ran = run(&folder, &installed, Some("Enterprise"), &["/m", "Project1.vbp", "/out", "build.log"]);
+    let ran = run(&folder, &installed, Some("Enterprise"), &["/m", "Project1", "/out", "build.log"]);
     assert_eq!(String::from_utf8_lossy(&ran.stderr), "");
     assert_eq!(ran.status.code(), Some(1));
     assert_eq!(

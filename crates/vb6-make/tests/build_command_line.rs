@@ -1,6 +1,9 @@
 //! The arguments of the command line.
 
-use vb6_make::build::{parse_command_line, ArgumentError, CommandLine, CommandLineError, Mode};
+use encoding_rs::{SHIFT_JIS, WINDOWS_1252};
+use vb6_make::build::{
+    parse_command_line, project_file_name, ArgumentError, CommandLine, CommandLineError, Mode,
+};
 use vb6_make::settings::Edition;
 
 fn parse(line: &str) -> CommandLine {
@@ -78,4 +81,40 @@ fn values_and_ends() {
     assert_eq!(parse("/bad /help"), CommandLine { help: true, ..CommandLine::default() });
     assert_eq!(parse("   "), CommandLine::default());
     assert_eq!(parse_command_line("/make", Edition::Professional), Err(CommandLineError));
+}
+
+#[test]
+fn a_project_named_without_an_extension_is_a_vbp_file() {
+    for (name, file) in [
+        ("p", "p.vbp"),
+        ("p.vbp", "p.vbp"),
+        ("p.txt", "p.txt"),
+        ("p.", "p."),
+        (".hidden", ".hidden"),
+        (r"dir.x\p", r"dir.x\p.vbp"),
+        ("dir.x/p", "dir.x/p.vbp"),
+        (r"dir.x\p.q", r"dir.x\p.q"),
+        (r"dir.x\", r"dir.x\.vbp"),
+        ("c:p", "c:p.vbp"),
+        ("c:p.q", "c:p.q"),
+        ("c:", "c:.vbp"),
+        (".:p", ".:p.vbp"),
+    ] {
+        assert_eq!(project_file_name(name, WINDOWS_1252), file, "{name}");
+    }
+}
+
+#[test]
+fn a_project_name_is_cut_at_259_bytes() {
+    let long = "a".repeat(259);
+    assert_eq!(project_file_name(&long, WINDOWS_1252), format!("{long}.vbp"));
+    assert_eq!(project_file_name(&format!("{long}.x"), WINDOWS_1252), format!("{long}.vbp"));
+    let wide = format!("a{}", "\u{3042}".repeat(129));
+    assert_eq!(project_file_name(&format!("{wide}b"), SHIFT_JIS), format!("{wide}.vbp"));
+}
+
+#[test]
+#[should_panic(expected = "double-byte")]
+fn a_cut_inside_a_double_byte_character_is_not_implemented() {
+    project_file_name(&"\u{3042}".repeat(130), SHIFT_JIS);
 }

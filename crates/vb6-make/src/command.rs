@@ -4,8 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::build::{
-    bind_program, build_reporting, output_name, parse_command_line, write_log, BuildError, BuildInput,
-    CommandLine, Mode,
+    bind_program, build_reporting, output_name, parse_command_line, project_file_name, write_log,
+    BuildError, BuildInput, CommandLine, Mode,
 };
 use crate::options::BuildEnvironment;
 use crate::system::{self, SystemError};
@@ -19,8 +19,9 @@ pub fn build_input(command: &CommandLine, project: &str) -> Result<BuildInput, S
     let directory = system::installation_directory()?;
     let (code_page, code_page_id) = system::code_page()?;
     let (language, environment_language) = system::languages(&directory)?;
+    let project = project_file_name(project, code_page);
     // A path that cannot be made full is left to fail where it is read.
-    let project_path = std::path::absolute(project).unwrap_or_else(|_| PathBuf::from(project));
+    let project_path = std::path::absolute(&project).unwrap_or_else(|_| PathBuf::from(&project));
     Ok(BuildInput {
         project_path,
         environment: BuildEnvironment {

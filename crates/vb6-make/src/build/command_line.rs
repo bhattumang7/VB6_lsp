@@ -1,9 +1,45 @@
 //! The command line, as far as building goes.
 
+use encoding_rs::Encoding;
+
 use crate::settings::Edition;
 
 /// The longest output name taken from the command line.
 const OUTPUT_NAME_LIMIT: usize = 0x104;
+
+/// The most bytes of the project's name that are used.
+const PROJECT_NAME_LIMIT: usize = 0x103;
+const PROJECT_EXTENSION: &str = ".vbp";
+
+/// The file a project named on the command line is read from: a name with no
+/// dot after its last separator, or after its drive, gets `.vbp`.
+pub fn project_file_name(name: &str, code_page: &'static Encoding) -> String {
+    let mut bytes = 0;
+    let end = name.char_indices().find_map(|(at, c)| {
+        let size = code_page.encode(c.encode_utf8(&mut [0; 4])).0.len();
+        let start = bytes;
+        bytes += size;
+        if bytes <= PROJECT_NAME_LIMIT {
+            None
+        } else if start == PROJECT_NAME_LIMIT {
+            Some(at)
+        } else {
+            unimplemented!("a project name cut inside a double-byte character")
+        }
+    });
+    let name = &name[..end.unwrap_or(name.len())];
+    let mut characters = name.chars();
+    let path = match (characters.next(), characters.next()) {
+        (Some(_), Some(':')) => characters.as_str(),
+        _ => name,
+    };
+    let file = path.rsplit(['\\', '/']).next().unwrap_or(path);
+    if file.contains('.') {
+        name.to_owned()
+    } else {
+        format!("{name}{PROJECT_EXTENSION}")
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {

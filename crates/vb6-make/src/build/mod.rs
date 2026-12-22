@@ -19,7 +19,9 @@ use encoding_rs::Encoding;
 use vb6_compile::CompileError;
 
 pub use binding::{bind_program, ImportSearch};
-pub use command_line::{parse_command_line, ArgumentError, CommandLine, CommandLineError, Mode};
+pub use command_line::{
+    parse_command_line, project_file_name, ArgumentError, CommandLine, CommandLineError, Mode,
+};
 pub use error::{BuildError, Unsupported};
 
 use crate::options::{application_title, build_options, output_path, BuildEnvironment, Rejection, SourceFacts};
