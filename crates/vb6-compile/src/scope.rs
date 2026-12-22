@@ -1,5 +1,8 @@
 //! What the modules of a project of standard modules see of one another.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
 use vb6_sema::frontend::ast::ProcKind;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{
@@ -20,6 +23,8 @@ pub(crate) struct Declarations<'a> {
 pub(crate) struct StandardModules<'a> {
     pub project_name: &'a str,
     pub modules: Vec<Declarations<'a>>,
+    /// The modules that name a `Type` or `Enum` of a module listed after them.
+    pub forward_types: RefCell<BTreeSet<usize>>,
 }
 
 fn same(one: &str, other: &str) -> bool {
@@ -90,7 +95,7 @@ impl StandardModules<'_> {
                 })
                 .map(|decl| (module, decl))
         };
-        match &ty.qualifier {
+        let decl = match &ty.qualifier {
             Some(qualifier) => {
                 let module = self.modules.iter().position(|m| same(m.name, qualifier));
                 match module {
@@ -102,7 +107,11 @@ impl StandardModules<'_> {
                 }
             }
             None => found(from).or_else(|| (0..self.modules.len()).find_map(found)),
+        };
+        if matches!(decl, Some((module, _)) if module > from) {
+            self.forward_types.borrow_mut().insert(from);
         }
+        decl
     }
 
     /// Variable or procedure `name` of module `module`, seen from `from`.

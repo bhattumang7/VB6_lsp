@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use vb6_compile::{CompileError, Unsupported};
 
 fn compiled(text: &str) -> Object {
     let source = parse("Module1", text);
@@ -118,4 +119,53 @@ fn static_locals_are_released_by_their_places_in_the_static_data() {
     let expected = hex("14 00 20 00 00 00 02 00 00 00 00 00 | 00 00 03 00 10 00 02 00");
     let text = &object.section(".text").data;
     assert_eq!(text[0xFC..0x110], expected[..]);
+}
+
+#[test]
+fn a_modules_static_locals_are_stored_before_the_next_module() {
+    let first = parse("Module1", "Dim a As Long\nSub S()\n    Static n As Long\n    n = 1\nEnd Sub\n");
+    let second =
+        parse("Module2", "Dim b As Long\nSub T()\n    Static k As Long\n    k = 2\nEnd Sub\n");
+
+    let object = read(&compile(project(vec![first.module(), second.module()])).unwrap());
+
+    let text = object.section(".text");
+    let storage: Vec<&str> = relocations(text)
+        .into_iter()
+        .map(|(_, target)| target)
+        .filter(|target| target.starts_with(".bss"))
+        .collect();
+    // Each module: its own 8 bytes, 8 of data, then 4 for its `Static` local, before the next
+    // module's. The object table's two blocks come last.
+    let expected = [
+        ".bss+0x0",  // Module1's object information
+        ".bss+0x14", // Module2's object information
+        ".bss+0x38", // the object table
+        ".bss+0x28",
+        ".bss+0x8", // Module1's data and `Static` data
+        ".bss+0x10",
+        ".bss+0x1c", // Module2's
+        ".bss+0x24",
+        ".bss+0x0", // the root record
+    ];
+    assert_eq!(storage, expected);
+    assert_eq!(object.section(".bss").size, 816);
+}
+
+#[test]
+fn an_enum_of_a_later_module_named_by_a_declaration() {
+    let shared = "Public Enum E\n    One\nEnd Enum\n";
+    for text in [
+        "Dim v As E\n",
+        "Sub S()\n    Dim v As E\nEnd Sub\n",
+        "Sub S(v As E)\nEnd Sub\n",
+        "Function F() As Module2.E\nEnd Function\n",
+    ] {
+        let first = parse("Module1", text);
+        let second = parse("Module2", shared);
+        let refused = compile(project(vec![first.module(), second.module()]));
+        let Err(CompileError::Unsupported(part)) = refused else { panic!("{text}: {refused:?}") };
+        assert_eq!(part, Unsupported::ModuleOrder { module: "Module1".to_owned() }, "{text}");
+
+    }
 }

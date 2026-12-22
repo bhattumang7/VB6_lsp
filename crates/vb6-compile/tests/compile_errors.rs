@@ -47,15 +47,6 @@ fn a_long_fixed_length_string() {
 }
 
 #[test]
-fn a_static_local_in_a_module_that_another_follows() {
-    let source = parse("Module1", "Sub S()\n    Static n As Long\n    n = 1\nEnd Sub\n");
-    let other = parse("Module2", "Sub T()\nEnd Sub\n");
-    let refused = compile(project(vec![source.module(), other.module()]));
-    let Err(error) = refused else { panic!("compiled") };
-    assert_eq!(unsupported(error), Unsupported::Static { module: module() });
-}
-
-#[test]
 fn a_name_outside_the_code_page() {
     let source = parse("\u{4E00}", "");
     let expected = Unsupported::Name { name: "\u{4E00}".to_owned() };

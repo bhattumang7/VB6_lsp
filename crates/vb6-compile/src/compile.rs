@@ -82,9 +82,9 @@ pub enum Unsupported {
     VariableType { module: String, vba_type: VbaType },
     /// A fixed-size array whose elements take more than the language allows.
     ArrayTooLarge { module: String },
-    /// A `Static` local in a module that other modules follow: where its storage then goes is not
-    /// implemented.
-    Static { module: String },
+    /// A module naming a `Type` or `Enum` of a module listed after it: the order the two then
+    /// take in the program is not implemented.
+    ModuleOrder { module: String },
     /// A constant of a kind there is no record for.
     Constant { module: String, constant: Operand },
     /// A name with characters the project's code page does not have.
@@ -213,9 +213,6 @@ pub fn compile_project(
     for (index, module) in project.modules.iter().enumerate() {
         let code = lower_module_in_project(&standard, index, module.arena, OWN_DATA_WORD)
             .map_err(|error| CompileError::Lower { module: module.name.to_owned(), error })?;
-        if code.statics.size != 0 && index + 1 != project.modules.len() {
-            return Err(Unsupported::Static { module: module.name.to_owned() }.into());
-        }
         let data_base = builder.reserve_uninitialized(MODULE_STORAGE);
         let storage = builder.reserve_uninitialized(code.data.size.into());
         // The `Static` locals' storage follows, being sized once the procedures are compiled.
@@ -276,8 +273,12 @@ fn bind_modules(
             bound: bind(m.context, m.arena, m.top, m.spans, m.visibility),
         })
         .collect();
-    let scope = StandardModules { project_name, modules: declarations };
-    modules
+    let scope = StandardModules {
+        project_name,
+        modules: declarations,
+        forward_types: Default::default(),
+    };
+    let bound = modules
         .iter()
         .enumerate()
         .map(|(index, m)| {
@@ -290,7 +291,12 @@ fn bind_modules(
                 Err(CompileError::Binding { module: m.name.to_owned(), diagnostics })
             }
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    if let Some(&index) = scope.forward_types.borrow().first() {
+        let module = modules[index].name.to_owned();
+        return Err(Unsupported::ModuleOrder { module }.into());
+    }
+    Ok(bound)
 }
 
 /// A module's code and the places it has in the object file.
@@ -301,7 +307,8 @@ struct Laid {
     data_base: u32,
     /// Where its data starts in uninitialised storage.
     storage: u32,
-    /// Where the storage of its `Static` locals starts, if it has any.
+    /// Where the storage of its `Static` locals starts, if it has any. It follows the module's
+    /// data and comes before the next module's.
     statics: Option<u32>,
 }
 
