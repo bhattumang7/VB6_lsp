@@ -141,6 +141,12 @@ fn lower_call_expr(
     if let Some(BuiltinCall::Instr { three_arg }) = ctx.module.builtins.get(&node_id.0) {
         return lower_instr_operand(ctx, *three_arg, args_id, expr_arena, arena);
     }
+    if !ctx.module.builtins.contains_key(&node_id.0) {
+        let element = super::element::lower_array_element(ctx, func, args_id, expr_arena, arena)?;
+        if let Some(element) = element {
+            return Ok(element);
+        }
+    }
     let arg = single_index(args_id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
     match ctx.module.builtins.get(&node_id.0) {
         Some(BuiltinCall::Convert(t)) => {
@@ -811,8 +817,7 @@ pub(super) fn resolve_udt_field(
 /// carries the field's combined resolved frame offset directly. No qualifier
 /// sub-node is built (`word[4]` stays 0): the offset is already resolved.
 ///
-/// Sets `ctx.member_symbol` so the statement-level caller can attach the
-/// resolved `SymbolContext` to its `Emitter` before calling `emit_expr`.
+/// The arena records which field the node refers to.
 pub(super) fn lower_udt_field_access(
     ctx: &LowerCtx,
     access_id: NodeId,
@@ -827,12 +832,12 @@ pub(super) fn lower_udt_field_access(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let field = resolve_udt_field(ctx, access_id, base, member)?;
-    ctx.member_symbol.replace(Some(field.sym));
-
     let size_desc = arena.alloc(NodeArena::node(4, 0, field.field_size as u32, 0, 0, 0));
     let mut n = NodeArena::node(0x60, field.type_tag, 0, 0, 0, field.offset as u32);
     n.w[5] = size_desc.0;
-    Ok(arena.alloc(n))
+    let node = arena.alloc(n);
+    arena.set_member_symbol(node, field.sym);
+    Ok(node)
 }
 
 /// A resolved class-instance field/property reference: everything the

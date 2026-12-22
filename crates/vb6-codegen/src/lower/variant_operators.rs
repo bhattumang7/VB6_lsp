@@ -10,6 +10,7 @@ use vb6_sema::sema::operator_types;
 use super::assign::{emit_variant_move, variable_slot, AssignSite, Slot};
 use super::coerce::conversion_tag;
 use super::decl::emit_variant_temp_free;
+use super::element::{is_array_element, lower_variant_element_operand};
 use super::decl::{member_access_base_is_class, single_index};
 use super::expr::{lower_expr, unparenthesized};
 use super::project::names_procedure;
@@ -23,7 +24,7 @@ const TEMPORARY: u16 = 4;
 const CONVERSION: u16 = 0x78;
 /// The node of `^`.
 const POWER: u16 = 0x1a;
-const VARIANT: u16 = 15;
+pub(super) const VARIANT: u16 = 15;
 const STRING: u16 = 16;
 /// Marks a conversion whose `Variant` operand is a temporary.
 const FROM_TEMPORARY: u32 = 0x200;
@@ -103,7 +104,7 @@ pub(super) fn assign_variant_operator(
     let value = lower_operator(ctx, id, expr_arena, &mut arena, &mut releases)?;
     match conversion {
         None => {
-            let mut emitter = emitter_of(ctx, &arena);
+            let mut emitter = Emitter::new(&arena);
             emitter.emit_expr(value.node, 2);
             out.append(&emitter.into_code());
             emit_variant_move(ctx, target, out);
@@ -115,7 +116,7 @@ pub(super) fn assign_variant_operator(
                 node.w[1] = FROM_TEMPORARY;
             }
             let node = arena.alloc(node);
-            let mut emitter = emitter_of(ctx, &arena);
+            let mut emitter = Emitter::new(&arena);
             let on_fpu = emitter.emit_expr(node, 2) != 0;
             target.store_with(ctx, store, on_fpu, &mut emitter);
             out.append(&emitter.into_code());
@@ -125,15 +126,6 @@ pub(super) fn assign_variant_operator(
         emit_variant_temp_free(out, &releases);
     }
     Ok(true)
-}
-
-/// An emitter for the lowered tree, with what its record fields refer to.
-fn emitter_of<'a>(ctx: &LowerCtx, arena: &'a NodeArena) -> Emitter<'a> {
-    let emitter = Emitter::new(arena);
-    match ctx.member_symbol.borrow_mut().take() {
-        Some(symbol) => emitter.with_symbol_context(symbol),
-        None => emitter,
-    }
 }
 
 /// `x = <number>` with a `Variant` `x`: the number is made into a `Variant` in
@@ -158,7 +150,7 @@ pub(super) fn assign_number_to_variant(
     }
     let mut arena = NodeArena::new();
     let value = lower_operand(ctx, id, false, expr_arena, &mut arena)?;
-    let mut emitter = emitter_of(ctx, &arena);
+    let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(value.node, 2);
     out.append(&emitter.into_code());
     emit_variant_move(ctx, target, out);
@@ -268,6 +260,7 @@ fn is_constant_name(ctx: &LowerCtx, id: NodeId) -> bool {
 fn is_simple(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     let id = unparenthesized(id, expr_arena);
     matches!(expr_arena.get(id), ExprNode::Literal { .. })
+        || is_array_element(ctx, id, expr_arena)
         || is_constant_name(ctx, id)
         || is_variable(ctx, id, expr_arena)
 }
@@ -311,6 +304,7 @@ fn is_number_value(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
 fn uses_variable(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     let id = unparenthesized(id, expr_arena);
     is_variable(ctx, id, expr_arena)
+        || is_array_element(ctx, id, expr_arena)
         || match expr_arena.get(id) {
             ExprNode::BinOp { lhs, rhs, .. } => {
                 uses_variable(ctx, *lhs, expr_arena) || uses_variable(ctx, *rhs, expr_arena)
@@ -358,6 +352,13 @@ fn lower_operand(
             return plain(variant_variable(ctx, slot, arena));
         }
         ty.clone()
+    } else if is_array_element(ctx, id, expr_arena) {
+        let ty = operand_type(ctx, id, expr_arena).ok_or(LowerErrorKind::Unresolved)?;
+        // A `Variant` element is the operand itself, as a variable is.
+        if ty == VbaType::Variant {
+            return plain(lower_variant_element_operand(ctx, id, expr_arena, arena)?);
+        }
+        ty
     } else if constant_name || is_number_value(ctx, id, expr_arena) || is_simple_join(ctx, id, expr_arena)
     {
         operand_type(ctx, id, expr_arena).ok_or(LowerErrorKind::Unresolved)?
@@ -379,7 +380,11 @@ fn lower_operand(
         }
     }
     // The `Variant` made of a computed string owns it.
-    let owns = !variable && !constant_name && ty == VbaType::String;
+    // A `String` element is borrowed, as a variable is.
+    let owns = !variable
+        && !constant_name
+        && !is_array_element(ctx, id, expr_arena)
+        && ty == VbaType::String;
     let offset = ctx.take_temp(10, owns);
     let temp = temporary(offset, arena);
     let mut node = NodeArena::node(CONVERSION, VARIANT, value.0, u32::from(source), temp.0, 0);

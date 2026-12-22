@@ -680,7 +680,7 @@ impl<'a> Emitter<'a> {
 
     /// Resolve the LHS reference of an assignment statement.
     fn resolve_assign_lhs(&self, lhs: NodeRef, ln: &RawNode) -> RefDescriptor {
-        let sym = self.sym.as_ref().expect(
+        let sym = self.symbol_of(lhs).expect(
             "0x2c assignment needs the LHS symbol context \
              (Emitter::with_symbol_context)",
         );
@@ -907,7 +907,7 @@ impl<'a> Emitter<'a> {
             return false;
         }
         let ctx_kind = self.arena.get(NodeRef(p6n.w[5])).w[0] as i32;
-        let sym = self.sym.as_ref().expect(
+        let sym = self.symbol_of(p6).expect(
             "dispatch-binding path needs the module symbol context \
              (Emitter::with_symbol_context)",
         );
@@ -1047,13 +1047,18 @@ impl<'a> Emitter<'a> {
     /// method-binding sub-paths.
     fn op_member_reference(&mut self, node: NodeRef, n: &RawNode, op: i32, context: u32) -> Step {
         let n_type = (n.w[0] >> 16) as i32;
+        self.emit_resolved_reference(node, n, op, context);
+        Step::Done(reference_result(context as i32, n_type))
+    }
+
+    /// Resolve the `0x60` / `0x69` reference and emit it with operation `context`.
+    pub(super) fn emit_resolved_reference(&mut self, node: NodeRef, n: &RawNode, op: i32, context: u32) {
         let desc = if op == 0x69 {
             self.operator_reference_descriptor(node, n)
         } else {
             self.member_reference_descriptor(node)
         };
-        self.emit_reference(&desc, context as i32, 0, n_type);
-        Step::Done(reference_result(context as i32, n_type))
+        self.emit_reference(&desc, context as i32, 0, (n.w[0] >> 16) as i32);
     }
 
     /// Descriptor for the operator-reference (0x69) form.
@@ -1068,7 +1073,7 @@ impl<'a> Emitter<'a> {
 
     /// Descriptor for the member-reference (0x60) form.
     fn member_reference_descriptor(&self, node: NodeRef) -> RefDescriptor {
-        let sym = self.sym.as_ref().expect(
+        let sym = self.symbol_of(node).expect(
             "0x60 member reference needs the module symbol context \
              (Emitter::with_symbol_context)",
         );

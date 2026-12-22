@@ -573,3 +573,24 @@ fn lower_module_alone(text: &str) -> ModuleCode {
     let source = Source::parse("Main", true, text);
     lower_module(&source.bound, &source.arena, 0x0008).expect("lowers")
 }
+
+#[test]
+fn an_element_of_another_modules_array() {
+    let module = lower(
+        "Sub S()\nDim n As Long\nn = a(1)\nn = Other.a(2)\nEnd Sub\n",
+        "Public a(3) As Long\n",
+    )
+    .expect("lowers");
+    assert_eq!(module.constants, [variable(0)]);
+    assert_eq!(
+        module.procs,
+        [proc(
+            &[
+                0xf5, 1, 0, 0, 0, 5, 0, 0, 0x9e, 0x71, 0x78, 0xff, // n = a(1)
+                0xf5, 2, 0, 0, 0, 5, 0, 0, 0x9e, 0x71, 0x78, 0xff, // n = Other.a(2)
+                0x14
+            ],
+            &[(6, 0), (18, 0)],
+        )]
+    );
+}

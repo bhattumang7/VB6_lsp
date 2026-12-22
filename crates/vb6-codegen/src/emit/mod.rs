@@ -183,6 +183,12 @@ impl<'a> Emitter<'a> {
         self
     }
 
+    /// The symbol context of the member reference `node`: its own, or else the
+    /// one given to the emitter.
+    fn symbol_of(&self, node: NodeRef) -> Option<&SymbolContext> {
+        self.arena.member_symbol(node).or(self.sym.as_ref())
+    }
+
     /// The runtime P-code bytes emitted so far. Constant operands read as zero
     /// until the code is consumed.
     pub fn bytes(&self) -> &[u8] {

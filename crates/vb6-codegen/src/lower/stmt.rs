@@ -1248,8 +1248,13 @@ pub(super) fn lower_array_store(
         ExprNode::ArgList { args } => args.clone(),
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
-    if indices.len() != dims as usize {
+    // A dynamic array declares no number of dimensions.
+    let count = u16::try_from(indices.len()).map_err(|_| LowerErrorKind::UnsupportedNode)?;
+    if count == 0 || dims.is_some_and(|declared| declared != count) {
         return Err(LowerErrorKind::UnsupportedNode);
+    }
+    if is_fixed_string_array(ctx, func_id) {
+        return Err(LowerErrorKind::UnsupportedType);
     }
     let elem_tag = vba_type_to_node_tag(&elem).ok_or(LowerErrorKind::UnsupportedType)?;
     let mut on_fpu = false;
@@ -1276,32 +1281,58 @@ pub(super) fn lower_array_store(
     }
     out.push(0x04);
     out.extend_from_slice(&arr_off.to_le_bytes());
-    if dims == 1 {
-        // 1-D element store, by element type. Byte uses a 2-byte escaped opcode.
-        match elem {
-            VbaType::Integer | VbaType::Boolean => out.push(0xa2),
-            VbaType::Long => out.push(0xa3),
-            VbaType::Currency => out.push(0xa4),
-            VbaType::Single => out.push(if on_fpu { 0xa5 } else { 0xa3 }),
-            VbaType::Double | VbaType::Date => out.push(if on_fpu { 0xa6 } else { 0xa4 }),
-            VbaType::String => out.push(0x3b),
-            VbaType::Byte => out.extend_from_slice(&[0xfc, 0xa0]),
-            // Variant element store: move the source variant (loaded by address
-            // above) into the element.
-            VbaType::Variant => out.extend_from_slice(&[0xfc, 0xb0]),
-            _ => return Err(LowerErrorKind::UnsupportedNode),
+    emit_element_store(&elem, count, on_fpu, out)
+}
+
+fn is_fixed_string_array(ctx: &LowerCtx, func_id: NodeId) -> bool {
+    matches!(
+        ctx.module.resolutions.get(&func_id.0),
+        Some(NameResolution::Local { local_idx, .. })
+            if ctx.proc.locals[*local_idx].fixed_string_len.is_some()
+    )
+}
+
+/// The store into an array element, once the value, the indices and the
+/// array's address are pushed. One index stores through the array directly;
+/// with more, the element's address is computed from their number and the
+/// value stored through it.
+fn emit_element_store(
+    elem: &VbaType,
+    count: u16,
+    on_fpu: bool,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    // The element type's place in a run of store instructions.
+    let class = match elem {
+        VbaType::Byte => Some(0),
+        VbaType::Integer | VbaType::Boolean => Some(1),
+        VbaType::Long => Some(2),
+        VbaType::Single => Some(3),
+        VbaType::Double | VbaType::Date => Some(4),
+        VbaType::Currency => Some(5),
+        _ => None,
+    };
+    let arena = NodeArena::new();
+    let mut emitter = Emitter::new(&arena);
+    match class {
+        Some(class) => {
+            // A value on the floating-point stack has its own instruction.
+            let floating = if on_fpu { 6 } else { 0 };
+            if count == 1 {
+                emitter.emit_opcode((0x1a0 | class) + floating);
+            } else {
+                emitter.emit_opcode_with_operand(0x18d, count);
+                emitter.emit_opcode_with_operand((0x280 | class) + floating, 0);
+            }
         }
-    } else {
-        // Multi-dimensional indexed store: compute the element address (0xa7 +
-        // dimension count), then store through it (0x8f for Long).
-        if !matches!(elem, VbaType::Long) {
-            return Err(LowerErrorKind::UnsupportedNode);
-        }
-        out.push(0xa7);
-        out.extend_from_slice(&dims.to_le_bytes());
-        out.push(0x8f);
-        out.push(0x00);
-        out.push(0x00);
+        // A string or `Variant` is stored into a one-dimensional array only.
+        None if count == 1 => match elem {
+            VbaType::String => emitter.emit_opcode(0x1b1),
+            VbaType::Variant => emitter.emit_opcode(0x1b0),
+            _ => return Err(LowerErrorKind::UnsupportedType),
+        },
+        None => return Err(LowerErrorKind::UnsupportedNode),
     }
+    out.append(&emitter.into_code());
     Ok(())
 }

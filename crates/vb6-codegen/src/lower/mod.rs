@@ -30,6 +30,7 @@ use crate::node::{NodeArena, NodeRef};
 mod assign;
 mod coerce;
 mod data;
+mod element;
 mod decl;
 mod expr;
 mod file_io;
@@ -458,7 +459,6 @@ fn lower_body<'m>(
         static_offsets,
         line_tracking: proc_needs_line_tracking(NodeId(proc.body), expr_arena),
         line_markers: RefCell::new(Vec::new()),
-        member_symbol: RefCell::new(None),
         string_receiver: Cell::new(None),
         error_position: Cell::new(None),
         statement_position: Cell::new(None),
@@ -814,14 +814,6 @@ struct LowerCtx<'m> {
     /// Byte offsets of every emitted line-table marker (header, per-statement, and
     /// trailer), in emission (byte) order — backpatched into a forward-delta chain.
     line_markers: RefCell<Vec<usize>>,
-    /// Scratch side-channel: the `SymbolContext` a just-lowered UDT field
-    /// reference (`lower_udt_field_access`) needs its `Emitter` to carry.
-    /// Building the node and resolving its context happen in the same pass,
-    /// but the `Emitter` is constructed by the statement-level caller after
-    /// the whole tree is built — the caller takes this (via
-    /// `member_symbol.borrow_mut().take()`) and attaches it before emitting,
-    /// same pattern as this context's other `Cell`/`RefCell` scratch state.
-    member_symbol: RefCell<Option<crate::emit::SymbolContext>>,
     /// The value of the assignment to a `String` variable being lowered: the
     /// one place where a new string made by `CStr` is handed over. Anywhere
     /// else it has to be kept in a temporary and released.

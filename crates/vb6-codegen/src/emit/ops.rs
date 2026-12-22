@@ -253,8 +253,8 @@ impl<'a> Emitter<'a> {
     /// `0x12` re-emits its child (context 5 promoted to 6); a plain node emits
     /// with context 1 (object region) or the given mode; an opcode-`5` wrapper
     /// emits the object guard + per-type validation when its child is at/above
-    /// the `0x12` boundary. The `0x60`/`0x69` resolved-reference forms need the
-    /// reference resolver and are not implemented.
+    /// the `0x12` boundary. The `0x60`/`0x69` reference forms are resolved and
+    /// emitted with the given mode.
     pub(super) fn emit_typed_node(&mut self, node: NodeRef, mode: u32) {
         let n = *self.arena.get(node);
         let kind = n.w[0] & 0xffff;
@@ -264,9 +264,8 @@ impl<'a> Emitter<'a> {
             return;
         }
         if kind == 0x60 || kind == 0x69 {
-            unimplemented!(
-                "typed node 0x60/0x69 reference resolution is not implemented"
-            );
+            self.emit_resolved_reference(node, &n, kind as i32, mode);
+            return;
         }
         if kind != 5 {
             let m = if n.w[0] & 0xffff_0000 == 0xf_0000 { 1 } else { mode };

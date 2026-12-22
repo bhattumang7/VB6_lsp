@@ -281,12 +281,15 @@ pub(super) fn class_method_param_is_supported(ty: &VbaType, by_val: bool) -> boo
 
 /// If `func_id` resolves to a local array, return its LdAddr frame offset, element
 /// type, and declared dimension count.
-pub(super) fn array_local_info(ctx: &LowerCtx, func_id: NodeId) -> Option<(i16, VbaType, u16)> {
+pub(super) fn array_local_info(
+    ctx: &LowerCtx,
+    func_id: NodeId,
+) -> Option<(i16, VbaType, Option<u16>)> {
     if let Some(NameResolution::Local { local_idx, .. }) = ctx.module.resolutions.get(&func_id.0) {
         let var = &ctx.proc.locals[*local_idx];
         if let VbaType::Array(elem) = &var.vba_type {
-            let dims = var.array_dims.unwrap_or(1);
-            return Some((ctx.local_slot(*local_idx).ok()?.frame_offset, (**elem).clone(), dims));
+            let offset = ctx.local_slot(*local_idx).ok()?.frame_offset;
+            return Some((offset, (**elem).clone(), var.array_dims));
         }
     }
     None

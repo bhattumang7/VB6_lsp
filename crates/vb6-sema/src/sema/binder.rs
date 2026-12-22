@@ -2128,7 +2128,20 @@ impl<'a> Binder<'a> {
     fn bind_call(&mut self, id: NodeId, func: NodeId, args: NodeId) {
         self.call_of_own_name(func);
         self.check_call_arguments(func, args);
-        let ret = self.call_return_type(id, func);
+        // Indexing an array variable gives an element of it; with no
+        // indices the name stands for the whole array.
+        let element = match (self.types.get(&func.0), self.resolutions.get(&func.0)) {
+            (_, Some(NameResolution::Proc(_))) => None,
+            (Some(VbaType::Array(element)), _) => Some((**element).clone()),
+            _ => None,
+        };
+        let indexed = self.arena.get(args);
+        let ret = match element {
+            Some(element) if matches!(indexed, ExprNode::ArgList { args } if !args.is_empty()) => {
+                element
+            }
+            _ => self.call_return_type(id, func),
+        };
         if self.project.is_some() {
             let sem = self.call_sem(id, &ret);
             self.sem_types.insert(id.0, sem);

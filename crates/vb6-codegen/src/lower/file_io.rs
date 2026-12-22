@@ -45,11 +45,8 @@ pub(super) fn lower_file_io(
 
 // ── Operands ─────────────────────────────────────────────────────────────────
 
-fn emit_tree(ctx: &LowerCtx, arena: &NodeArena, root: NodeRef) -> Code {
+fn emit_tree(arena: &NodeArena, root: NodeRef) -> Code {
     let mut emitter = Emitter::new(arena);
-    if let Some(symbol) = ctx.member_symbol.borrow_mut().take() {
-        emitter = emitter.with_symbol_context(symbol);
-    }
     emitter.emit_expr(root, 1);
     emitter.into_code()
 }
@@ -110,7 +107,7 @@ fn lower_plain_value(
     }
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, node, expr_arena, &mut arena)?;
-    Ok(emit_tree(ctx, &arena, root))
+    Ok(emit_tree(&arena, root))
 }
 
 /// A value converted to the numeric type `target` the statement's operand takes.
@@ -127,7 +124,7 @@ fn lower_numeric(
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, node, expr_arena, &mut arena)?;
     let root = coerce_assign_value(ctx, node, root, target, &mut arena)?;
-    Ok(emit_tree(ctx, &arena, root))
+    Ok(emit_tree(&arena, root))
 }
 
 fn is_constant(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> bool {

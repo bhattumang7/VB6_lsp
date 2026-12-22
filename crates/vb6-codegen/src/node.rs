@@ -114,6 +114,8 @@ pub struct NodeArena {
     blobs: Code,
     /// Constants that synthetic nodes name by their index here.
     constants: Vec<Constant>,
+    /// What each record field reference refers to, by node.
+    member_symbols: std::collections::HashMap<u32, crate::emit::SymbolContext>,
 }
 
 /// The flag in word[1] of a comparison node that compares text.
@@ -126,7 +128,17 @@ impl NodeArena {
             nodes: vec![RawNode::default()],
             blobs: Code::new(),
             constants: Vec::new(),
+            member_symbols: Default::default(),
         }
+    }
+
+    /// Record what the field reference `node` refers to.
+    pub(crate) fn set_member_symbol(&mut self, node: NodeRef, symbol: crate::emit::SymbolContext) {
+        self.member_symbols.insert(node.0, symbol);
+    }
+
+    pub(crate) fn member_symbol(&self, node: NodeRef) -> Option<&crate::emit::SymbolContext> {
+        self.member_symbols.get(&node.0)
     }
 
     /// Append literal bytes to the blob store, returning their byte offset (the

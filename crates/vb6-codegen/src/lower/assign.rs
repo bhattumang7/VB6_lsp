@@ -79,7 +79,7 @@ fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), L
     }
 }
 
-const ASSIGN_HANDLERS: [AssignHandler; 13] = [
+const ASSIGN_HANDLERS: [AssignHandler; 12] = [
     assign_runtime_string,
     super::variant_operators::assign_variant_operator,
     assign_owned_concat,
@@ -91,7 +91,6 @@ const ASSIGN_HANDLERS: [AssignHandler; 13] = [
     assign_variant_source,
     assign_class_method_result,
     assign_proc_result,
-    assign_array_element,
     assign_concat_chain,
 ];
 
@@ -553,33 +552,6 @@ fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
     Ok(true)
 }
 
-/// Array element load as the RHS: `r = a(i)` — push the Long index, LdAddr the
-/// array descriptor, the element-load opcode (0x9e for Long), then store to the
-/// target.
-fn assign_array_element(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
-    let ctx = site.ctx;
-    let ExprNode::Call { func, args } = site.expr_arena.get(site.value_id) else {
-        return Ok(false);
-    };
-    let Some((arr_off, elem, _dims)) = array_local_info(ctx, *func) else {
-        return Ok(false);
-    };
-    let idx = single_index(*args, site.expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
-    let load_op: u8 = match elem {
-        VbaType::Long => 0x9e,
-        VbaType::Integer => 0x9d,
-        _ => return Err(LowerErrorKind::UnsupportedNode),
-    };
-    out.append(&lower_expr_to_bytes_coerced(ctx, idx, site.expr_arena, Some(8))?);
-    out.push(0x04);
-    out.extend_from_slice(&arr_off.to_le_bytes());
-    out.push(load_op);
-    let (target, ty) = site.variable()?;
-    let sctx = store_ctx_of(ty, false)?;
-    target.emit_store(ctx, sctx, out);
-    Ok(true)
-}
-
 /// String concatenation chain `s = a & b & c`: emit the first concat, then for
 /// each further operand materialize the running result to a hidden temp
 /// (store-keep 0x23) and concat. The final result is moved into the target
@@ -665,12 +637,6 @@ fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerErro
     let value_is_fresh_string = value_is_fresh_string(ctx, value_id, expr_arena, &arena, value_root);
 
     let mut emitter = Emitter::new(&arena);
-    // A UDT field reference on the RHS (`y = t.X`) resolved through the
-    // real resolver chain and left its `SymbolContext` in this side channel
-    // (see `lower_udt_field_access`) — attach it before emitting.
-    if let Some(sym) = ctx.member_symbol.borrow_mut().take() {
-        emitter = emitter.with_symbol_context(sym);
-    }
     // The assigned value is an rvalue: emit it in value context (2). This is the
     // context that selects the typed floating-point push forms (Double/Date push
     // 0xfa, Single push 0xf9); context 0 would fall to the untyped push (0xf6/0xf5).
@@ -942,6 +908,7 @@ fn lower_udt_field_store(
     let mut lhs_n = NodeArena::node(0x60, field.type_tag, 0, 0, 0, field.offset as u32);
     lhs_n.w[5] = size_desc.0;
     let lhs = arena.alloc(lhs_n);
+    arena.set_member_symbol(lhs, field.sym);
 
     // RHS: the value in its own natural type, then an explicit conversion
     // node inserted when it differs from the field's type (same two-step
@@ -959,7 +926,7 @@ fn lower_udt_field_store(
     asn.w[5] = rhs.0;
     let node = arena.alloc(asn);
 
-    let mut emitter = Emitter::new(&arena).with_symbol_context(field.sym);
+    let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(node, 0);
     out.append(&emitter.into_code());
     Ok(())

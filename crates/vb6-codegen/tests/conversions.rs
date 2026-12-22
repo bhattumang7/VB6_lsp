@@ -163,7 +163,8 @@ fn csng_rounds_a_computed_single_only() {
     check("Dim x As Single\nx = CSng((x * 2!))", "6e 78 ff f9 00 00 00 40 b3 ea 73 78 ff 14");
     // Rounded once, however many times it is asked for.
     check("Dim x As Single\nx = CSng(CSng(x + x))", "6e 78 ff 6e 78 ff ab ea 73 78 ff 14");
-    refused("Dim x As Single\nDim a(1) As Single\nx = CSng(a(0))", LowerErrorKind::UnsupportedNode);
+    // An element is held as it is, like a variable.
+    check("Dim x As Single\nDim a(1) As Single\nx = CSng(a(0))", "f5 00 00 00 00 04 60 ff a0 73 78 ff 14");
 }
 
 #[test]
