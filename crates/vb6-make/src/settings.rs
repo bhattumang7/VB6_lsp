@@ -97,6 +97,8 @@ pub struct ProjectSettings {
     pub switches: NativeSwitches,
     pub unattended: bool,
     pub retained: bool,
+    /// Whether the classes of the program ask for a license key.
+    pub require_license_key: bool,
     pub thread_per_object: bool,
     pub max_threads: u32,
     /// Apartment threading; otherwise single threaded.
@@ -168,6 +170,7 @@ impl ProjectSettings {
             },
             unattended,
             retained: unattended && flag("Retained"),
+            require_license_key: flag("RequireLicenseKey"),
             thread_per_object,
             max_threads,
             apartment_threaded,

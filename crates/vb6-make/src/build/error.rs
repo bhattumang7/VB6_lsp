@@ -1,0 +1,109 @@
+//! Why a project was not built.
+
+use std::fmt;
+use std::io;
+use std::path::PathBuf;
+
+use vb6_build::ObjectNameError;
+use vb6_compile::CompileError;
+use vb6_link::LinkError;
+
+use crate::icon::IconError;
+use crate::options::Rejection;
+use crate::project_file::ProjectFileError;
+use crate::user_resources::ResourceFileError;
+
+/// A part of a project the build does not make yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unsupported {
+    Form,
+    Class,
+    UserControl,
+    PropertyPage,
+    UserDocument,
+    Designer,
+    /// An ActiveX component the project uses.
+    Component,
+    /// A reference to another project.
+    ProjectReference,
+    NativeCode,
+    LinkSwitches,
+    /// Writing the project file back with the next revision number.
+    AutoIncrement,
+    /// A startup `Sub Main` that is private, or more than one of them.
+    SubMain,
+}
+
+#[derive(Debug)]
+pub enum BuildError {
+    Rejected(Rejection),
+    /// `name` is the module, file or reference concerned; empty for a setting.
+    Unsupported { part: Unsupported, name: String },
+    Read { path: PathBuf, error: io::Error },
+    ProjectFile(ProjectFileError),
+    /// The project's own conditional compilation arguments cannot be read.
+    ConditionalConstants,
+    /// A module has errors: their codes and the offsets they are at.
+    Source { module: String, errors: Vec<(u32, u32)> },
+    Resources(ResourceFileError),
+    Icon(IconError),
+    Compile(CompileError),
+    Link(LinkError),
+    /// No object file can be named beside the output.
+    ObjectName(ObjectNameError),
+    /// A name with characters the project's code page does not have.
+    Name(String),
+    Write { path: PathBuf, error: io::Error },
+}
+
+impl BuildError {
+    /// The text the command line build reports, for the failures whose text is known.
+    pub fn message(&self) -> Option<String> {
+        let BuildError::Rejected(rejection) = self else {
+            return None;
+        };
+        let with_path = |text: &str, path: &PathBuf| format!("{text}: '{}'", path.display());
+        Some(match rejection {
+            Rejection::Unlicensed => return None,
+            Rejection::UnattendedWithUserInterface => {
+                "Unattended Project Cannot be visible at runtime.".into()
+            }
+            Rejection::RetainedNotAllowed => "Retained Project cannot be unloaded.".into(),
+            Rejection::NoCreatableComponent => {
+                "No creatable public component detected.\nPress F1 for more information.".into()
+            }
+            Rejection::NoPublicUserControl => {
+                "No public UserControl detected.\nPress F1 for more information.".into()
+            }
+            Rejection::MissingStartup => "Must have startup form or Sub Main()".into(),
+            Rejection::MissingSubMain => "Sub Main() doesn't exist".into(),
+            Rejection::OutputInUse(path) => with_path("Permission denied", path),
+            Rejection::OutputNameTaken(path) => with_path("File already exists", path),
+        })
+    }
+}
+
+impl fmt::Display for BuildError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(message) = self.message() {
+            return f.write_str(&message);
+        }
+        match self {
+            BuildError::Rejected(_) => f.write_str("no licensed edition"),
+            BuildError::Unsupported { part, name } => write!(f, "not supported yet: {part:?} {name}"),
+            BuildError::Read { path, error } => write!(f, "cannot read {}: {error}", path.display()),
+            BuildError::ProjectFile(error) => write!(f, "{error:?}"),
+            BuildError::ConditionalConstants => f.write_str("invalid conditional compilation arguments"),
+            BuildError::Source { module, errors } => write!(f, "errors in {module}: {errors:?}"),
+            BuildError::Resources(error) => write!(f, "{error:?}"),
+            BuildError::Icon(error) => write!(f, "{error:?}"),
+            BuildError::Compile(error) => error.fmt(f),
+            BuildError::Link(error) => error.fmt(f),
+            BuildError::ObjectName(error) => write!(f, "cannot name an object file: {error:?}"),
+            BuildError::Name(name) => write!(f, "{name} is not in the project's code page"),
+            BuildError::Write { path, error } => write!(f, "cannot write {}: {error}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for BuildError {}

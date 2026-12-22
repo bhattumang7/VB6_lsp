@@ -8,3 +8,13 @@ authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
 [dependencies]
 vb6-formats = { path = "../vb6-formats" }
 vb6-object = { path = "../vb6-object" }
+vb6-build = { path = "../vb6-build" }
+vb6-compile = { path = "../vb6-compile" }
+vb6-image = { path = "../vb6-image" }
+vb6-link = { path = "../vb6-link" }
+vb6-sema = { path = "../vb6-sema" }
+vb6-syntax = { path = "../vb6-syntax" }
+encoding_rs = "0.8"
+
+[dev-dependencies]
+encoding_rs = "0.8"

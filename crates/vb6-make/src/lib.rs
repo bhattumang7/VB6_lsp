@@ -6,7 +6,9 @@
 //! * [`version`] — the version resource.
 //! * [`icon`] — icon resources.
 //! * [`user_resources`] — the resources of the project's compiled resource file.
+//! * [`build`] — a project file on disk to a finished program.
 
+pub mod build;
 pub mod forms;
 pub mod icon;
 pub mod options;

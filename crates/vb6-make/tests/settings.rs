@@ -13,6 +13,7 @@ fn defaults() -> ProjectSettings {
         switches: NativeSwitches::default(),
         unattended: false,
         retained: false,
+        require_license_key: false,
         thread_per_object: false,
         max_threads: 1,
         apartment_threaded: false,
@@ -43,7 +44,7 @@ fn an_empty_project_has_the_defaults() {
 fn every_setting_is_read() {
     let text = "CompilationType=-1\nOptimizationType=1\nFavorPentiumPro(tm)=-1\nCodeViewDebugInfo=-1\n\
 NoAliasing=-1\nBoundsCheck=-1\nOverflowCheck=-1\nFlPointCheck=-1\nFDIVCheck=-1\nUnroundedFP=-1\n\
-Unattended=-1\nRetained=1\nThreadPerObject=-1\nMaxNumberOfThreads=4\nThreadingModel=1\n\
+Unattended=-1\nRetained=1\nRequireLicenseKey=1\nThreadPerObject=-1\nMaxNumberOfThreads=4\nThreadingModel=1\n\
 DllBaseAddress=&H12340000\nServerSupportFiles=1\nStartup=\"(None)\"\nMajorVer=2\nMinorVer=3\n\
 RevisionVer=4\nAutoIncrementVer=1\nVersionComments=\"c\"\nVersionCompanyName=\"n\"\n\
 VersionFileDescription=\"d\"\nVersionLegalCopyright=\"r\"\nVersionLegalTrademarks=\"t\"\n\
@@ -66,6 +67,7 @@ VersionProductName=\"p\"\nTitle=\"T\"\nExeName32=\"a.dll\"\nPath32=\"bin\"\nResF
             },
             unattended: true,
             retained: true,
+            require_license_key: true,
             thread_per_object: true,
             max_threads: 4,
             apartment_threaded: true,
@@ -128,6 +130,8 @@ fn threading_model_depends_on_the_project() {
 fn retention_needs_unattended_and_thread_counts_are_corrected() {
     let settings = |text: &str| read(ProjectType::OleDll, text, Edition::Professional);
     assert!(!settings("Retained=1").retained);
+    assert!(!settings("RequireLicenseKey=0").require_license_key);
+    assert!(settings("RequireLicenseKey=-1").require_license_key);
     assert_eq!(settings("Unattended=1\nMaxNumberOfThreads=0").max_threads, 1);
     assert_eq!(settings("Unattended=1\nMaxNumberOfThreads=32768").max_threads, 1);
     assert_eq!(settings("Unattended=1\nMaxNumberOfThreads=32767").max_threads, 32767);

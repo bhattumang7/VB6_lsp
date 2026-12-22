@@ -1,0 +1,206 @@
+//! Compiles the modules, adds what starts the program and its resources, and links.
+
+use std::fs;
+use std::path::Path;
+
+use vb6_build::object_file_name;
+use vb6_compile::{
+    compile_project, procedure_stub, CompileError, ModuleSource, ProcedureKind, ProjectFacts, ProjectSource,
+   
+};
+use vb6_formats::res::{ResourceEntry, ResourceType};
+use vb6_image::{ProcCode, PROJECT_HEADER_LEN};
+use vb6_link::{Input, LinkOptions, Subsystem, Version};
+use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags, SectionId};
+
+use super::project::{Module, Project};
+use super::{BuildError, BuildInput};
+use crate::icon::{icon_resources, IconIds};
+use crate::options::BuildOptions;
+use crate::program::{place_program, Names, ProgramError, ProgramInput};
+use crate::settings::{is_in_process, ProjectSettings};
+use crate::user_resources::user_resources;
+use crate::version::{version_resource, VersionDetails};
+
+/// The symbol a program starts at.
+const ENTRY_SYMBOL: &str = "__vbaS";
+/// Section flags of the resources of the project's resource file and of the version.
+const USER_RESOURCE: u32 = 2;
+/// The first of the two locales in the project tables, whatever the system's is.
+const ENGLISH_US: u32 = 0x409;
+
+fn add_resource(object: &mut ObjectBuilder, entry: &ResourceEntry) -> Result<(), ObjectError> {
+    let kind = match &entry.resource_type {
+        ResourceType::Named(name) => ResourceId::Name(name.as_bytes()),
+        other => ResourceId::Number(other.to_id().unwrap_or_default()),
+    };
+    let name = match &entry.name {
+        vb6_formats::res::ResourceId::Id(id) => ResourceId::Number(*id),
+        vb6_formats::res::ResourceId::Name(name) => ResourceId::Name(name.as_bytes()),
+    };
+    let language = ResourceId::Number(entry.language_id);
+    let section = object.add_resource(SectionFlags(USER_RESOURCE), kind, name, language)?;
+    object.set_data(section, &entry.data)
+}
+
+fn leading_digits(value: &str) -> u32 {
+    value.trim().bytes().take_while(u8::is_ascii_digit).fold(0, |n, d| {
+        n.wrapping_mul(10).wrapping_add(u32::from(d - b'0'))
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn make(
+    input: &BuildInput,
+    project: &Project,
+    settings: &ProjectSettings,
+    options: &BuildOptions,
+    title: &str,
+    modules: &[Module],
+    sub_main: Option<String>,
+) -> Result<Vec<u8>, BuildError> {
+    let code_page = input.code_page;
+    let encode = |text: &str| {
+        let (bytes, _, lossy) = code_page.encode(text);
+        if lossy {
+            return Err(BuildError::Name(text.to_owned()));
+        }
+        Ok(bytes.into_owned())
+    };
+    let optional = |key: &str| project.text.value(key).filter(|v| !v.is_empty()).map(encode).transpose();
+
+    let resources = match &settings.resource_file {
+        Some(name) => {
+            let path = project.directory_path(&input.project_path, name);
+            let data = fs::read(&path).map_err(|error| BuildError::Read { path, error })?;
+            user_resources(&data).map_err(BuildError::Resources)?
+        }
+        None => Vec::new(),
+    };
+    // Checked here so that placing the program cannot fail on the icon.
+    icon_resources(&input.default_icon, &mut IconIds::default()).map_err(BuildError::Icon)?;
+
+    let output_stem = options.output.file_stem().unwrap_or_default().to_string_lossy();
+    let project_name = encode(&project.file.name)?;
+    let help_file = optional("HelpFile")?;
+    let sub_main = sub_main
+        .map(|module| {
+            let code = ProcCode { section: SectionId::UNINITIALIZED, code_len: 0 };
+            let module = encode(&module)?;
+            let stub = procedure_stub(&module, b"Main", ProcedureKind::Sub, code_page, code);
+            Ok::<_, BuildError>(stub.name.unwrap_or_default())
+        })
+        .transpose()?;
+    let program = ProgramInput {
+        kind: project.file.project_type,
+        settings: settings.clone(),
+        require_license_key: settings.require_license_key,
+        remove_unused_control_info: project.file.compatibility.remove_unused_control_info,
+        language: input.language.clone(),
+        names: Names {
+            base_name: encode(&output_stem)?,
+            title: encode(title)?,
+            help_file: help_file.clone().unwrap_or_default(),
+            project_name: project_name.clone(),
+        },
+        sub_main,
+        project_info: None,
+        registration: Vec::new(),
+        icon: input.default_icon.clone(),
+        used_builtin_controls: 0,
+        dispatch_slots: 0,
+        components: Vec::new(),
+        modules: Vec::new(),
+    };
+    let version = version_resource(&VersionDetails {
+        numbers: settings.version,
+        strings: &settings.version_strings,
+        title,
+        output: &options.output,
+        in_process: false,
+        self_registering: false,
+        language_id: input.environment_language,
+    });
+
+    let source = ProjectSource {
+        facts: ProjectFacts {
+            name: project_name,
+            description: optional("Description")?,
+            help_file,
+            help_context: project.text.value("HelpContextID").map_or(0, leading_digits),
+            id: input.project_id.unwrap_or_default(),
+            table_option: is_in_process(project.file.project_type),
+            lcid: ENGLISH_US,
+            second_lcid: input.lcid,
+        },
+        code_page,
+        code_page_id: input.code_page_id,
+        header: [0; PROJECT_HEADER_LEN],
+        modules: modules
+            .iter()
+            .map(|module| ModuleSource {
+                name: &module.name,
+                context: &module.context,
+                arena: &module.arena,
+                top: &module.top,
+                spans: &module.spans,
+                visibility: &module.visibility,
+                method_count: module.method_count,
+            })
+            .collect(),
+    };
+
+    let object_name = object_name(&options.output)?;
+    let object = compile_project(
+        source,
+        |object, root| {
+            for entry in &resources {
+                add_resource(object, entry)?;
+            }
+            let program = ProgramInput { project_info: Some(root), ..program };
+            place_program(object, &program).map_err(|error| match error {
+                ProgramError::Object(error) => error,
+                ProgramError::Icon(_) => unreachable!("the icon was read before"),
+            })?;
+            add_resource(object, &version)
+        },
+        &encode(&object_name)?,
+        input.timestamp,
+    )
+    .map_err(|error| match error {
+        CompileError::Binding { module, diagnostics } => BuildError::Source {
+            module,
+            errors: diagnostics.iter().map(|d| (d.code, d.span.start)).collect(),
+        },
+        other => BuildError::Compile(other),
+    })?;
+
+    let link = LinkOptions {
+        entry: ENTRY_SYMBOL.to_owned(),
+        output_name: options.output.file_name().unwrap_or_default().to_string_lossy().into_owned(),
+        base_address: options.base_address,
+        subsystem: Subsystem::Windows,
+        subsystem_version: Version {
+            major: options.subsystem_version.0,
+            minor: options.subsystem_version.1,
+        },
+        version: Version { major: options.image_version.0, minor: options.image_version.1 },
+        dll: false,
+        debug_info: false,
+        remove_unreferenced: true,
+        merges: vec![(".rdata".to_owned(), ".text".to_owned())],
+        timestamp: input.timestamp,
+    };
+    vb6_link::link(&link, &[Input { name: object_name, data: object }]).map_err(BuildError::Link)
+}
+
+/// The first unused object file name beside the output.
+fn object_name(output: &Path) -> Result<String, BuildError> {
+    let file = output.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut directory = output.parent().unwrap_or(Path::new("")).to_string_lossy().into_owned();
+    directory.push(std::path::MAIN_SEPARATOR);
+    let exists = |name: &[u8]| Path::new(&String::from_utf8_lossy(name).into_owned()).exists();
+    let name = object_file_name(file.as_bytes(), directory.as_bytes(), exists)
+        .map_err(BuildError::ObjectName)?;
+    Ok(String::from_utf8_lossy(&name).into_owned())
+}

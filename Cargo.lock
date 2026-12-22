@@ -1387,8 +1387,15 @@ dependencies = [
 name = "vb6-make"
 version = "0.1.0"
 dependencies = [
+ "encoding_rs",
+ "vb6-build",
+ "vb6-compile",
  "vb6-formats",
+ "vb6-image",
+ "vb6-link",
  "vb6-object",
+ "vb6-sema",
+ "vb6-syntax",
 ]
 
 [[package]]
