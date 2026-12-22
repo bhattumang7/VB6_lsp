@@ -41,6 +41,17 @@ pub struct Environment {
     /// The controls of other libraries and the user controls of the project: what only
     /// the control itself and its registration can tell.
     pub external_controls: Vec<ExternalControl>,
+    /// Given on a system with double-byte character support, which reads every value
+    /// that is not a string in half-width characters: what it makes of the values
+    /// that are not plain ASCII. `None` on other systems.
+    pub half_width: Option<Vec<HalfWidth>>,
+}
+
+/// A value of a designer line and its half-width form, as the system converts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HalfWidth {
+    pub text: String,
+    pub narrow: String,
 }
 
 /// A control of another library or of the project: what its component is, and what

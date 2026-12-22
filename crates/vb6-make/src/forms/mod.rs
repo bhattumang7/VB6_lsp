@@ -31,8 +31,8 @@ use class::{Class, Syntax};
 use vb6_formats::frx::FrxError;
 
 pub use scale::{
-    Axis, ClientArea, Environment, ExternalControl, FormWindow, InstalledFont, ListWindow,
-    Persistence, PictureSize, Scale, ScrollBarMetrics,
+    Axis, ClientArea, Environment, ExternalControl, FormWindow, HalfWidth, InstalledFont,
+    ListWindow, Persistence, PictureSize, Scale, ScrollBarMetrics,
 };
 pub use value::Companions;
 
@@ -78,6 +78,11 @@ pub enum FormError {
     },
     /// Only Windows can tell whether the control accepts this value.
     NeedsWindows {
+        control: String,
+        property: String,
+    },
+    /// The environment does not give the half-width form of this value.
+    MissingHalfWidth {
         control: String,
         property: String,
     },
@@ -142,6 +147,12 @@ impl fmt::Display for FormError {
             }
             FormError::NeedsWindows { control, property } => {
                 write!(f, "{property} of {control} can only be checked on Windows")
+            }
+            FormError::MissingHalfWidth { control, property } => {
+                write!(
+                    f,
+                    "the half-width form of {property} of {control} is not given"
+                )
             }
             FormError::MissingClientArea { control } => {
                 write!(f, "the client area of {control} is not given")
@@ -208,55 +219,104 @@ fn point_number(text: &str, symbol: char) -> Option<String> {
     (!text.contains('.')).then(|| text.replace(symbol, "."))
 }
 
-/// Rewrite the real numbers of a designer section, as the user's locale reads them.
+/// Rewrite the numbers of the font and data format blocks that are not whole, as the
+/// user's locale reads them.
 fn localize(block: &mut BeginBlock, symbol: char) -> Result<(), FormError> {
     let class = Class::by_designer_type(&block.control_type);
     for property in &mut block.properties {
-        let real = match class {
-            Some(class) => matches!(
-                class.syntax(&property.name),
-                Some(Syntax::Single | Syntax::X | Syntax::Y | Syntax::Width | Syntax::Height)
-            ),
-            // The lines every control of another library has.
-            None => ["Left", "Top", "Width", "Height"]
-                .iter()
-                .any(|n| n.eq_ignore_ascii_case(&property.name)),
+        let font = class.is_some() && property.name.eq_ignore_ascii_case("Font");
+        if !font && !property.name.eq_ignore_ascii_case("DataFormat") {
+            continue;
+        }
+        let PropValue::Bag(members) = &mut property.value else {
+            continue;
         };
-        match &mut property.value {
-            PropValue::Scalar(text) if real && !text.contains(':') => {
-                *text = point_number(text, symbol).ok_or_else(|| FormError::Refused {
-                    control: block.name.clone(),
-                    property: property.name.clone(),
-                    value: text.clone(),
-                })?;
-            }
-            // The numbers of a font or data format block that are not whole.
-            PropValue::Bag(members)
-                if property.name.eq_ignore_ascii_case("DataFormat")
-                    || class.is_some() && property.name.eq_ignore_ascii_case("Font") =>
-            {
-                for member in members {
-                    if let PropValue::Scalar(text) = &mut member.value {
-                        if !text.starts_with('"')
-                            && !text.contains(':')
-                            && syntax::integer(text).is_none()
-                        {
-                            *text = point_number(text, symbol).ok_or_else(|| FormError::Refused {
-                                control: block.name.clone(),
-                                property: member.name.clone(),
-                                value: text.clone(),
-                            })?;
-                        }
-                    }
+        for member in members {
+            if let PropValue::Scalar(text) = &mut member.value {
+                if !text.starts_with('"') && !text.contains(':') && syntax::integer(text).is_none()
+                {
+                    *text = point_number(text, symbol).ok_or_else(|| FormError::Refused {
+                        control: block.name.clone(),
+                        property: member.name.clone(),
+                        value: text.clone(),
+                    })?;
                 }
             }
-            _ => {}
         }
     }
     block
         .children
         .iter_mut()
         .try_for_each(|child| localize(child, symbol))
+}
+
+/// The most bytes that are read of a value that is not a quoted string.
+const LONGEST_VALUE: usize = 260;
+
+/// Rewrite the values of a designer section that are not strings as they are read:
+/// cut to their longest length; in a number with a fraction the first `.` stands for
+/// the decimal symbol; with double-byte support they are then taken in half-width.
+/// Numbers with a fraction are left written with `.`.
+fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), FormError> {
+    let class = Class::by_designer_type(&block.control_type);
+    let symbol = environment.decimal_symbol;
+    for property in &mut block.properties {
+        let PropValue::Scalar(text) = &mut property.value else {
+            continue;
+        };
+        let syntax = class.and_then(|c| c.syntax(&property.name));
+        if syntax == Some(Syntax::Text) || text.starts_with('"') || text.starts_with("$\"") {
+            continue;
+        }
+        let written = text.clone();
+        if let Some((end, _)) = text.char_indices().nth(LONGEST_VALUE) {
+            if environment.half_width.is_none() || text.is_ascii() {
+                text.truncate(end);
+            }
+        }
+        let fraction = symbol != '.'
+            && !text.contains(':')
+            && match class {
+                Some(_) => matches!(
+                    syntax,
+                    Some(Syntax::Single | Syntax::X | Syntax::Y | Syntax::Width | Syntax::Height)
+                ),
+                // The lines every control of another library has.
+                None => ["Left", "Top", "Width", "Height"]
+                    .iter()
+                    .any(|n| n.eq_ignore_ascii_case(&property.name)),
+            };
+        if fraction {
+            *text = text.replacen('.', symbol.encode_utf8(&mut [0; 4]), 1);
+        }
+        if let Some(known) = &environment.half_width {
+            if !text.is_ascii() {
+                *text = known
+                    .iter()
+                    .find(|h| h.text == *text)
+                    .ok_or_else(|| FormError::MissingHalfWidth {
+                        control: block.name.clone(),
+                        property: property.name.clone(),
+                    })?
+                    .narrow
+                    .clone();
+            }
+        }
+        if fraction {
+            if text.contains('.') {
+                return Err(FormError::Refused {
+                    control: block.name.clone(),
+                    property: property.name.clone(),
+                    value: written,
+                });
+            }
+            *text = text.replace(symbol, ".");
+        }
+    }
+    block
+        .children
+        .iter_mut()
+        .try_for_each(|child| normalized(child, environment))
 }
 
 /// The compiled data of the form described by `form`.
@@ -268,11 +328,12 @@ pub fn encode_form(
 ) -> Result<Vec<u8>, FormError> {
     let root = form.root.as_ref().ok_or(FormError::NotAForm)?;
     let old_format = ["1.00", "2.00"].contains(&form.version.as_str());
-    let mut root = measured(root, environment);
+    let mut root = root.clone();
     if environment.decimal_symbol != '.' {
         localize(&mut root, environment.decimal_symbol)?;
     }
-    let root = &root;
+    normalized(&mut root, environment)?;
+    let root = &measured(&root, environment);
     let tree = tree::build(root, old_format, environment, companions)?;
 
     let mdi_child = value::find(root, "MDIChild", companions)
