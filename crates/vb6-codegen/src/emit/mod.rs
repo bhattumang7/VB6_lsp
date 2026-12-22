@@ -136,9 +136,9 @@ pub struct CallDescriptor {
 /// Drives [`Emitter::emit_expr`] over a [`NodeArena`], writing the runtime
 /// P-code byte stream.
 /// The module symbol context a member-reference (`0x60`) emission needs: the
-/// compiled records heap the resolver reads, the member's byte offset within it
-/// (`EbGetExprContext`), the compiler-context flag byte (`in_ECX + 0xc`), and the
-/// binder-resolved convention `(kind, byref)` for the category-4 path.
+/// compiled records heap the resolver reads, the member's byte offset within it,
+/// the compiler-context flag byte, and the binder-resolved convention
+/// `(kind, byref)` for the category-4 path.
 #[derive(Clone, Debug, Default)]
 pub struct SymbolContext {
     pub heap: Vec<u8>,

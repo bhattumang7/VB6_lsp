@@ -9,8 +9,8 @@
 //!
 //! * the **frame type-context** ([`type_ctx`]) — drives `ProcFrame`'s slot
 //!   sizing/alignment;
-//! * the **load/store context** ([`load_store_ctx`]) — selects the oracle-
-//!   confirmed load/store opcode from the `RT_LOAD_BY_CTX` / `RT_STORE_BY_CTX`
+//! * the **load/store context** ([`load_store_ctx`]) - selects the load/store
+//!   opcode from the `RT_LOAD_BY_CTX` / `RT_STORE_BY_CTX`
 //!   tables in [`crate::emit`].
 //!
 //! Three storage classes are bridged:
@@ -27,17 +27,17 @@ use vb6_sema::sema::VbaType;
 use crate::bind::{LocalVar, ParamFrame, ParamVar, ProcFrame};
 use crate::emit::Emitter;
 
-/// A declared type whose local load/store the bridge cannot yet emit (no
-/// confirmed simple load/store opcode — e.g. String/Byte use runtime-helper
-/// call sequences, and Date/Variant/Object/UDT are not yet mapped).
+/// A declared type whose local load/store the bridge cannot emit (no simple
+/// load/store opcode - e.g. String/Byte use runtime-helper call sequences, and
+/// Date/Variant/Object/UDT are not mapped).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UnsupportedType;
 
 /// Map a `VbaType` to the frame type-context consumed by
 /// [`crate::bind::ProcFrame::declare_local`].
 ///
-/// Returns `None` for types whose frame sizing is not yet confirmed (Date,
-/// Variant, Decimal, arrays) — see `frame_size_of_ctx` in [`crate::bind`].
+/// Returns `None` for types whose frame sizing is not implemented (Date, Variant,
+/// Decimal, arrays) - see `frame_size_of_ctx` in [`crate::bind`].
 pub fn type_ctx(t: &VbaType) -> Option<usize> {
     Some(match t {
         VbaType::Object => 0,
@@ -55,35 +55,28 @@ pub fn type_ctx(t: &VbaType) -> Option<usize> {
         VbaType::Decimal => return None,
         // `As Any` exists only on Declare parameters, never as a frame slot.
         VbaType::Any => return None,
-        // A class-method call's Array argument stages its descriptor
-        // address into the SAME scratch region as `Long` — oracle-
-        // confirmed directly (not assumed from size alone): a `Long`
-        // argument and an `Array` argument in one proc land on the
-        // IDENTICAL temp offset (`oracle_bank/c19_array_arg_mixed_with_
-        // long`). Scoped to this class-member-scratch-region use only —
-        // `type_ctx` is never consulted for a plain array LOCAL's own
-        // frame allocation (that's `declare_anon`'s own `type_ctx: usize`
-        // parameter, set directly, not derived from this function).
+        // A class-method call's Array argument stages its descriptor address into the
+        // same scratch region as `Long`: a `Long` argument and an `Array` argument in one
+        // proc land on the same temp offset. This applies to the class-member scratch
+        // region only - `type_ctx` is never consulted for a plain array local's own
+        // frame allocation (that is `declare_anon`'s own `type_ctx` parameter).
         VbaType::Array(_) => 2,
         VbaType::UserDefined(_) => return None,
     })
 }
 
-/// The load/store type-context for a type that has a confirmed simple
-/// (single-opcode) typed load and store. This is the same indexing as
-/// [`type_ctx`] but restricted to the numeric primitives whose load/store
-/// opcodes are oracle-confirmed (`RT_LOAD_BY_CTX` / `RT_STORE_BY_CTX`):
-/// Integer→1, Long→2, Single→3, Double→4, Currency→6.
+/// The load/store type-context for a type that has a simple (single-opcode) typed
+/// load and store. This is the same indexing as [`type_ctx`] but restricted to the
+/// numeric primitives: Integer->1, Long->2, Single->3, Double->4, Currency->6.
 ///
-/// Returns `None` for String/Byte (which assign via runtime-helper sequences,
-/// not a single load/store opcode) and for Boolean/Date/Variant/UDT (not yet
-/// confirmed) — the bridge reports those as [`UnsupportedType`] rather than
-/// emit an unverified opcode.
+/// Returns `None` for String/Byte (which assign via runtime-helper sequences, not
+/// a single load/store opcode) and for Boolean/Date/Variant/UDT - the bridge
+/// reports those as [`UnsupportedType`].
 pub fn load_store_ctx(t: &VbaType) -> Option<usize> {
     Some(match t {
-        // Object's load opcode (0x6c) is confirmed (see RT_LOAD_BY_CTX); its
-        // store is not — Object assignment always goes through the refcounted
-        // Set-staging path (`fd 9c`, __vbaObjSet), never a plain typed store.
+        // Object's load opcode is 0x6c (see RT_LOAD_BY_CTX); it has no plain store -
+        // Object assignment always goes through the refcounted Set-staging path
+        // (`fd 9c`), never a plain typed store.
         VbaType::Object => 0,
         // Boolean is stored exactly as Integer (2-byte, Integer-class storage and
         // load/store opcodes — same node tag 6).
@@ -104,8 +97,7 @@ pub fn load_store_ctx(t: &VbaType) -> Option<usize> {
 }
 
 /// Emit a typed load of a local variable at `frame_offset`, opcode chosen from
-/// `ty`. Errors with [`UnsupportedType`] for a type without a confirmed simple
-/// load opcode.
+/// `ty`. Errors with [`UnsupportedType`] for a type without a simple load opcode.
 pub fn emit_local_load(
     emitter: &mut Emitter,
     ty: &VbaType,
@@ -132,9 +124,9 @@ pub fn emit_local_store(
 /// `local_idx` (as in [`vb6_sema::sema::NameResolution::Local`]), so a resolved
 /// local maps directly to its frame slot.
 ///
-/// Returns `Err(UnsupportedType)` if any local has a type whose frame size is
-/// not yet confirmed ([`type_ctx`] is `None`) — the whole frame layout would be
-/// wrong past that point, so we refuse rather than guess.
+/// Returns `Err(UnsupportedType)` if any local has a type whose frame size is not
+/// implemented ([`type_ctx`] is `None`) - the whole frame layout would be wrong
+/// past that point.
 pub fn frame_from_local_types(types: &[VbaType]) -> Result<Vec<LocalVar>, UnsupportedType> {
     let mut frame = ProcFrame::new();
     let mut out = Vec::with_capacity(types.len());
@@ -195,7 +187,7 @@ pub fn emit_byval_param_store(
 }
 
 /// Emit a ByRef parameter load.  ByRef parameter opcodes are
-/// `RT_LOAD_BY_CTX[ctx] + 0x14` (oracle-confirmed for Long: 0x6c→0x80).
+/// `RT_LOAD_BY_CTX[ctx] + 0x14` (for Long: 0x6c->0x80).
 pub fn emit_byref_param_load(
     emitter: &mut Emitter,
     ty: &VbaType,
@@ -207,7 +199,7 @@ pub fn emit_byref_param_load(
 }
 
 /// Emit a ByRef parameter store.  ByRef parameter store opcodes are
-/// `RT_STORE_BY_CTX[ctx] + 0x14` (oracle-confirmed for Long: 0x71→0x85).
+/// `RT_STORE_BY_CTX[ctx] + 0x14` (for Long: 0x71->0x85).
 pub fn emit_byref_param_store(
     emitter: &mut Emitter,
     ty: &VbaType,
@@ -222,8 +214,8 @@ pub fn emit_byref_param_store(
 /// taken in declaration order (left-to-right).  The returned `Vec<ParamVar>`
 /// is indexed by the binder's `param_idx`.
 ///
-/// Returns `Err(UnsupportedType)` if any parameter has a type whose frame size
-/// is not yet confirmed.
+/// Returns `Err(UnsupportedType)` if any parameter has a type whose frame size is
+/// not implemented.
 pub fn param_frame_from_types(
     types: &[VbaType],
     byref_flags: &[bool],
@@ -273,7 +265,7 @@ pub fn emit_resolved_param_store(
 // ── Module global bridge ──────────────────────────────────────────────────────
 
 /// Emit a module-level global variable load.  Opcodes are
-/// `RT_LOAD_BY_CTX[ctx] + 0x28` (oracle-confirmed: Integer=0x93, Long=0x94,
+/// `RT_LOAD_BY_CTX[ctx] + 0x28` (Integer=0x93, Long=0x94,
 /// Double=0x97).  `module_desc` is the compiled module-object descriptor (the
 /// 2-byte value the compiled form assigns to this module); `field_offset` is
 /// the byte offset of this variable within the module's global data block.
@@ -290,7 +282,7 @@ pub fn emit_global_var_load(
 
 /// Emit a module-level global variable store (mirror of
 /// [`emit_global_var_load`]).  Opcodes are `RT_STORE_BY_CTX[ctx] + 0x28`
-/// (oracle-confirmed: Integer=0x98, Long=0x99, Double=0x9c).
+/// (Integer=0x98, Long=0x99, Double=0x9c).
 pub fn emit_global_var_store(
     emitter: &mut Emitter,
     ty: &VbaType,

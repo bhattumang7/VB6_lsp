@@ -34,7 +34,7 @@ Arrows point from a crate to what it depends on. A library never depends on the 
 
 | Crate | Owns |
 |-------|------|
-| `vb6-syntax` | Scanner, parser, AST, diagnostics, conditional compilation. The grammar is validated against the real compiler's behaviour, not against a generated grammar. |
+| `vb6-syntax` | Scanner, parser, AST, diagnostics, conditional compilation. The grammar is validated against VB6's behaviour, not against a generated grammar. |
 | `vb6-sema` | Name resolution and types. `children()` on every AST node is derived, and an invariant test fails if a node kind is not covered by resolution. |
 | `vb6-formats` | File formats: `.vbp`/`.vbg` projects, the designer section of `.frm`/`.ctl`/`.pag`/`.dob`, `.frx`/`.ctx` companion blobs (record readers and writers plus decoded values), `.res` resources. No dependency on the analysis. |
 | `vb6-engine` | `Session`: every IDE query over a set of modules. Takes the form designer parser from `vb6-formats`. |
@@ -52,7 +52,7 @@ Tests check the exact result (the parsed tree, the exact messages and positions)
 something was reported.
 
 Some tests run over a corpus of third-party VB6 projects that is too large to keep in the
-repository. They look in `VB6_CORPUS_DIR` or `../re_lab/corpus` and report that they were skipped
+repository. They look in `VB6_CORPUS_DIR` or a `corpus` folder beside the repository and report that they were skipped
 when it is absent.
 
 ## The compiler

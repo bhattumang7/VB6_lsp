@@ -151,7 +151,7 @@ impl<'a> Emitter<'a> {
                 if desc.word6 & 1 == 0 {
                     unimplemented!(
                         "reference kind 0xa, +6 field bit 0 clear: the \
-                         nType-as-operand fallback shape is not captured on disk"
+                         nType-as-operand fallback shape is not implemented"
                     );
                 }
                 (0x190, desc.word8, n_op)
@@ -160,7 +160,7 @@ impl<'a> Emitter<'a> {
             // no field for, plus a non-default finalize-emit mode; gated.
             4 => unimplemented!(
                 "reference kind 4: second operand word / finalize-emit mode \
-                 not captured on disk"
+                 not implemented"
             ),
             // kinds 8/9/0xb handled by the operator-reference emission.
             8 | 9 | 0xb => unreachable!(),
@@ -334,12 +334,11 @@ impl<'a> Emitter<'a> {
         }
         // Store with conversion: opcode = base + 0x10 +
         // EXPR_STORE_CONV[type offset][sub], where sub combines the inverted
-        // flag bits 0x1000 and 0x800. The table's confirmed exact extent is
-        // offsets 2..=9; other offsets are not covered.
+        // flag bits 0x1000 and 0x800. The table covers offsets 2..=9.
         if !(2..=9).contains(&off3) {
             unimplemented!(
                 "store conversion (0x8000 path) for type offset {off3}: \
-                 outside the conversion table's confirmed 2..=9 extent"
+                 outside the conversion table's 2..=9 extent"
             );
         }
         let inv12 = 1 - ((f_flags >> 0xc) & 1) as i32;
@@ -536,11 +535,9 @@ impl<'a> Emitter<'a> {
     /// set — a COM-bypass edge case, same convention as
     /// [`crate::resolver::fill_binding_desc`]'s own bypass).
     ///
-    /// This ports only the function's FIRST half. Its second half — building
-    /// the final kind-8 descriptor the caller consumes — reads a side-table
-    /// located via a pointer stored in the module heap (byte offset `0x1c`)
-    /// that this pipeline has no model for; that part is not ported (see
-    /// the private note), never guessed.
+    /// Only the first half is implemented. The second half - building the final kind-8
+    /// descriptor the caller consumes - reads a side table located through a pointer
+    /// stored in the module heap (byte offset `0x1c`) that is not modelled.
     #[cfg(test)]
     #[cfg(test)]
     pub(super) fn emit_binary_op_code_temp_descriptor(

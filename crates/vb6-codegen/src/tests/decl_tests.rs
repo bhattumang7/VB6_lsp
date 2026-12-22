@@ -1,16 +1,14 @@
 //! Tests for the declaration compiler ([`crate::decl`]).
 //!
-//! Expected record bytes are derived directly from `EbBuildDeclaration`'s
-//! scalar-member write sequence, not from any emitted-p-code sample.
+//! Expected record bytes follow the scalar-member write sequence.
 
 use crate::decl::{build_declaration_scalar, build_property_slot_scalar, DeclContext};
 use crate::heap::{HeapContext, NIL};
 use crate::resolver::expression_type2;
 
-/// The type category the ported resolver classifier produces for a scalar
-/// property-bag slot (record byte `+1` low3 = 3, inline Long operand at `+0xc`):
-/// category 4 (the call-convention / `EbResolveExprNode` path). Locked as a
-/// regression of the ported declaration → resolver interop.
+/// The type category the resolver classifier produces for a scalar property slot
+/// (record byte `+1` low3 = 3, inline Long operand at `+0xc`): category 4 (the
+/// call-convention path). Locks declaration -> resolver interop.
 const EXPECTED_LONG_SLOT_CATEGORY: i32 = 4;
 
 /// A heap seeded with one big free block at offset 0 (in-place mode, 2-byte
@@ -129,9 +127,9 @@ fn has_parameters_form_is_gated() {
     assert!(r.is_err());
 }
 
-/// Full ported-code round trip: the declaration compiler builds a scalar slot
-/// record, and the ported resolver classifier reads it back cleanly (no gated
-/// path) — the two halves of the compiler agree on the record layout.
+/// Round trip: the declaration compiler builds a scalar slot record, and the
+/// resolver classifier reads it back cleanly - both halves agree on the record
+/// layout.
 #[test]
 fn scalar_slot_record_flows_through_resolver() {
     let mut h = seeded_heap(0x400);
@@ -164,14 +162,13 @@ fn scalar_slot_record_flows_through_resolver() {
     // without hitting any gated path.
     let et = expression_type2(&h.mem, slot as usize);
     assert_eq!(et.code, 0);
-    // The declaration-built operand classifies through the ported tables (the
-    // call-convention category); full resolve_ident_ref category 4 needs the
-    // EbResolveExprNode path, which is separately gated.
+    // The declaration-built operand classifies as the call-convention category; full
+    // category 4 resolution needs the context-node path, which is separate.
     assert_eq!(et.category, EXPECTED_LONG_SLOT_CATEGORY);
 }
 
-/// The record `build_declaration_scalar` produces must resolve through the
-/// ported resolver: a scalar member's inline type node sits at `+0x2c`, but the
+/// The record `build_declaration_scalar` produces must resolve: a scalar member's
+/// inline type node sits at `+0x2c`, but the
 /// resolver reads the operand pointer at `+0xc`; confirm the record is at least
 /// internally consistent for the fields the resolver inspects (`+0`, `+1`).
 #[test]
@@ -245,7 +242,7 @@ fn record_declaration_builds_one_field_slot_per_entry() {
     assert_eq!(h.mem[field_y as usize + 1], 0x03);
     assert_eq!(h.mem[field_y as usize + 0xc], 8);
 
-    // Each field resolves cleanly through the ported classifier.
+    // Each field resolves cleanly through the classifier.
     assert_eq!(expression_type2(&h.mem, field_x as usize).category, EXPECTED_LONG_SLOT_CATEGORY);
     assert_eq!(expression_type2(&h.mem, field_y as usize).category, EXPECTED_LONG_SLOT_CATEGORY);
 }
@@ -281,3 +278,4 @@ fn record_declaration_with_no_fields_leaves_prior_gate_intact() {
     let rec = build_declaration_scalar(&mut h, &ctx, &[]).unwrap();
     assert_eq!(h.mem[rec as usize + 0x2c], 0);
 }
+

@@ -9,10 +9,9 @@
 //! **`ProcFrame`** — the runtime frame allocator.  Given a sequence of local
 //! variable declarations (name + type context), it assigns each variable a
 //! signed 16-bit frame offset (relative to the proc's virtual frame pointer)
-//! using the alignment and sizing rules confirmed by empirical probes against
-//! the real VB6 compiler.
+//! using the alignment and sizing rules below.
 //!
-//! ## Frame layout (confirmed by probe)
+//! ## Frame layout
 //! Frame cursor starts at `PROC_FRAME_BASE = -132`.  For each local, if the
 //! type's frame size is ≥ 4 the cursor is first rounded down to the nearest
 //! multiple of 4, then decremented by the frame size; the result is the
@@ -29,8 +28,7 @@
 //! | 6       | Currency             | 8           |
 //!
 //! Variant (16 bytes) and Date (8 bytes) share their type contexts with the
-//! indirect-type path (typeCtx 0 / unconfirmed); they are handled via
-//! `unimplemented!()` until the mapping is confirmed.
+//! indirect-type path; they are handled via `unimplemented!()`.
 
 use std::collections::HashMap;
 
@@ -170,15 +168,15 @@ fn frame_size_of_ctx(type_ctx: usize) -> i16 {
         6 => 8, // Currency
         10 => 16, // Variant
         _ => unimplemented!(
-            "frame_size_of_ctx: typeCtx {} not yet confirmed (Date/Variant \
+            "frame_size_of_ctx: typeCtx {} is not implemented (Date/Variant \
              use the indirect-type path)",
             type_ctx
         ),
     }
 }
 
-/// Frame cursor before the first local is allocated, relative to the proc
-/// virtual frame pointer. Confirmed by probing for all numeric types.
+/// Frame cursor before the first local is allocated, relative to the proc virtual
+/// frame pointer.
 pub const PROC_FRAME_BASE: i16 = -132;
 
 /// One local variable's binding: its type context and signed frame offset.
@@ -240,24 +238,12 @@ pub struct UdtLayout {
 /// a 4-byte boundary (matching the frame allocator's own "≥4 bytes → 4-byte
 /// align" rule for the struct's OWN placement).
 ///
-/// Confirmed by live-debugging the real VBA6.DLL compiler (breakpoint on the
-/// align-and-accumulate routine while compiling `Type T: A As Integer: B As
-/// Long: C As Double: D As Integer: End Type`): the routine was called once
-/// per field, in declaration order, with exactly `(running_offset, width,
-/// size, round-up)` — `(0,2,2)→0`, `(2,4,4)→4`, `(8,4,8)→8` (Double's width
-/// argument was 4, NOT 8 — the alignment cap), `(16,2,2)→16`. Cross-checked
-/// against the compiled exe's actual `t.A`/`t.B`/`t.C`/`t.D` store operands
-/// (offsets 0/4/8/16 relative to the struct base) — exact match.
-///
-/// The struct's total frame RESERVATION is the final running offset rounded
-/// UP to a 4-byte boundary — oracle-confirmed (not just assumed): the same
-/// live-capture probe's `t` local sits at frame offset -152, i.e. the frame
-/// allocator carved 20 bytes for it, not the unpadded running total of 18.
-/// Field offsets themselves are unaffected (no field needs the padding); it
-/// only widens the struct's own slot so whatever is allocated next starts
-/// 4-byte aligned — the same "≥4 bytes → round to 4" rule
-/// [`ProcFrame::alloc_bytes`] already applies when CARVING the slot, here
-/// applied to the SIZE passed in.
+/// The struct's total frame reservation is the final running offset rounded up to
+/// a 4-byte boundary: a struct of `Integer, Long, Double, Integer` has field
+/// offsets 0/4/8/16 and reserves 20 bytes, not 18. Field offsets themselves are
+/// unaffected; the rounding only widens the struct's own slot so whatever is
+/// allocated next starts 4-byte aligned - the same rule
+/// [`ProcFrame::alloc_bytes`] applies when carving the slot.
 ///
 /// # Panics
 /// Panics if `field_type_ctxs` is empty (a `Type` with no members is not a
@@ -363,7 +349,7 @@ impl ProcFrame {
 
     /// Declare a `Type...End Type` (UDT) local: lay out its fields via
     /// [`udt_layout`] (natural alignment, capped at 4 bytes — see there for
-    /// the confirmed rule), then allocate one frame slot sized for the whole
+    /// the rule), then allocate one frame slot sized for the whole
     /// struct.
     ///
     /// `field_type_ctxs` lists each field's type context in declaration
@@ -467,7 +453,7 @@ impl Default for ProcFrame {
 // ── ParamFrame ────────────────────────────────────────────────────────────────
 
 /// Frame offset of the first parameter slot, relative to the proc virtual
-/// frame pointer. Confirmed by oracle: `ByVal p As Long` → opcode loads at
+/// frame pointer: `ByVal p As Long` is loaded from
 /// frame offset +12.
 pub const PROC_PARAM_BASE: i16 = 12;
 
@@ -601,9 +587,8 @@ impl Default for ParamFrame {
 pub struct GlobalVar {
     /// Internal type context (same indices as [`LocalVar::type_ctx`]).
     pub type_ctx: usize,
-    /// Module-object descriptor word assigned by the compiled form.  The real
-    /// VB6 compiler uses `0x0008` for the first (and typically only) module in
-    /// a single-module project; confirmed by oracle probes.
+    /// Module-object descriptor word assigned by the compiled form: `0x0008` for the
+    /// first (and typically only) module in a single-module project.
     pub module_desc: u16,
     /// Byte offset of this variable within the module's global data block.
     /// The first declared global starts at 0; each subsequent global advances

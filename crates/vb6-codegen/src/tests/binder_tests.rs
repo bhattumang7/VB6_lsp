@@ -1,7 +1,7 @@
 //! Tests for the binder front-half ([`crate::binder`]).
 //!
 //! Bind structures are hand-laid in a byte buffer; values are derived from the
-//! decompiled `EbResolveExprNode`/`EbSetupResult`/`EbMapTypeToCallConv` logic.
+//! Bind structures are hand-laid in a byte buffer.
 
 use crate::binder::{
     get_bind_result, handle_byref, handle_kind, map_type_to_call_conv, resolve_expr_node,

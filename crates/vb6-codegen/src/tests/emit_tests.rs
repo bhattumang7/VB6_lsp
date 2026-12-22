@@ -285,7 +285,7 @@ fn rt_store_table_confirmed_entries() {
 
 #[test]
 fn double_load_emits_6f_and_frame_offset() {
-    // From the empirical probe: Double local `a` is at frame offset -140
+    // Double local `a` is at frame offset -140
     // (0xff74 as i16). Runtime: opcode 0x6f + LE i16 0xff74.
     let mut a = NodeArena::new();
     let v = var_load(&mut a, 4, 0xff74u16 as i16); // typeCtx 4 = Double
@@ -293,7 +293,7 @@ fn double_load_emits_6f_and_frame_offset() {
 }
 
 #[test]
-fn double_load_second_local_probe_offset() {
+fn double_load_second_local_offset() {
     // Double local `b` at frame offset -148 (0xff6c).
     let mut a = NodeArena::new();
     let v = var_load(&mut a, 4, 0xff6cu16 as i16);
@@ -459,7 +459,7 @@ fn add_integer_emits_a9() {
 // *LHS operand's* type tag — not the comparison node's own type tag. Bound
 // opcodes: eq=0x26, ne=0x27, le=0x28, ge=0x29, lt=0x2a, gt=0x2b.
 //
-// Oracle ground truth (re_lab/pcode_lab/cmp_survey.py), Long operands at
+// Long operands at
 // frame offsets a=-136 (0xff78), b=-140 (0xff74):
 //   eq=0xc7, ne=0xcc, le=0xd6, ge=0xe0, lt=0xd1, gt=0xdb
 
@@ -775,7 +775,7 @@ fn emit_reference_4000_object_ntype_emits_0x3e() {
 fn emit_reference_4000_other_ntype_emits_0x262_opcode() {
     // 0x4000 path: f_flags & 0x4000, nType == 5 (Single).
     // u_var6 = 0x262; emit_opcode2(0x262, 0).
-    // RT_OPCODE_BYTE[0x262] = the value at that index (table-confirmed).
+    // RT_OPCODE_BYTE[0x262] = the value at that index.
     use crate::tables::RT_OPCODE_BYTE;
     let expected_opcode = RT_OPCODE_BYTE[0x262];
     let desc = local_desc(0);
@@ -931,7 +931,7 @@ fn emit_reference_store_conversion_uses_conv_table() {
     assert_eq!(bytes1, opc2(idx1, 0x0010));
 }
 
-// ── emit_reference kinds 3/5/0xa/default (2026-07-14 port) ──────────────────
+// ── emit_reference kinds 3/5/0xa/default ──────────────────
 
 #[test]
 fn emit_reference_kind3_uses_0x270_base_and_word6_operand() {
@@ -964,7 +964,7 @@ fn emit_reference_kind_0xa_word6_bit0_set_uses_word8_operand() {
 #[should_panic(expected = "nType-as-operand fallback shape")]
 fn emit_reference_kind_0xa_word6_bit0_clear_is_loud_gated() {
     // The bit-0-clear sub-case (a distinct nType-as-operand fallback) is not
-    // captured on disk — it must loud-gate, never guess.
+    // covered — it must loud-gate, never guess.
     let desc = crate::emit::RefDescriptor { kind: 0xa, operand: 0, word6: 0, word8: 0, flags1: 0 };
     let _ = ref_bytes(&desc, 1, 0, 2);
 }
@@ -989,7 +989,7 @@ fn emit_reference_default_kind_uses_ntype_as_base_and_operand() {
     assert_eq!(bytes, opc2((n_type + 0xb) as usize, n_type as u16));
 }
 
-// ── expr2_finalize_tail recursive re-entry (2026-07-14 port) ─────────────────
+// ── expr2_finalize_tail recursive re-entry ─────────────────
 
 #[test]
 fn expr2_finalize_tail_recurses_with_zeroed_kind3_descriptor() {
@@ -1034,7 +1034,7 @@ fn expr2_finalize_tail_recurses_at_nop6_with_flag_set() {
     assert_eq!(bytes, cat(&[&opc2(0x18d, 0x0099), &opc2(0x270 + 0xb, 0)]));
 }
 
-// ── convert_expression_type (2026-07-14 port) ────────────────────────────────
+// ── convert_expression_type ────────────────────────────────
 
 fn raw4(kind: u32, flags_lo: u16, hi1: i16, hi2_or_word8: u16, word3: u32) -> crate::node::RawNode {
     let mut n = crate::node::RawNode::default();
@@ -1092,7 +1092,7 @@ fn convert_expression_type_kind1_bit2_set_falls_to_settype4_recast() {
 fn convert_expression_type_settype4_else_branch_emits_via_kind1() {
     // kind 2, bit2 clear -> settype4 block (reached from kind 2/4's own
     // clear-bit2 arm; kind 2 chosen so the bare re-emit below hits an
-    // already-ported emit_reference kind, not the still-gated kind 4).
+    // implemented emit_reference kind, not the unimplemented kind 4).
     // expr_desc does NOT qualify (kind != 3, flags1 bit 0x08 clear) -> falls
     // to a bare re-emit of type_desc via emit_reference.
     let mut type_desc = raw4(2, 0x0000, 0, 0, 0);
@@ -1135,7 +1135,7 @@ fn convert_expression_type_kind5_emits_then_gates_0x408_on_triple_flag() {
     // is passed straight through as desc.kind, which for value 5 hits
     // emit_reference's own `5 => ...` n_op arm indirectly via desc.kind==5?
     // No -- desc.kind here is 5, which IS one of emit_reference's OWN kinds
-    // (ported this session: base 0x2a0). Assert the trailing marker byte only,
+    // (base 0x2a0). Assert the trailing marker byte only,
     // to stay independent of that base's own table lookup.
     use crate::tables::RT_OPCODE_BYTE;
     let marker = RT_OPCODE_BYTE[0x408];
@@ -1160,7 +1160,7 @@ fn convert_expression_type_kind5_no_emit_408_when_ctx_flag_clear() {
 fn convert_expression_type_kind8_bare_reemit_no_flag_logic() {
     // kind 0xa (10) specifically needs its `word6` bit 0 set (matches
     // emit_setup_binary_operation's own kind-0xa construction) to hit the
-    // already-ported sub-case, not the still-gated bit0-clear one.
+    // implemented sub-case, not the unimplemented bit0-clear one.
     for (kind, hi1_word6) in [(8u32, 0i16), (9, 0), (10, 1), (0xb, 0)] {
         let mut type_desc = raw4(kind, 0, hi1_word6, 0, 0);
         let mut expr_desc = crate::node::RawNode::default();
@@ -1177,7 +1177,7 @@ fn convert_expression_type_default_kind_emits_nothing() {
     assert!(bytes.is_empty());
 }
 
-// ── EbEmitBinaryOpCode's temp-descriptor construction (2026-07-14 port) ──────
+// ── Binary-operator temp-descriptor construction ──────
 
 #[test]
 fn emit_binary_op_code_temp_descriptor_kind1_when_flags_incomplete() {
@@ -1310,8 +1310,8 @@ fn assign_single_src_into_kind6_emits_nothing() {
 // which sits behind `emit_expr` case `0xe`'s own object-target guard — so
 // there is currently no way to reach it through the full `emit_expr`
 // dispatch (the same front-end-unreachability as the call-finalize paths;
-// see tests/fixtures/NEEDS_ORACLE_CAPTURE.txt). Calling the pure selection
-// function directly still exercises the ported opcode logic exactly.
+// see tests/fixtures/UNCOVERED_PATHS.txt). Calling the pure selection
+// function directly still exercises the opcode selection exactly.
 
 #[test]
 fn object_store_subdispatch_class0_emits_fixed_0x2f8() {
@@ -1346,7 +1346,7 @@ fn object_store_subdispatch_undeciphered_class_is_gated() {
     e.emit_object_store_subdispatch(0xf, 0x12, 0);
 }
 
-// ── emit_compound_op_store (EbEmitAssignmentStmt flag 0x400 + 0x69 LHS) ──────
+// ── emit_compound_op_store (flag 0x400 + 0x69 LHS) ──────
 
 /// Build the compound-op-store LHS shape: a `0x69` node whose `word[4]` child
 /// carries the size descriptor at its own `word[5]`, and whose `word[5]`
@@ -1921,8 +1921,8 @@ fn emit_call_dispatch_finalize_word_is_type_pool_index_of_node9() {
 
 // A repeat call with the same `node9` type value reuses the first-seen
 // type-pool index; a distinct value gets the next index. The pool is shared
-// across call sites emitted by the same `Emitter` (`EbRegisterTypeInfo2`'s
-// first-seen/dedup behaviour), so this must hold across two `emit_call`s.
+// across call sites emitted by the same `Emitter` (first-seen order,
+// deduplicated), so this must hold across two `emit_call`s.
 #[test]
 fn emit_call_dispatch_finalize_word_dedups_across_call_sites() {
     let (mut a, null) = arena_with_null();
@@ -2051,7 +2051,7 @@ fn case_0x43_nondispatch_same_as_0x42_common_path() {
     assert_eq!(nondispatch_common_bytes(0x43), cat(&[&v2(0x42a), &[0x00, 0x00]]));
 }
 
-// ── 0x42/0x43 dispatch-binding path (2026-07-14 port) ────────────────────────
+// ── 0x42/0x43 dispatch-binding path ────────────────────────
 
 /// Build the shared node shape for the dispatch-binding tests: `n` (op 0x42 or
 /// 0x43, type tag 2) -> w5 -> {w4 = a-value node (pooled type value), w5 =
@@ -2190,7 +2190,7 @@ fn case_0x48_traverse_then_0x158_no_dispatch_in_0x20000_region() {
     assert_eq!(emit(&a, n), gl0_then(0x158));
 }
 
-// ── Instruction-emitter cases (EbEmitInstruction2) ───────────────────────────
+// ── Instruction-emitter cases  ───────────────────────────
 
 #[test]
 fn case_0x6e_emits_target_opcode_and_pooled_word() {
@@ -2402,7 +2402,7 @@ fn case_0x5a_complex_binop_branch2() {
 
 #[test]
 fn case_0x6e_with_member_emits_arglist_first() {
-    // member id 1 → EbFindActualNode emits the arg (GL0, context 3) first, then
+    // member id 1 → the list walk emits the arg (GL0, context 3) first, then
     // the target (GL4, context 6), opcode 0x398, pooled word, and member word 1.
     let mut a = NodeArena::new();
     let _null = a.alloc(NodeArena::node(0, 0, 0, 0, 0, 0));
@@ -2655,9 +2655,9 @@ fn assignment_0x2c_emits_rhs_then_resolved_store() {
 }
 
 // RHS Long load (6c f8 ff) then the resolved store of the LHS member at its
-// front-end-resolved frame offset (0x74), through the ported
-// EbEmitAssignmentStmt → resolve_reference2 → value-emitter chain. No
-// trailing reload — oracle-confirmed (e2e_udt_field_scalar_access).
+// front-end-resolved frame offset (0x74), through the
+// assignment -> resolve_reference2 -> value-emitter chain. No
+// trailing reload — verified (e2e_udt_field_scalar_access).
 const ASSIGN_0X2C_BYTES: &[u8] = &[0x6c, 0xf8, 0xff, 0x71, 0x74, 0x00];
 
 // ── Binary-operation setup (0x69) → operator descriptor + value emit ────────
@@ -2684,7 +2684,7 @@ fn binary_op_setup_0x69_kind9_emits() {
 }
 
 // Operand1 (6c f8 ff) + operand2 (6c f4 ff) + the operator opcode (runtime a8 =
-// compile 0x18d) with node[8]=7, via the ported EbSetupBinaryOperation +
+// compile 0x18d) with node[8]=7, via the binary-operation setup +
 // value-emitter kind-9 path. (nOp 5 takes the early finalize; nOp 1-4 finalize
-// via EbEmitExpressionOp is a separate gated piece.)
+// via the expression-op finalize is not implemented.)
 const BINOP_0X69_BYTES: &[u8] = &[0x6c, 0xf8, 0xff, 0x6c, 0xf4, 0xff, 0xa8, 0x07, 0x00];

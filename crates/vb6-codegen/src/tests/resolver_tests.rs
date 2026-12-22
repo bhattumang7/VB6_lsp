@@ -224,7 +224,7 @@ fn resolver_type_category_index_math() {
     assert_eq!(resolver_type_category(0, 3, 0), 0x04);
 }
 
-// ── Reader chain (EbGetExpressionType2 and its helpers) ──────────────────────
+// ── Reader chain (expression type and its helpers) ──────────────────────
 
 /// Build a records heap and place a member record at `record_off` with the given
 /// `+0` flag byte, `+1` byte, and `+0xc` masked dword. Operand p-code bytes are
@@ -334,7 +334,7 @@ fn expression_type2_slot_path_is_gated() {
     assert!(r.is_err());
 }
 
-// ── EbResolveIdentRef dispatcher ─────────────────────────────────────────────
+// ── Name-reference dispatcher ─────────────────────────────────────────────
 
 /// A records heap with an inline member record at 0x10 (operand at 0x1c). `rec0`
 /// / `rec1` are record bytes `+0` / `+1`; `op` / `op_byte1` are the operand's two
@@ -436,12 +436,10 @@ fn resolve_ident_ref_method_binding_zero_slot_gated() {
 
 #[test]
 fn resolve_ident_ref_method_binding_nonzero_slot_remaps_to_0xd_e_f() {
-    // Same method-binding flags, but the has-slot check is NONZERO (slot_id =
-    // 0, the ident_heap default) -> the gate is narrowed: this does NOT hit
-    // the zero-slot COM path at all. The category remaps (1/2/3 -> 0xd/0xe/0xf)
-    // and falls through to the (leaf-ported, not-yet-wired) binding-emit
-    // tail, which still gates -- but with the NEW, more specific message
-    // (proving the narrowing actually took effect, not just re-gating the
+    // Same method-binding flags, but the has-slot check is NONZERO (slot_id = 0, the
+    // ident_heap default): this does NOT hit the zero-slot COM path. The category
+    // remaps (1/2/3 -> 0xd/0xe/0xf) and falls through to the binding-emit tail,
+    // which is unimplemented with its own, more specific message
     // same way).
     let mut a = NodeArena::new();
     let n = ident_node(&mut a, 5, 0);
@@ -463,7 +461,7 @@ fn resolve_ident_ref_method_binding_nonzero_slot_remaps_to_0xd_e_f() {
 
 #[test]
 fn resolve_ident_ref_category_4_gated() {
-    // rec1=3, op byte1=0 → category 4 (gated: EbResolveExprNode).
+    // rec1=3, op byte1=0 -> category 4.
     let mut a = NodeArena::new();
     let n = ident_node(&mut a, 5, 0);
     let h = ident_heap(0x40, 3, 0x02, 0);
@@ -579,7 +577,7 @@ fn type_library_descriptor_is_gated() {
     assert!(r.is_err());
 }
 
-// ── fill_binding_desc (2026-07-14 port) ──────────────────────────────────────
+// ── fill_binding_desc ──────────────────────────────────────
 
 #[test]
 fn fill_binding_desc_common_branch_yields_kind4() {
@@ -644,12 +642,13 @@ fn fill_binding_desc_slot_kind_with_flags_set_is_bypass() {
 }
 
 #[test]
-#[should_panic(expected = "EbFillBindingDesc slot-table path")]
+#[should_panic(expected = "binding descriptor slot-table path")]
 fn fill_binding_desc_slot_kind_without_bypass_is_gated() {
     // Same record shape as the bypass test, but ctx_flag_c bit0 clear ->
-    // needs the live COM slot table (EbBuildSlotTable) -- must loud-gate.
+    // needs the live COM slot table  -- not implemented.
     let mut heap = vec![0u8; 0x30];
     heap[0x10] = 0x02;
     heap[0x10 + 0x14..0x10 + 0x18].copy_from_slice(&(-2i32).to_le_bytes());
     let _ = fill_binding_desc(0, &heap, 0x10, 0);
 }
+

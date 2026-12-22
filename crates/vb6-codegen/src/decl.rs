@@ -1,21 +1,18 @@
 //! Declaration compiler — building the compiled member record ("bag") for a
 //! module declaration, the record the resolver later reads.
 //!
-//! This ports `EbBuildDeclaration`'s scalar-member path: allocate the bag, write
-//! its fields from the declaration descriptor, and attach the inline type node
-//! produced by `EbBuildTypeNode2`'s base-type path. The record (`Type...End
-//! Type`, `type_flags == 8`) path is also ported for plain-scalar fields — it
-//! reuses the same slot loop the parameter path would, building one field
-//! record per field via [`build_property_slot_scalar`]. The parameter slot
-//! loop, the `0x19` (has-parameters) form, the symbol-list threading, and the
-//! COM `ITypeInfo` tail are gated.
+//! The scalar-member path allocates the record, writes its fields from the
+//! declaration descriptor, and attaches the inline type node. The record
+//! (`Type...End Type`, `type_flags == 8`) path handles plain-scalar fields,
+//! building one field record per field via [`build_property_slot_scalar`]. The
+//! parameter slot loop, the `0x19` (has-parameters) form, the symbol-list
+//! threading, and the type-library tail are not implemented.
 
 use crate::heap::HeapContext;
 use crate::typenode::build_inline_type_node;
 
-/// The declaration descriptor `EbBuildDeclaration` reads (its `piContext`).
-/// Only the fields the scalar path consumes are modelled; field names follow
-/// the descriptor's dword/short slots.
+/// The declaration descriptor. Only the fields the scalar path consumes are
+/// modelled; field names follow the descriptor's dword/short slots.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeclContext {
     /// `ctx[0]` — the declaration's signature word (written to record `+8`).
@@ -23,7 +20,7 @@ pub struct DeclContext {
     /// `ctx[3]` — the kind discriminator: `<2` ⇒ method bag, `2..=4` ⇒ interface
     /// bag.
     pub kind_disc: i32,
-    /// `ctx[4]` — the type mode/flags (size class for `EbSetTypeMode2`).
+    /// `ctx[4]` - the type mode/flags (size class).
     pub type_flags: i32,
     /// `ctx[5]` — low 3 bits seed record `+0x3a`.
     pub field5: i32,
@@ -38,15 +35,15 @@ pub struct DeclContext {
     pub flags_c: u16,
     /// `*(short*)(ctx + 0x1a)` — optional-parameter / default marker.
     pub field_1a: i16,
-    /// The return/element type word (`puTypeCode[1]`) fed to `EbBuildTypeNode2`.
+    /// The return/element type word used to build the type node.
     pub return_type_word: u16,
 }
 
-/// `EbBuildDeclaration`'s "bad declaration" status (`0x80028ca1`).
+/// The "bad declaration" status (`0x80028ca1`).
 const EB_BAD_DECL: i32 = 0x80028ca1u32 as i32;
 
-/// Port of `EbSetTypeMode2`: pack the size-class nibble for `mode`
-/// (`1→1, 2→2, 4→4, 8→8`, else `0`) into the high nibble of record byte `+1`.
+/// Pack the size-class nibble for `mode` (`1->1, 2->2, 4->4, 8->8`, else `0`)
+/// into the high nibble of record byte `+1`.
 fn set_type_mode2(heap: &mut HeapContext, rec: u32, mode: i32) {
     let o = (rec + 1) as usize;
     let nibble = (((((mode == 4) as u8 | ((mode == 8) as u8) << 1) << 1 | (mode == 2) as u8) << 1)
@@ -66,27 +63,22 @@ fn get_u16(heap: &HeapContext, off: u32) -> u16 {
     u16::from_le_bytes([heap.mem[o], heap.mem[o + 1]])
 }
 
-/// Port of `EbBuildDeclaration` for a scalar member, OR a record (`Type...End
-/// Type`, `ctx.type_flags == 8`) declaration whose fields are all plain
-/// scalars.
+/// Build the member record for a scalar member, or for a record (`Type...End
+/// Type`, `ctx.type_flags == 8`) declaration whose fields are all plain scalars.
 ///
 /// Allocates the member record and writes its fields from `ctx`. For a plain
 /// scalar (`type_flags != 8`) it stores the inline type node for
-/// `ctx.return_type_word`, as before. For a record (`type_flags == 8`) the
-/// source skips that single-scalar type node entirely and instead runs the
-/// same slot loop the parameter path uses (`LAB_0fac43d7`) — one call here
-/// builds one field record per `field_type_words` entry via
-/// [`build_property_slot_scalar`] (`ctx.slot_count` must equal
+/// `ctx.return_type_word`. For a record (`type_flags == 8`) there is no single
+/// scalar type node; instead one field record is built per `field_type_words`
+/// entry via [`build_property_slot_scalar`] (`ctx.slot_count` must equal
 /// `field_type_words.len()`). `field_type_words` is ignored when
 /// `type_flags != 8`.
 ///
-/// Gated (each `unimplemented!` rather than a guessed byte): a kind
-/// discriminator `>= 5` (no bag is allocated in the source), the `0x19`
-/// has-parameters form, and a non-zero `slot_count` on the non-record
-/// (parameter) path — the parameter slot loop needs per-slot byref/optional/
-/// array descriptors this port doesn't model yet. The symbol-list insertion
-/// (record `+4` / context list head) and the COM `ITypeInfo` tail are the
-/// caller's concern.
+/// Not implemented (each `unimplemented!`): a kind discriminator `>= 5` (no
+/// record is allocated for it), the `0x19` has-parameters form, and a non-zero
+/// `slot_count` on the parameter path (needs per-slot byref/optional/array
+/// descriptors). The symbol-list insertion (record `+4` / context list head) and
+/// the type-library tail are the caller's concern.
 pub fn build_declaration_scalar(
     heap: &mut HeapContext,
     ctx: &DeclContext,
@@ -112,7 +104,7 @@ pub fn build_declaration_scalar(
     write_optional_marker(heap, rec, f1a);
 
     if ctx.flag9 == 0x19 {
-        unimplemented!("EbBuildDeclaration has-parameters form (ctx[9] == 0x19); Phase 6");
+        unimplemented!("declaration with parameters (ctx[9] == 0x19)");
     }
 
     let is_record = ctx.type_flags == 8;
@@ -163,7 +155,7 @@ fn allocate_declaration_record(heap: &mut HeapContext, ctx: &DeclContext) -> Res
         Ok(rec)
     } else {
         unimplemented!(
-            "EbBuildDeclaration kind discriminator >= 5: the source allocates no \
+            "declaration kind discriminator >= 5: there is no \
              bag on this path; Phase 6"
         );
     }
@@ -250,7 +242,7 @@ fn build_record_slots(
 ) -> Result<(), i32> {
     if !is_record {
         unimplemented!(
-            "EbBuildDeclaration parameter slot loop (slot_count > 0); Phase 6"
+            "declaration parameter slots (slot_count > 0)"
         );
     }
     assert_eq!(
@@ -266,17 +258,16 @@ fn build_record_slots(
     Ok(())
 }
 
-/// Port of `EbBuildDeclaration`'s slot-loop body for a simple scalar field/param
-/// (the `local_30 == 0` case): allocate the property bag, link it under the
-/// parent's child list, and store the inline type node at `+0xc` — the operand
-/// the resolver reads.
+/// The slot-loop body for a simple scalar field/param: allocate the property
+/// record, link it under the parent's child list, and store the inline type node
+/// at `+0xc` - the operand the resolver reads.
 ///
 /// `parent_rec` is the owning member record's offset (its child-list head sits at
 /// `parent_rec + 0x28`); `tail` is the caller's running child-list tail
 /// ([`NIL`](crate::heap::NIL) initially). `slot_flags` is the slot's descriptor
-/// flag word (`local_30`); only the all-clear scalar case is handled — the
-/// string (`& 0x20`), array (`& 8`), by-reference (`& 4`) and optional
-/// (`& 0x30`) sub-paths are gated.
+/// flag word; only the all-clear scalar case is handled - the string (`& 0x20`),
+/// array (`& 8`), by-reference (`& 4`) and optional (`& 0x30`) sub-paths are not
+/// implemented.
 pub fn build_property_slot_scalar(
     heap: &mut HeapContext,
     slot_type_word: u16,
@@ -286,7 +277,7 @@ pub fn build_property_slot_scalar(
 ) -> Result<u32, i32> {
     if slot_flags & 0x3e != 0 {
         unimplemented!(
-            "EbBuildDeclaration slot loop: string/array/by-ref/optional slot \
+            "declaration slot: string/array/by-ref/optional slot \
              (flags & 0x3e != 0); Phase 6"
         );
     }

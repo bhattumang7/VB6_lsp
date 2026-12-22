@@ -4,17 +4,24 @@
 
 use std::path::{Path, PathBuf};
 
-/// The corpus directory: `VB6_CORPUS_DIR`, else `re_lab/corpus` beside the repository.
+/// The corpus directory: `VB6_CORPUS_DIR`, else the `corpus` folder found beside
+/// the repository or one level below a folder beside it.
 pub fn corpus_dir() -> PathBuf {
-    match std::env::var_os("VB6_CORPUS_DIR") {
-        Some(dir) => dir.into(),
-        None => Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("..")
-            .join("re_lab")
-            .join("corpus"),
+    if let Some(dir) = std::env::var_os("VB6_CORPUS_DIR") {
+        return dir.into();
     }
+    let beside = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..").join("..");
+    let direct = beside.join("corpus");
+    if direct.is_dir() {
+        return direct;
+    }
+    std::fs::read_dir(&beside)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path().join("corpus"))
+        .find(|p| p.is_dir())
+        .unwrap_or(direct)
 }
 
 /// Every `.frm` and `.ctl` file under `dir`, recursively.

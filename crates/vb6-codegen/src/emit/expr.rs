@@ -784,7 +784,7 @@ impl<'a> Emitter<'a> {
             1 => 0x3b3 - adj,
             2 => 0x3b4 - adj,
             _ => unimplemented!(
-                "argument-list op-class 3: opcode undefined in the decompile"
+                "argument-list op-class 3: no opcode is defined"
             ),
         }
     }

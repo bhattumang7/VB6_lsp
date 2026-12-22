@@ -66,7 +66,7 @@ fn callee_type_info_default_is_value_kind_four() {
 }
 
 #[test]
-#[should_panic(expected = "FUN_0fbe1daa")]
+#[should_panic(expected = "type-library callee kind")]
 fn callee_type_info_typelib_kind_is_gated() {
     let _ = CalleeTypeInfo::TypeLib.kind();
 }

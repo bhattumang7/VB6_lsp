@@ -138,8 +138,7 @@ impl<'a> Emitter<'a> {
 
     /// Sum the byte sizes contributed by an argument list, walking the `0x37` /
     /// `0x33` list nodes (child = `word[4]`, next = `word[5]`). Each element's
-    /// size is `RT_RESULT_TYPE[element type tag]`, except an `0xf0000`-region
-    /// element contributes 4 when `flag` is set. (Port of `EbCalculateStructSize`.)
+    /// element contributes 4 when `flag` is set.
     pub(super) fn emit_calculate_struct_size(&self, list: NodeRef, flag: bool) -> i32 {
         let mut total = 0i32;
         let mut cur = list;
@@ -168,7 +167,7 @@ impl<'a> Emitter<'a> {
         total
     }
 
-    /// Emit a structured type coercion (`EbEmitTypeCoercion4`): traverse the
+    /// Emit a structured type coercion: traverse the
     /// source list, optionally emit the `0x411` prefix, then the coercion opcode
     /// (operand = the interned type value of the source descriptor) followed by
     /// the accumulated struct size.
@@ -189,7 +188,7 @@ impl<'a> Emitter<'a> {
         self.emit_word2(size as u16);
     }
 
-    /// Emit a type conversion (`EbEmitTypeConversion2`): emit the operand list
+    /// Emit a type conversion: emit the operand list
     /// (linked-list walk when implicit, tree traversal when explicit), then the
     /// conversion opcode with an operand taken from the source type node — either
     /// the literal type code (`0x01`) or the interned type value (`0x6f`).
@@ -215,10 +214,10 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Emit expression code (`EbEmitExpressionCode2`): emit the child (context 1),
-    /// then for an `0xf`-type child a sized opcode (`0xeb`/`0xed`), and always the
-    /// per-type validation. `store` selects the store variant (+2). The
-    /// `0x10`-type child branch is gated (its decompiled opcode is unverified).
+    /// Emit expression code: emit the child (context 1), then for an `0xf`-type child
+    /// a sized opcode (`0xeb`/`0xed`), and always the per-type validation. `store`
+    /// selects the store variant (+2). The `0x10`-type child branch is not
+    /// implemented.
     pub(super) fn emit_expression_code2(&mut self, store: bool, node: NodeRef, type_info: u32) {
         let n = *self.arena.get(node);
         self.emit_expr(NodeRef(n.w[4]), 1);
@@ -235,12 +234,12 @@ impl<'a> Emitter<'a> {
         self.emit_validate_type_operation((n.w[0] as i32) >> 16, variant, type_info);
     }
 
-    /// Emit a typed node (`FUN_0fabd27e`): dispatch on the node's opcode.
+    /// Emit a typed node: dispatch on the node's opcode.
     /// `0x12` re-emits its child (context 5 promoted to 6); a plain node emits
     /// with context 1 (object region) or the given mode; an opcode-`5` wrapper
     /// emits the object guard + per-type validation when its child is at/above
     /// the `0x12` boundary. The `0x60`/`0x69` resolved-reference forms need the
-    /// reference resolver and remain gated.
+    /// reference resolver and are not implemented.
     pub(super) fn emit_typed_node(&mut self, node: NodeRef, mode: u32) {
         let n = *self.arena.get(node);
         let kind = n.w[0] & 0xffff;
@@ -251,7 +250,7 @@ impl<'a> Emitter<'a> {
         }
         if kind == 0x60 || kind == 0x69 {
             unimplemented!(
-                "typed node 0x60/0x69 reference resolution (FUN_0fab33e9/FUN_0fab397a); Phase 5"
+                "typed node 0x60/0x69 reference resolution is not implemented"
             );
         }
         if kind != 5 {
@@ -259,7 +258,7 @@ impl<'a> Emitter<'a> {
             self.emit_expr(node, m);
             return;
         }
-        // opcode 5 wrapper (the EbGetTypeSize3 read here is discarded).
+        // opcode 5 wrapper (no size read is needed).
         let child = *self.arena.get(NodeRef(n.w[4]));
         if child.w[0] & 0xffff >= 0x12 {
             if (n.w[1] >> 8) & 0x40 != 0 {
@@ -286,7 +285,7 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Emit a complex binary operation (`EbEmitComplexBinaryOp`): three flag-driven
+    /// Emit a complex binary operation: three flag-driven
     /// shapes (`0x4000`/`0x2000`/`0x8000`) over a nested operand tree, each
     /// emitting the operand, an opcode, and the type/operand words.
     pub(super) fn emit_complex_binary_op(&mut self, node: NodeRef) {
@@ -336,7 +335,7 @@ impl<'a> Emitter<'a> {
         self.emit_word2(word);
     }
 
-    /// Post-operation operand dispatch (`EbDispatchOpcodeToEmitter`): walk `depth`
+    /// Post-operation operand dispatch: walk `depth`
     /// `word[5]` links, unwrap a `0x37` list node (at depth 1) and a `0x11`/`0x2d`
     /// wrapper, then emit the operand with context 2 (or 5 when `type_tag` is
     /// `0x17`).
@@ -357,13 +356,13 @@ impl<'a> Emitter<'a> {
         self.emit_expr(node, if type_tag != 0x17 { 2 } else { 5 });
     }
 
-    /// Emit a method/instruction site (`EbEmitInstruction2`): for `0x6c`/`0x6d`
+    /// Emit a method/instruction site: for `0x6c`/`0x6d`
     /// nodes first emit the resolved argument operand, then the target reference
     /// (context 5 for an object, else 6), the instruction opcode, an optional
     /// argument-size word (flag `0x4000`), the call result-size word (`is_call`),
     /// the type-pool index or 4-byte payload, and the trailing member word.
     /// Walk a `0x37` wrapper chain emitting each child (and the final node) with
-    /// `flags`, up to `depth` links; return the unconsumed tail. (`EbFindActualNode`.)
+    /// `flags`, up to `depth` links; return the unconsumed tail.
     pub(super) fn emit_find_actual_node(&mut self, mut node: NodeRef, flags: u32, mut depth: i32) -> NodeRef {
         while node.0 != 0 && (self.arena.get(node).w[0] & 0xffff) == 0x37 && depth != 0 {
             let nn = *self.arena.get(node);
@@ -379,7 +378,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Walk a `0x37` chain emitting each element's trailing payload — a 4-byte
-    /// value (`0x01` node) or a pooled type word (`0x6f`). (`EbTraverseExprTree3`.)
+    /// value (`0x01` node) or a pooled type word (`0x6f`).
     pub(super) fn emit_traverse_expr_tree3(&mut self, mut node: NodeRef, mut depth: i32) {
         while node.0 != 0 && depth != 0 {
             let n = *self.arena.get(node);

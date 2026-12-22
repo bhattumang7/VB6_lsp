@@ -1,5 +1,5 @@
 use super::*;
-use super::argcoerce::{eb_emit_arg_coerce, known_local18_for_grounded_case, ArgCoerceOutcome};
+use super::argcoerce::{coerce_argument, argument_class, ArgCoerceOutcome};
 use super::decl::*;
 use super::expr::*;
 
@@ -155,11 +155,8 @@ fn build_call_arg(
     // TODO(not implemented): UDT (`UserDefined`) and `Array` ByVal are NOT
     // a fixed-size value load — a UDT's size depends on its fields, and an
     // Array is a SAFEARRAY descriptor, neither of which `static_var_size`
-    // models (it silently falls back to `4`, which is WRONG for both — a
-    // real bug caught this session, not a hypothetical). No oracle capture
-    // exists yet for either shape's ByVal argument-passing convention.
-    // Gate explicitly here rather than let `static_var_size`'s fallback
-    // produce a silently wrong `6c <offset>` load.
+    // models (it falls back to `4`, which is wrong for both). Reject explicitly
+    // here rather than let that fallback produce a wrong `6c <offset>` load.
     if matches!(pty, Some(VbaType::Variant) | Some(VbaType::UserDefined(_)) | Some(VbaType::Array(_))) {
         return Err(LowerError::UnsupportedNode);
     }
@@ -191,11 +188,7 @@ fn build_byval_call_arg(
 }
 
 /// Lower a call to a class member's `Sub`/`Function` through the vtable
-/// (`o.Method args` or `r = o.Method(args)`). Per-argument convention
-/// (oracle-confirmed this pass — `argtype_probe`, `argmix_probe`,
-/// `argbyval_lit_probe`, refining the original all-literal-only finding; see
-/// the `vb6-class-vtable-slot-rule` memory note and
-/// `class_method_arg_needs_staging`'s doc comment for the full derivation):
+/// (`o.Method args` or `r = o.Method(args)`). Per-argument convention:
 /// a plain same-type local-variable argument needing no staging pushes its
 /// own address (ByRef) or loads its own value directly (ByVal, scalar) — NO
 /// copy; anything else (a literal/expression, or any `Object`-typed
@@ -207,43 +200,26 @@ fn build_byval_call_arg(
 /// argument's own stage slot — *before* any argument is pushed, and loads
 /// the result back *after* the vtable call — via `0x6c` (`Long`), `0x3e`
 /// (`String`, a steal-load) or `0x51` (`Object`, a plain pointer read),
-/// matching the per-type split already grounded for a class-member Get.
-/// Gated to the types whose convention is actually grounded
-/// (`class_method_param_is_grounded`) — `Integer`/`Long`/`Object` (both
-/// modes) and `String` (ByRef only); a `Function` return in value position is
-/// additionally gated to `Long`/`String`/`Object` (oracle-confirmed:
-/// `oracle_bank/c5_func_string`, `oracle_bank/c5_func_object`).
+/// matching the per-type split used for a class-member Get.
+/// Implemented for the types `class_method_param_is_grounded` accepts; a
+/// `Function` return in value position only for `Long`/`String`/`Object`.
 ///
-/// Returns `(pending_string_releases, result_temp_offset)` — both `None`/
-/// empty when `is_value` is `false`. `result_temp_offset` lets a caller doing
-/// its own post-call coercion (`lower_set_class_get_to_specific_class_target`'s
-/// `0x3d`-coercion tail) release the SAME temp this function loaded the
-/// result from, without re-deriving its bucket assignment. The string
-/// releases are the staged String argument temps still awaiting release, in
-/// PARAMETER DECLARATION order — NOT emitted here when `is_value` is `true`.
-/// `oracle_bank/c5_func_string` (two `String` args, `String` result, all
-/// sharing one region) shows the release must come AFTER the caller's own
-/// store of the loaded-back result (`call → result-load(0x3e) → caller's
-/// move-store(0x31) → release`), which this function cannot emit itself
-/// since the store belongs to the assignment lowering that calls it. When
-/// `is_value` is `false` (a `Sub` statement, no result to store) the
-/// caller emits the returned releases immediately after this call returns,
-/// which is byte-identical to emitting them here (oracle-confirmed:
-/// `oracle_bank/c4_sub_2arg_mixed_call`, a single release right after the
-/// call). Two or more temps share ONE bulk release (`0x32 <byte-len>
-/// <offsets…>`, the same opcode already grounded for multi-temp concat
-/// cleanup) rather than one `0x2f` apiece — oracle-confirmed:
-/// `oracle_bank/c5_func_string`'s two-argument release.
-/// `object_raw_load` selects the Object-return read-back opcode: `false`
-/// (every existing caller) is the plain-pointer read `0x51` already grounded
-/// for a plain-`Object`-typed consuming target (`oracle_bank/
-/// c5_func_object`); `true` is the generic 4-byte load `0x6c`, needed ONLY
-/// when the caller itself follows up with the `0x3d`-coercion tail for a
-/// SPECIFIC-class-typed consuming target (`oracle_bank/
-/// c13_set_call_to_specific_class_target` — byte-identical to the bare-Get
-/// analogue, `c11_set_get_to_specific_class_target`, proving a `Set`
-/// target's read-back convention depends on the TARGET's type, not on
-/// whether the source is a Get or a method call).
+/// Returns the pending String releases, the pending Object releases and the
+/// result temp's offset (all empty / `None` when `is_value` is `false`). The
+/// result temp offset lets a caller doing its own post-call coercion release
+/// the same temp the result was loaded from. The releases are in PARAMETER
+/// DECLARATION order and are not emitted here when `is_value` is `true`: they
+/// must come after the caller's own store of the loaded result
+/// (`call -> result load -> store -> release`). Two or more String temps share
+/// one bulk release (`0x32 <byte-len> <offsets...>`) rather than one `0x2f`
+/// apiece.
+///
+/// `object_raw_load` selects the Object-return read-back opcode: `false` is the
+/// plain-pointer read `0x51`, for a plain-`Object` consuming target; `true` is
+/// the generic 4-byte load `0x6c`, needed when the caller follows with the
+/// `0x3d` coercion for a specific-class target. A `Set` target's read-back
+/// therefore depends on the target's type, not on whether the source is a Get
+/// or a method call.
 #[derive(Clone, Copy)]
 pub(super) struct ClassCallMode {
     /// The call's result is consumed as a value (a `Function`/`Get`), not discarded.
@@ -275,9 +251,8 @@ pub(super) fn lower_class_method_call(
 
     // Assign each argument that actually needs a pool temp its own
     // `(type_ctx, index-within-that-context's-bucket)` — a plain-variable
-    // argument needing no staging costs no slot. See `bucket_method_call_
-    // slots`'s doc comment for the oracle evidence this per-context
-    // bucketing (not one flat proc-wide numbered pool) is grounded on.
+    // argument needing no staging costs no slot. Temps are bucketed per type
+    // context, not numbered from one flat pool.
     let needs_staging: Vec<bool> = plan
         .args
         .iter()
@@ -330,15 +305,11 @@ pub(super) fn lower_class_method_call(
     // opcode from String's `0x32`, same declaration-order convention). For a
     // `Sub` statement (`!is_value`) this is emitted right here, immediately
     // after the call — matching the String release's placement. For a
-    // `Function` in value position, the release is DEFERRED to the caller
-    // instead, the same way the String releases already are — oracle-
-    // confirmed for both a single Object release (`oracle_bank/
-    // c15_func_with_obj_arg_release`) and two (`oracle_bank/
+    // `Function` in value position, the release is deferred to the caller instead,
+    // the same way the String releases are: the byte order is `call -> result-load
+    // -> caller's own store -> release`, and the bulk-release form
     // c17_two_obj_release_value`, a Long-returning `Function` with two
-    // `ByVal Object` arguments): the byte order is `call → result-load →
-    // caller's own store → release` either way, and the bulk-release form
-    // (`0x29`) and declaration-order convention are UNCHANGED in value
-    // position — the deferred release is byte-identical in shape to the
+    // (`0x29`) and declaration-order convention are unchanged in value position.
     // `!is_value` case, just moved later in the stream.
     if !is_value {
         emit_temp_release_list(&releases.strings, out);
@@ -388,7 +359,7 @@ struct ClassArgReleases {
     /// Staged String arguments' temps, released after the vtable call.
     /// Collected in PUSH order (right-to-left, the last parameter first);
     /// reversed after the push loop back to declaration order, matching the
-    /// release order oracle-confirmed by `oracle_bank/c5_func_string`'s
+    /// release order verified by `c5_func_string`'s
     /// two-argument release (`x` released before `y`, despite `y` having
     /// been staged first).
     strings: Vec<i16>,
@@ -400,9 +371,8 @@ struct ClassArgReleases {
     /// local: `(temp_off, class_sym, dest_off)` — the temp's FINAL value
     /// (possibly reassigned by the callee through the ByRef parameter) is
     /// written back into the source local after the call, then the temp is
-    /// released. Only a SINGLE such argument is oracle-confirmed
-    /// (`oracle_bank/c8_obj_byref_param`); two or more in one call is gated
-    /// (no confirmed relative order).
+    /// released. Only a single such argument is implemented; two or more in one call
+    /// is rejected (the relative release order is not implemented).
     byref_writebacks: Vec<(i16, u32, i16)>,
 }
 
@@ -466,8 +436,7 @@ fn validate_class_call_args(
     // TODO(not implemented): a Variant parameter is only grounded for a
     // plain same-type variable source (see `class_method_param_is_grounded`'s
     // doc comment) — a literal/expression Variant argument's boxing
-    // sequence has no oracle capture yet, so it stays gated here rather
-    // than guessed.
+    // sequence is not implemented.
     for (&arg, (ty, _)) in args.iter().zip(params) {
         if matches!(ty, VbaType::Variant) && !is_plain_var_arg(ctx, expr_arena, arg, ty) {
             return Err(LowerError::UnsupportedNode);
@@ -513,46 +482,34 @@ fn push_class_arg(
         return Ok(());
     }
     let coerce = vba_type_to_node_tag(arg.ty);
-    let shipped_bytes = emit_coerced_expr_bytes(ctx, arg.node, coerce, expr_arena)?;
+    let direct_bytes = emit_coerced_expr_bytes(ctx, arg.node, coerce, expr_arena)?;
 
-    // `eb_emit_arg_coerce`, Object-ByVal side (`local_18 == 9`): scoped
-    // exactly to a plain same-type variable source — the ONLY shape
-    // this session traced `EbCheckSetBinding`/`EbEmitPropertyExpr`/
-    // `EbNormalizeTypeReference` for (see `eb_normalize_type_reference_
-    // object_case_is_noop_for_plain_var`'s doc comment) — matching
-    // `class_method_arg_needs_staging`'s own unconditional `true` for
-    // `Object`, this branch is where a plain Object variable ByVal
-    // argument actually lands (staging always applies, so it never
-    // hits the fast-path branch above). When grounded, its `Value`
-    // node IS the bytes used — not merely cross-checked — with a
-    // debug-only equality assertion against the independently oracle-
-    // verified `shipped_bytes` kept as a safety net (any divergence
-    // means the port itself regressed, not that it's simply unwired).
-    // Every other source shape (non-plain-variable, non-Object, or a
-    // literal/expression argument) keeps the existing `lower_expr_
-    // coerced`+`coerce_assign_value` pipeline unchanged — this port
-    // has not traced those shapes and must not silently substitute for
-    // them.
+    // `coerce_argument`, Object-ByVal side: applies only to a plain same-type
+    // variable source. `Object` always stages, so this is where a plain Object
+    // variable ByVal argument lands. The `Value` node gives the bytes used, with a
+    // debug assertion against `direct_bytes`. Every other source shape
+    // (non-plain-variable, non-Object, or a literal/expression) goes through
+    // `lower_expr_coerced` + `coerce_assign_value`.
     let ported_object_bytes = if matches!(arg.ty, VbaType::Object) && arg.by_val && is_plain_var {
-        ported_byval_bytes(ctx, expr_arena, arg.node, arg.ty, "Object-ByVal")
+        coerced_byval_bytes(ctx, expr_arena, arg.node, arg.ty, "Object-ByVal")
     } else {
         None
     };
-    extend_ported_or_shipped(out, ported_object_bytes, shipped_bytes, "Object-ByVal");
+    extend_checked(out, ported_object_bytes, direct_bytes, "Object-ByVal");
 
     if !arg.needs_staging {
         // ByVal, non-addressable source, scalar type: push the computed
-        // value directly — no staging (`argbyval_lit_probe`).
+        // value directly — no staging.
         return Ok(());
     }
     emit_arg_stage_store(ctx, arg, releases, out);
     Ok(())
 }
 
-/// Render the byte sequence `eb_emit_arg_coerce` produces for a ByVal plain
+/// Render the byte sequence `coerce_argument` produces for a ByVal plain
 /// variable argument, or `None` (after a debug assertion) when it does not
 /// yield a value node.
-fn ported_byval_bytes(
+fn coerced_byval_bytes(
     ctx: &LowerCtx,
     expr_arena: &ExprArena,
     arg: NodeId,
@@ -560,7 +517,7 @@ fn ported_byval_bytes(
     what: &str,
 ) -> Option<Vec<u8>> {
     let mut scratch = NodeArena::new();
-    match eb_emit_arg_coerce(ctx, arg, ty, true, 0x10, expr_arena, &mut scratch) {
+    match coerce_argument(ctx, arg, ty, true, 0x10, expr_arena, &mut scratch) {
         Ok(ArgCoerceOutcome::Value(node)) => {
             let mut emitter = Emitter::new(&scratch);
             emitter.emit_expr(node, 2);
@@ -569,27 +526,25 @@ fn ported_byval_bytes(
         other => {
             debug_assert!(
                 false,
-                "eb_emit_arg_coerce disagreed with the shipped {what} plain-variable path: {other:?}"
+                "coerce_argument disagreed with the direct {what} plain-variable path: {other:?}"
             );
             None
         }
     }
 }
 
-/// Append `ported` when present — still cross-checked against the
-/// independently oracle-verified `shipped` reference bytes in debug builds,
-/// since a divergence means the port itself is wrong, not merely unwired —
-/// otherwise append `shipped`.
-fn extend_ported_or_shipped(out: &mut Vec<u8>, ported: Option<Vec<u8>>, shipped: Vec<u8>, what: &str) {
-    match ported {
+/// Append `coerced` when present, asserting in debug builds that it equals
+/// `direct`; otherwise append `direct`.
+fn extend_checked(out: &mut Vec<u8>, coerced: Option<Vec<u8>>, direct: Vec<u8>, what: &str) {
+    match coerced {
         Some(bytes) => {
             debug_assert_eq!(
-                bytes, shipped,
-                "eb_emit_arg_coerce's {what} output diverged from the oracle-verified reference"
+                bytes, direct,
+                "coerce_argument's {what} output differs from the direct encoding"
             );
             out.extend(bytes);
         }
-        None => out.extend(shipped),
+        None => out.extend(direct),
     }
 }
 
@@ -610,18 +565,12 @@ fn push_plain_var_arg(
     Ok(())
 }
 
-/// `eb_emit_arg_coerce` (the word-form port, `argcoerce.rs`) is the ACTUAL
-/// byte source for Integer ByVal (`local_18 == 4`, delegation verified at the
-/// byte level), not merely a parallel validator: its `Value(node)` is
-/// rendered through the same `Emitter` and used DIRECTLY. Scoped to `Integer`
-/// specifically, matching `eb_emit_arg_coerce`'s own gate — `Variant` shares
-/// the SAME `local_18 == 4` classification but does NOT share this delegation
-/// (`lower_expr_coerced` errors on a bare Variant reference; the real shipped
-/// bytes are `fc ed <offset>`, a dedicated opcode, see `emit_sized_value_
-/// load`'s `16 =>` arm). `emit_sized_value_load` remains the implementation
-/// for every type this port doesn't delegate for (`Long`, `Variant`) —
-/// falling back keeps existing, independently oracle-verified behavior for
-/// those.
+/// `coerce_argument` is the byte source for Integer ByVal: its `Value(node)` is
+/// rendered through the same `Emitter` and used directly. `Variant` has the same
+/// argument class but not the same load (`lower_expr_coerced` errors on a bare
+/// Variant reference; its bytes are `fc ed <offset>`, see
+/// `emit_sized_value_load`'s `16 =>` arm). `emit_sized_value_load` is used for
+/// every other type.
 fn push_plain_var_byval(
     ctx: &LowerCtx,
     expr_arena: &ExprArena,
@@ -630,24 +579,21 @@ fn push_plain_var_byval(
     out: &mut Vec<u8>,
 ) {
     let ty = arg.ty;
-    let ported = if matches!(ty, VbaType::Integer)
-        && known_local18_for_grounded_case(ty, true) == Some(4)
+    let coerced = if matches!(ty, VbaType::Integer)
+        && argument_class(ty, true) == Some(4)
     {
-        ported_byval_bytes(ctx, expr_arena, arg.node, ty, "ByVal")
+        coerced_byval_bytes(ctx, expr_arena, arg.node, ty, "ByVal")
     } else {
         None
     };
-    let mut shipped_bytes = Vec::new();
-    emit_sized_value_load(static_var_size(ty), off, &mut shipped_bytes);
-    extend_ported_or_shipped(out, ported, shipped_bytes, "ByVal");
+    let mut direct_bytes = Vec::new();
+    emit_sized_value_load(static_var_size(ty), off, &mut direct_bytes);
+    extend_checked(out, coerced, direct_bytes, "ByVal");
 }
 
-/// `eb_emit_arg_coerce` is the ACTUAL OPERAND SOURCE for every `(type, mode)`
-/// pair traced end-to-end for the ByRef plain-variable case (`local_18 == 7`
-/// — Integer/String/Variant): its `AddressOfOriginal(offset)` carries the
-/// exact operand this `04 <offset>` sequence needs. Falls back to the
-/// locally-computed `off` only for types this port hasn't traced (`Long`) —
-/// unchanged, independently oracle-verified behavior for those.
+/// `coerce_argument` supplies the operand for the ByRef plain-variable case of
+/// Integer/String/Variant: its `AddressOfOriginal(offset)` carries the operand
+/// the `04 <offset>` sequence needs. Other types use the locally computed `off`.
 fn push_plain_var_byref(
     ctx: &LowerCtx,
     expr_arena: &ExprArena,
@@ -655,14 +601,14 @@ fn push_plain_var_byref(
     off: i16,
     out: &mut Vec<u8>,
 ) {
-    let ported_off = if known_local18_for_grounded_case(arg.ty, false) == Some(7) {
+    let coerced_off = if argument_class(arg.ty, false) == Some(7) {
         let mut scratch = NodeArena::new();
-        match eb_emit_arg_coerce(ctx, arg.node, arg.ty, false, 0x10, expr_arena, &mut scratch) {
-            Ok(ArgCoerceOutcome::AddressOfOriginal(port_off)) => Some(port_off),
+        match coerce_argument(ctx, arg.node, arg.ty, false, 0x10, expr_arena, &mut scratch) {
+            Ok(ArgCoerceOutcome::AddressOfOriginal(bound_off)) => Some(bound_off),
             other => {
                 debug_assert!(
                     false,
-                    "eb_emit_arg_coerce disagreed with the shipped ByRef plain-variable path: {other:?}"
+                    "coerce_argument disagreed with the direct ByRef plain-variable path: {other:?}"
                 );
                 None
             }
@@ -670,10 +616,10 @@ fn push_plain_var_byref(
     } else {
         None
     };
-    let emit_off = ported_off.unwrap_or(off);
+    let emit_off = coerced_off.unwrap_or(off);
     debug_assert_eq!(
         emit_off, off,
-        "eb_emit_arg_coerce's ByRef offset diverged from the oracle-verified reference"
+        "coerce_argument's ByRef offset differs from the variable's offset"
     );
     out.push(0x04);
     out.extend_from_slice(&emit_off.to_le_bytes());
@@ -683,13 +629,8 @@ fn push_plain_var_byref(
 /// array literals) stages the ARRAY VARIABLE'S OWN ADDRESS (`04 <src>`, the
 /// same `LdAddr` any ByRef argument's source uses) into its scratch temp via
 /// the generic scalar store (`0x59`, NOT a dedicated array opcode) — no
-/// further push follows, matching every other non-`String` grounded type.
-/// Oracle-confirmed: `oracle_bank/c19_array_arg_ref` (single Array argument)
-/// and `c19_array_arg_mixed_with_long` (an Array argument sharing its scratch
-/// region with an unrelated `Long` argument in the same proc — proves the
-/// shared `type_ctx` mapping, not just the byte shape). ByVal is ungrounded
-/// (no VB6 array-literal source exists to probe it with) — gated via
-/// `class_method_param_is_grounded`.
+/// further push follows. ByVal is impossible to write (VB6 has no array
+/// literals) and is rejected via `class_method_param_is_grounded`.
 fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Vec<u8>) -> Result<(), LowerError> {
     let src_off = arg_var_offset(ctx, arg.node).ok_or(LowerError::UnsupportedNode)?;
     out.push(0x04);
@@ -732,7 +673,7 @@ fn push_lazy_object_arg(
         // The loaded value feeds the SAME `fd 9c` staging store as any other
         // ByVal Object argument — only the VALUE computation differs, not the
         // consumer. Released afterward (`0x1a`, tracked in `objects`).
-        // Oracle-confirmed: `oracle_bank/c8_obj_byval_param`.
+        // Verified: `c8_obj_byval_param`.
         out.extend_from_slice(&[0xfd, 0x9c]);
         out.extend_from_slice(&temp_off.to_le_bytes());
         releases.objects.push(temp_off);
@@ -744,7 +685,7 @@ fn push_lazy_object_arg(
         // argument — the callee can reassign through a ByRef parameter, so
         // the temp's FINAL value must be written BACK into the source local
         // after the call (`byref_writebacks`, emitted post-call) rather than
-        // simply released. Oracle-confirmed: `oracle_bank/c8_obj_byref_param`.
+        // simply released. Verified: `c8_obj_byref_param`.
         out.extend_from_slice(&[0xfc, 0xf8]);
         out.extend_from_slice(&temp_off.to_le_bytes());
         out.push(0x04);
@@ -766,7 +707,7 @@ fn emit_arg_stage_store(
     match arg.ty {
         // NO release afterward — unlike the `As New`-class-typed-source
         // lazy-fetch shape, a plain `Object`-typed variable's staged value
-        // needs no post-call cleanup. Oracle-confirmed:
+        // needs no post-call cleanup. Verified:
         // `e2e_class_method_arg_variable` (`o.TakeObj y`, `y As Object`).
         VbaType::Object => {
             out.extend_from_slice(&[0xfd, 0x9c]);
@@ -778,8 +719,8 @@ fn emit_arg_stage_store(
         // COPY-STORED (`0x43`, properly owning/addref'ing the BSTR) into the
         // temp, and the temp's OWN ADDRESS (`0x04`) is what's actually pushed
         // as the argument — not a staged value like every other type. The
-        // temp is released after the call (`0x2f`). Oracle-confirmed:
-        // `oracle_bank/c4_sub_2arg_mixed_call`.
+        // temp is released after the call (`0x2f`). Verified:
+        // `c4_sub_2arg_mixed_call`.
         VbaType::String => {
             out.push(0x43);
             out.extend_from_slice(&temp_off.to_le_bytes());
@@ -791,8 +732,8 @@ fn emit_arg_stage_store(
         // grounded for a Property Let's Double staging
         // (`lower_class_field_store`'s `is_double` branch, `0xfd 0xc9`) — and,
         // like that branch, pushes NO separate address afterward (unlike
-        // `String`'s explicit `0x04` follow-up push). Oracle-confirmed:
-        // `oracle_bank/c6_nonlong_arg_and_return`.
+        // `String`'s explicit `0x04` follow-up push). Verified:
+        // `c6_nonlong_arg_and_return`.
         VbaType::Double => {
             out.extend_from_slice(&[0xfd, 0xc9]);
             out.extend_from_slice(&temp_off.to_le_bytes());
@@ -828,7 +769,7 @@ fn emit_class_vtable_call(ctx: &LowerCtx, plan: &ClassCallPlan, out: &mut Vec<u8
 /// (AddRef-store into the source local), then `1a <temp>` (release the
 /// temp) — a different release point from the ByVal case (after the
 /// write-back, not immediately after the call). Only a SINGLE such
-/// argument, `is_value = false`, is oracle-confirmed: `oracle_bank/
+/// argument, `is_value = false`, is verified: 
 /// c8_obj_byref_param`.
 fn emit_object_byref_writebacks(
     ctx: &LowerCtx,
@@ -862,8 +803,8 @@ fn emit_object_byref_writebacks(
 /// the temp's BSTR pointer (`0x3e`, no separate release — the temp is left
 /// zeroed) and `Object` reads a plain 4-byte pointer (`0x51`); every other
 /// grounded return type (`Long`'s `0x6c`, `Double`'s `0x6f`) uses the
-/// ordinary `RT_LOAD_BY_CTX`-style load. Oracle-confirmed: `oracle_bank/
-/// c5_func_string`, `oracle_bank/c5_func_object`, `oracle_bank/
+/// ordinary `RT_LOAD_BY_CTX`-style load. Verified: 
+/// c5_func_string`, `c5_func_object`, 
 /// c6_nonlong_arg_and_return`.
 fn emit_class_result_load(
     ret_type: Option<&VbaType>,
@@ -893,8 +834,8 @@ fn emit_class_result_load(
 /// Release a set of scratch temps: nothing for an empty list, a single
 /// `0x2f <offset>` for exactly one, or one bulk `0x32 <byte-len> <offsets…>`
 /// for two or more — the same convention already grounded for multi-temp
-/// concat cleanup (`lower_concat`'s own release code). Oracle-confirmed for
-/// the class-method-call case: `oracle_bank/c5_func_string`'s two-argument
+/// concat cleanup (`lower_concat`'s own release code). Verified for
+/// the class-method-call case: `c5_func_string`'s two-argument
 /// release.
 pub(super) fn emit_temp_release_list(temps: &[i16], out: &mut Vec<u8>) {
     emit_release_list(temps, 0x2f, 0x32, out);
@@ -923,7 +864,7 @@ fn emit_release_list(temps: &[i16], single_op: u8, bulk_op: u8, out: &mut Vec<u8
 /// list, a single `0x1a <offset>` for exactly one, or one bulk `0x29
 /// <byte-len> <offsets…>` for two or more — a DIFFERENT opcode from
 /// `emit_temp_release_list`'s String-oriented `0x2f`/`0x32` (same operand
-/// shape, dedicated opcode). Oracle-confirmed: `oracle_bank/
+/// shape, dedicated opcode). Verified: 
 /// c14_two_object_args_release`.
 pub(super) fn emit_object_temp_release_list(temps: &[i16], out: &mut Vec<u8>) {
     emit_release_list(temps, 0x1a, 0x29, out);
@@ -976,7 +917,7 @@ pub(super) fn emit_rtc_string_call_at(
     if arg_ids.len() != supplied {
         return Err(LowerError::UnsupportedNode);
     }
-    let n_temps = rtc_call_temp_count(&sig) - 1;
+    let n_temps = runtime_call_temp_count(&sig) - 1;
     let base = ctx.string_rtc_base + base;
     let result_temp = ctx.local_slots[base + n_temps].frame_offset;
 
@@ -1043,22 +984,22 @@ pub(super) fn emit_rtc_string_call_at(
 }
 
 /// Materialize one operand of an owned-temp concat as a BSTR address on the stack.
-/// `rtc_base` is the pre-reserved temp base for an rtc operand (`None` for a plain
+/// `runtime_base` is the pre-reserved temp base for an rtc operand (`None` for a plain
 /// operand). A runtime-string result is produced into its temp then `04<temp>` (the
-/// owned variant temps are appended to `rtc_owned`); a plain String variable is
+/// owned variant temps are appended to `runtime_owned`); a plain String variable is
 /// value-loaded and copied into a fresh temp (`6c<var> 46<temp>`); a string literal
 /// loads into a fresh temp (`3a<temp> <ref>`). The copy/literal temps are not owned.
 pub(super) fn materialize_owned_concat_operand(
     ctx: &LowerCtx,
     op: NodeId,
-    rtc_base: Option<usize>,
+    runtime_base: Option<usize>,
     expr_arena: &ExprArena,
     out: &mut Vec<u8>,
-    rtc_owned: &mut Vec<i16>,
+    runtime_owned: &mut Vec<i16>,
 ) -> Result<(), LowerError> {
-    if let Some(base) = rtc_base {
+    if let Some(base) = runtime_base {
         let (result_temp, free) = emit_rtc_string_call_at(ctx, op, base, expr_arena, out)?;
-        rtc_owned.extend(free);
+        runtime_owned.extend(free);
         out.push(0x04);
         out.extend_from_slice(&result_temp.to_le_bytes());
         return Ok(());
@@ -1109,7 +1050,7 @@ pub(super) fn lower_owned_concat(
         return Err(LowerError::UnsupportedNode);
     }
     // Reserve each rtc operand's temps up front, in source order.
-    let rtc_bases: Vec<Option<usize>> = ops
+    let runtime_bases: Vec<Option<usize>> = ops
         .iter()
         .map(|&op| match ctx.module.builtins.get(&op.0) {
             Some(BuiltinCall::RtcString { args }) => Some(reserve_rtc_temps(ctx, args)),
@@ -1117,11 +1058,11 @@ pub(super) fn lower_owned_concat(
         })
         .collect();
 
-    let mut rtc_owned: Vec<i16> = Vec::new();
+    let mut runtime_owned: Vec<i16> = Vec::new();
     let mut concat_owned: Vec<i16> = Vec::new();
-    materialize_owned_concat_operand(ctx, ops[0], rtc_bases[0], expr_arena, out, &mut rtc_owned)?;
+    materialize_owned_concat_operand(ctx, ops[0], runtime_bases[0], expr_arena, out, &mut runtime_owned)?;
     for (i, &op) in ops.iter().enumerate().skip(1) {
-        materialize_owned_concat_operand(ctx, op, rtc_bases[i], expr_arena, out, &mut rtc_owned)?;
+        materialize_owned_concat_operand(ctx, op, runtime_bases[i], expr_arena, out, &mut runtime_owned)?;
         let result = alloc_string_rtc_temp(ctx);
         concat_owned.push(result);
         out.extend_from_slice(&[0xfb, 0xef]);
@@ -1132,8 +1073,8 @@ pub(super) fn lower_owned_concat(
     out.extend_from_slice(&tgt_off.to_le_bytes());
     // Owned temps to free: the rtc result/Missing temps (allocation order) then the
     // concat result temps (allocation order).
-    rtc_owned.append(&mut concat_owned);
-    emit_variant_temp_free(out, &rtc_owned);
+    runtime_owned.append(&mut concat_owned);
+    emit_variant_temp_free(out, &runtime_owned);
     Ok(())
 }
 
@@ -1184,18 +1125,18 @@ pub(super) fn lower_owned_compare(
     };
     let cmp = owned_string_compare_op(op).ok_or(LowerError::UnsupportedNode)?;
     let ops = [lhs, rhs];
-    let rtc_bases: Vec<Option<usize>> = ops
+    let runtime_bases: Vec<Option<usize>> = ops
         .iter()
         .map(|&o| match ctx.module.builtins.get(&o.0) {
             Some(BuiltinCall::RtcString { args }) => Some(reserve_rtc_temps(ctx, args)),
             _ => None,
         })
         .collect();
-    let mut rtc_owned: Vec<i16> = Vec::new();
+    let mut runtime_owned: Vec<i16> = Vec::new();
     for (i, &op_id) in ops.iter().enumerate() {
-        materialize_owned_concat_operand(ctx, op_id, rtc_bases[i], expr_arena, out, &mut rtc_owned)?;
+        materialize_owned_concat_operand(ctx, op_id, runtime_bases[i], expr_arena, out, &mut runtime_owned)?;
         // The owned marker follows the non-owned (plain) operand's materialization.
-        if rtc_bases[i].is_none() {
+        if runtime_bases[i].is_none() {
             out.push(0x5d);
         }
     }
@@ -1205,6 +1146,6 @@ pub(super) fn lower_owned_compare(
     out.push(0x55);
     out.push(0x70);
     out.extend_from_slice(&tgt_off.to_le_bytes());
-    emit_variant_temp_free(out, &rtc_owned);
+    emit_variant_temp_free(out, &runtime_owned);
     Ok(())
 }

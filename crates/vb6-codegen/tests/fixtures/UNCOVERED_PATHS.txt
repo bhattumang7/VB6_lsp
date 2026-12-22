@@ -1,0 +1,29 @@
+Emitter paths that no source-level fixture (input.bas + expected.pcode) reaches yet,
+because the front-end lowering never builds the node shape. Each has unit tests in
+src/tests/emit_tests.rs or src/tests/resolver_tests.rs that construct the shape
+directly. Add a fixture once a source form reaches the path.
+
+- Call-finalize words (emit/calls.rs: emit_call / finalize_call: dispatch finalize
+  word, result descriptor, finalize type node). lower_call emits call bytes itself
+  and never builds a `0x61` call node. The finalize type-node path (region 0x140000)
+  also needs the type-pool allocator and is unimplemented.
+
+- Compound-op store (emit/assign.rs: emit_compound_op_store). lower_assign emits the
+  load and store directly and never builds a `0x2c`/`0x69` shape.
+
+- Object/UDT-destination store selection (emit_object_store_subdispatch). UDT
+  assignment goes through the "UDT copy" branch of node 0xe, and node 0xe's
+  object-target guard keeps the object-destination branch out of reach.
+
+- Value-emitter descriptor kinds 3, 5 and 0xa (word6 bit 0 set) and the recursive
+  re-entry of expr2_finalize_tail. No descriptor builder wired to the front end
+  produces them; kind 0xa's sub-case sits behind the unimplemented by-reference
+  stack-init path of the `0x69` setup.
+
+- Dispatch binding for nodes `0x42`/`0x43`: needs an early-bound member reference
+  classified as dispatch, which the front end does not lower.
+
+- convert_expression_type, fill_binding_desc and
+  emit_binary_op_code_temp_descriptor (categories 0xd/0xe/0xf of name resolution,
+  which resolve_ident_ref does not implement). The second half of the binary-operator
+  descriptor construction is also unimplemented.

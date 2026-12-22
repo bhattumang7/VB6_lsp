@@ -105,8 +105,8 @@ fn emit_local_var_store(ctx: &LowerCtx, local_idx: usize, store_ctx: usize, out:
 }
 
 /// Release the staged String and Object argument temps of a class-method call
-/// after the target store. A call staging both kinds at once has no confirmed
-/// relative release order, so that combination is gated.
+/// after the target store. A call staging both kinds at once is not
+/// implemented (the relative release order).
 fn emit_pending_temp_releases(
     string_temps: &[i16],
     object_temps: &[i16],
@@ -340,7 +340,7 @@ fn assign_variant_source(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, L
 /// Class-member Function call as the RHS: `r = o.Method(args)` — emit the
 /// vtable-dispatch call with a result temp (`lower_class_method_call`,
 /// `is_value = true`), then store the loaded-back result into the target.
-/// An `Object`-returning method belongs to the `Set` spelling (real VB6
+/// An `Object`-returning method belongs to the `Set` spelling (VB6
 /// requires `Set r = o.Method(...)` for an Object result) — that shape is
 /// handled by `lower_set_assign`/`lower_set_from_class_method_call`
 /// instead, so it's excluded here rather than guessed.
@@ -357,7 +357,7 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Vec<u8>) -> Result<bo
     if !member_access_base_is_class(ctx.module, base) {
         return Ok(false);
     }
-    // Target type drives the store — real VB6 requires the
+    // Target type drives the store — VB6 requires the
     // target's declared type to match the function's return type,
     // so a plain-`Assign` `Object`-typed target here means the
     // source wrote it (`r = o.Method()` with `r As Object`),
@@ -375,9 +375,9 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Vec<u8>) -> Result<bo
     // A String result's temp is read back via the `0x3e`
     // steal-load (see `lower_class_method_call`) — it must be
     // consumed with the move-store (ctx 9), the same rule
-    // already grounded for a class-member Get returning
-    // String (`value_is_class_get_string` below). Oracle-
-    // confirmed: `oracle_bank/c5_func_string`.
+    // used for a class-member Get returning
+    // String (`value_is_class_get_string` below); see
+    // `c5_func_string`.
     let sctx = if matches!(target_ty, VbaType::String) {
         9
     } else {
@@ -386,8 +386,8 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Vec<u8>) -> Result<bo
     emit_local_var_store(ctx, local_idx, sctx, out);
     // The staged String/Object argument temps' release comes
     // AFTER the target store — see `lower_class_method_call`'s
-    // own doc comment on its returned temps. Oracle-confirmed:
-    // `oracle_bank/c5_func_string` (String), `oracle_bank/
+    // own doc comment on its returned temps. Verified:
+    // `c5_func_string` (String), 
     // c15_func_with_obj_arg_release` (Object).
     emit_pending_temp_releases(&pending_releases, &pending_object_releases, out)?;
     Ok(true)
@@ -641,35 +641,22 @@ fn object_typed_local(ctx: &LowerCtx, node_id: NodeId, expr_arena: &ExprArena) -
 
 /// `Set localVar = v` where `localVar` is a plain object-typed local (no
 /// vtable dispatch — `o.Field`/`o.Property` route through
-/// `lower_class_field_set` instead). Three source forms are oracle-confirmed
-/// (`c7_set_new_reassign_nothing`, one `Sub Main` exercising all three in
-/// sequence against a single class):
+/// `lower_class_field_set` instead). Three source forms are handled:
 ///
-/// - `Set o = New ClassName`: `fd f4 <create-idx>` (construct, unref'd —
+/// - `Set o = New ClassName`: `fd f4 <create-idx>` (construct, unreferenced;
 ///   ownership is established by the store) then `19 <dest>` (pop, AddRef,
-///   release-old-and-store — flag `-1`/AddRef, confirmed from the runtime
-///   handler at table index 0x19: `push -1, push &dest, push TOS, call` the
-///   shared `__vbaObjSet`/`__vbaObjSetAddref` routine).
+///   release the old value and store).
 /// - `Set o = otherObjLocal` where `otherObjLocal` was declared `As New`:
-///   `04 <src>` (LdAddr) then `56 <create-idx>` (the lazy-fetch opcode: read
-///   `*src`; if null, construct via the SAME create call as `New` and store
-///   back; push the result — already-owned, per the runtime handler sharing
-///   its post-construct tail with the non-null fast path) then `fc f8
-///   <dest>` (pop, release-old-and-store, flag `0`/no-AddRef — steals the
-///   reference `56` already owns, table index 0x2f8, confirmed sharing case
-///   0x19's tail with `EBX=0` instead of `-1`).
-/// - `Set o = Nothing`: `fc 63` (push literal 0, table index 0x263, no
-///   operand of its own) then `3d <type-idx>` (table index 0x3d — pops the 0,
-///   coerces it to `o`'s declared class via a SEPARATE `class_const_table`
-///   entry than the create-idx above: index 1, not a fresh 0, proving the two
-///   entry kinds share one table) then `19 <dest>` (AddRef-store; safe on a
-///   null pointer — the shared routine no-ops the AddRef when the value it's
-///   given is null, same call as the `New` case above).
+///   `04 <src>` then `56 <create-idx>` (read `*src`; if null, construct and store
+///   back; the pushed result is already owned) then `fc f8 <dest>` (pop, release
+///   the old value and store without AddRef).
+/// - `Set o = Nothing`: `fc 63` (push 0) then `3d <type-idx>` (coerce to `o`'s
+///   declared class; its constant entry is separate from the create entry but
+///   shares the table) then `19 <dest>`.
 ///
 /// A plain (non-`As New`) object local read as a `Set` source, a `New` of a
 /// class other than the target's declared type, and a mismatched-class
-/// var-to-var copy are all UNGROUNDED (no oracle capture distinguishes them
-/// from the shapes above) and gated rather than guessed.
+/// variable-to-variable copy are not implemented.
 pub(super) fn lower_set_plain_object_local(
     ctx: &LowerCtx,
     target_class: u32,
@@ -764,13 +751,13 @@ fn class_object_method_call(
 /// `Set dest = o.P` where `dest` is a SPECIFIC-class-typed local (`Dim x As
 /// Class1`, not plain `Object`) and `o.P` is an Object-returning class-member
 /// Get. A DIFFERENT byte sequence from the plain-`Object`-typed-target case
-/// (`lower_set_from_class_get`, `oracle_bank/c1_get_object`'s direct `0x51`
+/// (`lower_set_from_class_get`, `c1_get_object`'s direct `0x51`
 /// read + `0x19` store, no coercion) — assigning into a specific class needs
 /// an explicit type coercion/check first: the Get's result is read back with
 /// a PLAIN generic load (`0x6c`, not `0x51`) into a temp, then `0x3d
 /// <type-idx>` coerces/verifies it against the TARGET's class, THEN the
 /// AddRef-store (`0x19`) and a release (`0x1a`) — the same four-opcode tail
-/// already grounded for slice #15's ByRef-argument write-back.
+/// used for a ByRef argument write-back.
 ///
 /// The `0x3d` operand names the interface of `dest`'s own class, which need
 /// not be the class of the object the member was called on.
@@ -786,8 +773,8 @@ fn lower_set_class_get_to_specific_class_target(
     // SPECIFIC-class-typed target kind — byte-IDENTICAL to the bare-Get case
     // below (same `0x6c`/`0x3d`/`0x19`/`0x1a` tail after the call), proving
     // this Set-target convention depends only on the TARGET's type, not on
-    // whether the source is a Get or a method call. Oracle-confirmed:
-    // `oracle_bank/c13_set_call_to_specific_class_target`.
+    // whether the source is a Get or a method call. Verified:
+    // `c13_set_call_to_specific_class_target`.
     if let Some((base, func, args)) = class_object_method_call(ctx, value_id, expr_arena) {
         let (pending_releases, pending_object_releases, result_temp) =
             lower_class_method_call(ctx, base, func, args, ClassCallMode::VALUE_RAW_LOAD, expr_arena, out)?;
@@ -842,14 +829,14 @@ fn lower_set_class_get_to_specific_class_target(
 /// same store used for `Set o = New`/`Set o = Nothing`
 /// (`lower_set_plain_object_local`). Shared by both a class-typed and a
 /// plain `Object`-typed `dest` local — the store itself doesn't distinguish
-/// them. Oracle-confirmed: `oracle_bank/c1_get_object`.
+/// them. Verified: `c1_get_object`.
 ///
 /// Also handles `Set dest = o.Method(args)`, an Object-returning class
 /// method CALL (not a bare Get) — `lower_class_method_call` (`is_value =
 /// true`) already reads the result temp back via the same `0x51` opcode
 /// (see its own doc comment), so only the trailing AddRef-store needs
-/// adding here, same as the Get case. Oracle-confirmed (recaptured this
-/// session, HIGH confidence): `oracle_bank/c5_func_object`.
+/// adding here, same as the Get case. Verified (recaptured this
+/// session, HIGH confidence): `c5_func_object`.
 fn lower_set_from_class_get(
     ctx: &LowerCtx,
     dest_off: i16,

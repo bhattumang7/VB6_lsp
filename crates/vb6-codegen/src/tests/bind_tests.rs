@@ -100,12 +100,12 @@ fn assign_var_slot_masks_preserve_only_kept_bits() {
     assert_eq!(t.desc(s).type_flags(), expected);
 }
 
-// ── ProcFrame tests (probe-verified) ─────────────────────────────────────
+// ── ProcFrame tests  ─────────────────────────────────────
 
 #[test]
 fn proc_frame_first_integer_at_minus_134() {
     // typeCtx 1 (Integer, 2 bytes, no alignment). P0 - 2 = -132 - 2 = -134.
-    // Probe: `Dim a As Integer` → a at 0xff7a = -134. ✓
+    // `Dim a As Integer` → a at 0xff7a = -134. ✓
     let mut f = ProcFrame::new();
     let v = f.declare_local("a", 1).unwrap();
     assert_eq!(v.type_ctx, 1);
@@ -115,7 +115,7 @@ fn proc_frame_first_integer_at_minus_134() {
 #[test]
 fn proc_frame_first_long_at_minus_136() {
     // typeCtx 2 (Long, 4 bytes). P0=-132 is 4-aligned; cursor -132-4 = -136.
-    // Probe: `Dim a As Long` → a at 0xff78 = -136. ✓
+    // `Dim a As Long` → a at 0xff78 = -136. ✓
     let mut f = ProcFrame::new();
     let v = f.declare_local("a", 2).unwrap();
     assert_eq!(v.frame_offset, -136);
@@ -124,7 +124,7 @@ fn proc_frame_first_long_at_minus_136() {
 #[test]
 fn proc_frame_first_single_at_minus_136() {
     // typeCtx 3 (Single, 4 bytes). Same alignment as Long.
-    // Probe: `Dim a As Single` → a at 0xff78 = -136. ✓
+    // `Dim a As Single` → a at 0xff78 = -136. ✓
     let mut f = ProcFrame::new();
     let v = f.declare_local("a", 3).unwrap();
     assert_eq!(v.frame_offset, -136);
@@ -133,7 +133,7 @@ fn proc_frame_first_single_at_minus_136() {
 #[test]
 fn proc_frame_first_double_at_minus_140() {
     // typeCtx 4 (Double, 8 bytes). P0=-132 is 4-aligned; cursor -132-8=-140.
-    // Probe: `Dim a As Double` → a at 0xff74 = -140. ✓
+    // `Dim a As Double` → a at 0xff74 = -140. ✓
     let mut f = ProcFrame::new();
     let v = f.declare_local("a", 4).unwrap();
     assert_eq!(v.frame_offset, -140);
@@ -142,15 +142,15 @@ fn proc_frame_first_double_at_minus_140() {
 #[test]
 fn proc_frame_first_currency_at_minus_140() {
     // typeCtx 6 (Currency, 8 bytes). Same as Double.
-    // Probe: `Dim a As Currency` → a at 0xff74 = -140. ✓
+    // `Dim a As Currency` → a at 0xff74 = -140. ✓
     let mut f = ProcFrame::new();
     let v = f.declare_local("a", 6).unwrap();
     assert_eq!(v.frame_offset, -140);
 }
 
 #[test]
-fn proc_frame_four_doubles_match_probe() {
-    // Probe: `Dim a, b, c, r As Double` (all Doubles) in the 4-Double Sub:
+fn proc_frame_four_doubles_exact_layout() {
+    // `Dim a, b, c, r As Double` (all Doubles) in the 4-Double Sub:
     // a=-140, b=-148, c=-156, r=-164.
     let mut f = ProcFrame::new();
     let a = f.declare_local("a", 4).unwrap();
@@ -164,10 +164,10 @@ fn proc_frame_four_doubles_match_probe() {
 }
 
 #[test]
-fn proc_frame_integer_then_double_matches_probe() {
-    // Probe: `Dim a As Integer, b As Double`:
+fn proc_frame_integer_then_double_exact_layout() {
+    // `Dim a As Integer, b As Double`:
     // a Integer at -134; cursor=-134, align to -136, b Double: -136-8=-144.
-    // Probe confirmed: Double b at 0xff70 = -144. ✓
+    // Double b at 0xff70 = -144. ✓
     let mut f = ProcFrame::new();
     let a = f.declare_local("a", 1).unwrap(); // Integer
     let b = f.declare_local("b", 4).unwrap(); // Double
@@ -176,9 +176,9 @@ fn proc_frame_integer_then_double_matches_probe() {
 }
 
 #[test]
-fn proc_frame_long_then_double_matches_probe() {
+fn proc_frame_long_then_double_exact_layout() {
     // `Dim a As Long, b As Double`: a Long at -136; cursor already 4-aligned;
-    // b Double: -136-8=-144. Probe: 0xff70 = -144. ✓
+    // b Double: -136-8=-144. 0xff70 = -144. ✓
     let mut f = ProcFrame::new();
     let a = f.declare_local("a", 2).unwrap(); // Long
     let b = f.declare_local("b", 4).unwrap(); // Double
@@ -187,9 +187,9 @@ fn proc_frame_long_then_double_matches_probe() {
 }
 
 #[test]
-fn proc_frame_string_then_integer_matches_probe() {
+fn proc_frame_string_then_integer_exact_layout() {
     // `Dim a As String, b As Integer`: String (4 bytes) at -136; Integer b -138.
-    // Probe confirmed: Integer b at 0xff76 = -138. ✓
+    // Integer b at 0xff76 = -138. ✓
     let mut f = ProcFrame::new();
     let a = f.declare_local("a", 5).unwrap(); // String
     let b = f.declare_local("b", 1).unwrap(); // Integer
@@ -198,9 +198,9 @@ fn proc_frame_string_then_integer_matches_probe() {
 }
 
 #[test]
-fn proc_frame_string_then_long_matches_probe() {
+fn proc_frame_string_then_long_exact_layout() {
     // `Dim a As String, b As Long`: String at -136; Long b: cursor=-136
-    // (already 4-aligned), b = -136-4 = -140. Probe: 0xff74 = -140. ✓
+    // (already 4-aligned), b = -136-4 = -140. 0xff74 = -140. ✓
     let mut f = ProcFrame::new();
     let a = f.declare_local("a", 5).unwrap(); // String
     let b = f.declare_local("b", 2).unwrap(); // Long
@@ -211,7 +211,7 @@ fn proc_frame_string_then_long_matches_probe() {
 #[test]
 fn proc_frame_byte_same_size_as_integer() {
     // Byte uses typeCtx 1 (same as Integer, 2-byte frame slot).
-    // Probe: `Dim a As Byte, b As Integer` → Integer b at 0xff78 = -136
+    // `Dim a As Byte, b As Integer` → Integer b at 0xff78 = -136
     // (a Byte at -134, b Integer at -134-2=-136). ✓
     let mut f = ProcFrame::new();
     let a = f.declare_local("a", 1).unwrap(); // Byte → typeCtx 1
@@ -251,7 +251,7 @@ fn proc_frame_locals_frame_bytes_grows_with_allocations() {
 
 #[test]
 fn make_load_node_produces_double_load_at_correct_offset() {
-    // Probe: `Dim a As Double` → a at frame offset -140 (0xff74).
+    // `Dim a As Double` → a at frame offset -140 (0xff74).
     // make_load_node should produce a node that the emitter turns into
     // [0x6f, 0x74, 0xff].
     let mut f = ProcFrame::new();
@@ -339,11 +339,11 @@ fn full_pipeline_and_two_integers() {
     );
 }
 
-// ── ParamFrame tests (oracle-verified) ───────────────────────────────────
+// ── ParamFrame tests  ───────────────────────────────────
 
 #[test]
 fn param_frame_first_long_at_plus_12() {
-    // Oracle: `Sub Foo(ByVal p As Long)` → load p at frame offset +12 (0x000c). ✓
+    // `Sub Foo(ByVal p As Long)` → load p at frame offset +12 (0x000c). ✓
     let mut f = ParamFrame::new();
     let p = f.declare_param("p", 2, false).unwrap();
     assert_eq!(p.frame_offset, 12);
@@ -353,7 +353,7 @@ fn param_frame_first_long_at_plus_12() {
 
 #[test]
 fn param_frame_two_longs_at_12_and_16() {
-    // Oracle: `(ByVal p As Long, ByVal q As Long)` → p at +12, q at +16. ✓
+    // `(ByVal p As Long, ByVal q As Long)` → p at +12, q at +16. ✓
     let mut f = ParamFrame::new();
     let p = f.declare_param("p", 2, false).unwrap();
     let q = f.declare_param("q", 2, false).unwrap();
@@ -364,7 +364,7 @@ fn param_frame_two_longs_at_12_and_16() {
 #[test]
 fn param_frame_integer_padded_to_dword() {
     // Integer (2 bytes) occupies a full DWORD slot (step=4) in the param area.
-    // Oracle: `(ByVal p As Integer, ByVal q As Long)` → q at +16 (+4 from +12). ✓
+    // `(ByVal p As Integer, ByVal q As Long)` → q at +16 (+4 from +12). ✓
     let mut f = ParamFrame::new();
     let p = f.declare_param("p", 1, false).unwrap(); // Integer
     let q = f.declare_param("q", 2, false).unwrap(); // Long
@@ -413,7 +413,7 @@ fn param_frame_resolve() {
 #[test]
 fn param_make_load_node_byval_long_emits_load_opcode() {
     // ByVal Long at +12 → opcode 0x74 node → emit_typed_load → [0x6c, 0x0c, 0x00].
-    // Oracle: `Sub Foo(ByVal p As Long) ... r = p`. ✓
+    // `Sub Foo(ByVal p As Long) ... r = p`. ✓
     let mut f = ParamFrame::new();
     f.declare_param("p", 2, false).unwrap(); // ByVal Long at +12
     assert_eq!(param_load_bytes(&f, "p"), &[0x6c, 0x0c, 0x00]);
@@ -422,7 +422,7 @@ fn param_make_load_node_byval_long_emits_load_opcode() {
 #[test]
 fn param_make_load_node_byref_long_emits_byref_opcode() {
     // ByRef Long at +12 → opcode 0x75 node → emit_byref_load → [0x80, 0x0c, 0x00].
-    // 0x80 = RT_LOAD_BY_CTX[2] (0x6c) + 0x14. Oracle: `Sub Foo(ByRef p As Long)`. ✓
+    // 0x80 = RT_LOAD_BY_CTX[2] (0x6c) + 0x14. `Sub Foo(ByRef p As Long)`. ✓
     let mut f = ParamFrame::new();
     f.declare_param("p", 2, true).unwrap(); // ByRef Long at +12
     assert_eq!(param_load_bytes(&f, "p"), &[0x80, 0x0c, 0x00]);
@@ -450,7 +450,7 @@ fn global_frame_first_long_at_offset_zero() {
 #[test]
 fn global_frame_two_longs_at_0_and_4() {
     // `Public a As Long : Public b As Long` → a at 0, b at 4.
-    // Oracle: second Long variable at field_offset 4 (probe-confirmed). ✓
+    // Second Long variable at field_offset 4. ✓
     let mut f = GlobalFrame::new(0x0008);
     let a = f.declare_global("a", 2).unwrap();
     let b = f.declare_global("b", 2).unwrap();
@@ -488,7 +488,7 @@ fn global_frame_resolve() {
 #[test]
 fn global_make_load_node_long_emits_global_opcode() {
     // `Public g As Long` → make_load_node → emit_global_load → [0x94, 0x08, 0x00, 0x00, 0x00].
-    // 0x94 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x28. Oracle-confirmed. ✓
+    // 0x94 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x28. Verified. ✓
     let mut f = GlobalFrame::new(0x0008);
     f.declare_global("g", 2).unwrap(); // Long at field_offset 0
     assert_eq!(global_load_bytes(&f, "g"), &[0x94, 0x08, 0x00, 0x00, 0x00]);
@@ -497,7 +497,7 @@ fn global_make_load_node_long_emits_global_opcode() {
 #[test]
 fn global_make_load_node_second_long_at_field_4() {
     // `Public a As Long : Public b As Long` → b at field_offset 4.
-    // Load b → [0x94, 0x08, 0x00, 0x04, 0x00]. Oracle-confirmed. ✓
+    // Load b → [0x94, 0x08, 0x00, 0x04, 0x00]. Verified. ✓
     let mut f = GlobalFrame::new(0x0008);
     f.declare_global("a", 2).unwrap();
     f.declare_global("b", 2).unwrap();
@@ -514,7 +514,7 @@ fn global_make_load_node_returns_none_for_undeclared() {
 #[test]
 fn global_make_load_node_double_emits_global_opcode() {
     // `Public g As Double` → [0x97, 0x08, 0x00, 0x00, 0x00].
-    // 0x97 = RT_LOAD_BY_CTX[Double=4] (0x6f) + 0x28. Oracle-confirmed. ✓
+    // 0x97 = RT_LOAD_BY_CTX[Double=4] (0x6f) + 0x28. Verified. ✓
     let mut f = GlobalFrame::new(0x0008);
     f.declare_global("g", 4).unwrap();
     assert_eq!(global_load_bytes(&f, "g"), &[0x97, 0x08, 0x00, 0x00, 0x00]);
@@ -540,17 +540,15 @@ fn udt_layout_three_uniform_fields() {
 
 #[test]
 fn udt_layout_mixed_size_matches_live_debug_recon() {
-    // Type T: A As Integer: B As Long: C As Double: D As Integer: End Type —
-    // confirmed live against VBA6.DLL's align-and-accumulate routine (see
-    // `udt_layout`'s doc comment): offsets 0, 4, 8, 16. Double's alignment
+    // Type T: A As Integer: B As Long: C As Double: D As Integer: End Type:
+    // offsets 0, 4, 8, 16. Double's alignment
     // width is 4 (capped), not its own 8-byte size — the case that
     // distinguishes this rule from naive natural-size alignment.
     let layout = udt_layout(&[1 /* Integer */, 2 /* Long */, 4 /* Double */, 1 /* Integer */]);
     assert_eq!(layout.field_offsets, vec![0, 4, 8, 16]);
     assert_eq!(layout.field_sizes, vec![2, 4, 8, 2]);
     // Running total is 18 (16 + Integer's 2 bytes); the frame RESERVATION
-    // rounds that up to 20 — oracle-confirmed (the live-debug probe's `t`
-    // local sits at frame offset -152, i.e. a 20-byte carve, not 18).
+    // rounds that up to 20.
     assert_eq!(layout.total_size, 20);
 }
 

@@ -65,7 +65,7 @@ impl ProcBinder {
 
     /// Create a binder with a specific module descriptor for global allocation.
     /// `module_desc` must be the compiled module-object descriptor offset
-    /// (oracle-confirmed 0x0008 for single-module programs).
+    /// (verified 0x0008 for single-module programs).
     pub fn with_module_desc(module_desc: u16) -> Self {
         Self {
             frame: ProcFrame::new(),

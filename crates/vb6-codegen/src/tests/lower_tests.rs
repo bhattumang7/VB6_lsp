@@ -372,11 +372,11 @@ fn lower_udt_field(store: bool) -> Vec<u8> {
 
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
-// Oracle byte sequence for `r = a + b` with three Long locals.
+// Byte sequence for `r = a + b` with three Long locals.
 // Frame: a=-136 (0xff78), b=-140 (0xff74), r=-144 (0xff70).
 // Bytes: load a, load b, Long-Add, store r.
 #[test]
-fn lower_local_long_add_matches_oracle() {
+fn lower_local_long_add_exact_bytes() {
     let bytes = lower_binop_assign(
         BinOpKind::Add,
         vec![long_var(0), long_var(1), long_var(2)],
@@ -385,10 +385,10 @@ fn lower_local_long_add_matches_oracle() {
     assert_eq!(bytes, &[0x6c, 0x78, 0xff, 0x6c, 0x74, 0xff, 0xaa, 0x71, 0x70, 0xff, 0x14]);
 }
 
-// Oracle byte sequence for `r = a - b` with three Long locals.
+// Byte sequence for `r = a - b` with three Long locals.
 // Frame: a=-136, b=-140, r=-144. Bytes: load a, load b, Long-Sub, store r.
 #[test]
-fn lower_local_long_sub_matches_oracle() {
+fn lower_local_long_sub_exact_bytes() {
     let bytes = lower_binop_assign(
         BinOpKind::Sub,
         vec![long_var(0), long_var(1), long_var(2)],
@@ -397,13 +397,13 @@ fn lower_local_long_sub_matches_oracle() {
     assert_eq!(bytes, &[0x6c, 0x78, 0xff, 0x6c, 0x74, 0xff, 0xae, 0x71, 0x70, 0xff, 0x14]);
 }
 
-// Oracle byte sequence for `r = (a = b)` — Long comparison stored into Integer.
+// Byte sequence for `r = (a = b)` — Long comparison stored into Integer.
 // Frame: a=-136 (0xff78), b=-140 (0xff74), r=-142 (0xff72).
 // Bytes: load a, load b, Long-Eq, Integer-store r.
 // (Integer frame size = 2, so r follows b at -140 - 2 = -142.)
 // Comparison nodes do not carry a type in BoundModule.types (type_tag = 0).
 #[test]
-fn lower_local_long_eq_into_integer_matches_oracle() {
+fn lower_local_long_eq_into_integer_exact_bytes() {
     let bytes = lower_binop_assign(
         BinOpKind::Eq,
         vec![long_var(0), long_var(1), integer_var(2)],
@@ -412,30 +412,30 @@ fn lower_local_long_eq_into_integer_matches_oracle() {
     assert_eq!(bytes, &[0x6c, 0x78, 0xff, 0x6c, 0x74, 0xff, 0xc7, 0x70, 0x72, 0xff, 0x14]);
 }
 
-// Oracle: ByVal Long param `p` at frame +12, local `r` Long at -136.
+// ByVal Long param `p` at frame +12, local `r` Long at -136.
 // `r = p` → load ByVal param [0x6c, 0x0c, 0x00], store Long local [0x71, 0x78, 0xff].
 #[test]
-fn lower_byval_long_param_load_matches_oracle() {
+fn lower_byval_long_param_load_exact_bytes() {
     let bytes = lower_read_into_long_local(param(0), vec![byval_long_param(0)], vec![]);
     assert_eq!(bytes, &[0x6c, 0x0c, 0x00, 0x71, 0x78, 0xff, 0x14]);
 }
 
-// Oracle: ByRef Long param `p` at frame +12, local `r` Long at -136.
+// ByRef Long param `p` at frame +12, local `r` Long at -136.
 // `r = p` → ByRef load [0x80, 0x0c, 0x00] (RT_LOAD_BY_CTX[2]+0x14 = 0x6c+0x14 = 0x80),
 // store Long local [0x71, 0x78, 0xff].
 #[test]
-fn lower_byref_long_param_load_matches_oracle() {
+fn lower_byref_long_param_load_exact_bytes() {
     let bytes = lower_read_into_long_local(param(0), vec![byref_long_param(0)], vec![]);
     assert_eq!(bytes, &[0x80, 0x0c, 0x00, 0x71, 0x78, 0xff, 0x14]);
 }
 
-// Oracle: module-level Long global `g` at field_offset=0, module_desc=0x0008.
+// module-level Long global `g` at field_offset=0, module_desc=0x0008.
 // Local Long `r` at frame -136.
 // `r = g` → global load [0x94, 0x08, 0x00, 0x00, 0x00]
 //           (RT_LOAD_BY_CTX[2]+0x28 = 0x6c+0x28 = 0x94, then module_desc LE, field_offset LE),
 //           store Long local [0x71, 0x78, 0xff].
 #[test]
-fn lower_global_long_load_matches_oracle() {
+fn lower_global_long_load_exact_bytes() {
     let bytes =
         lower_read_into_long_local(NameResolution::ModuleVar(0), vec![], vec![long_var(0)]);
     assert_eq!(bytes, &[0x94, 0x08, 0x00, 0x00, 0x00, 0x71, 0x78, 0xff, 0x14]);
@@ -483,8 +483,8 @@ fn lower_two_sequential_assigns() {
 // `y As Long` at -144 (0xff70).
 
 #[test]
-fn lower_udt_field_load_matches_isolated_probe() {
-    // `y = t.X` in isolation (no preceding store) — oracle-confirmed
+fn lower_udt_field_load_exact_bytes() {
+    // `y = t.X` in isolation (no preceding store) — verified
     // (e2e_udt_field_scalar_access): `6c 74 ff` (load t.X at -140) then
     // `71 70 ff` (store y at -144).
     assert_eq!(lower_udt_field(false), &[0x6c, 0x74, 0xff, 0x71, 0x70, 0xff, 0x14]);
@@ -493,12 +493,12 @@ fn lower_udt_field_load_matches_isolated_probe() {
 #[test]
 fn lower_udt_field_store_matches_current_pipeline_output() {
     // `t.X = 1` in isolation — goes through the real 0x2c/resolver chain (a
-    // UDT field has no bypass frame slot). Oracle-confirmed
+    // UDT field has no bypass frame slot). Verified
     // (e2e_udt_field_scalar_access): `f5 01 00 00 00` (push Long literal 1),
     // `71 74 ff` (store t.X at -140) — no trailing reload. An earlier version
     // of `emit_reference`'s nOp=4/f_flags&0x40 remap path (opcode-index
     // 0x1f2 → byte 0x71 unconditionally remapped to 0x1e2 → byte 0x6c) added
-    // a spurious extra `6c 74 ff`; the real compiler's output — captured here
+    // a spurious extra `6c 74 ff`; VB6's output — covered here
     // for the first time by real source reaching this path — proved that
     // wrong, and the remap arm was removed.
     assert_eq!(
@@ -535,15 +535,15 @@ fn class_instance_local_gets_a_plain_4byte_object_slot() {
 
 // ── Class-member vtable dispatch (0x24 resolve-object + 0x0d vtable-call) ────
 //
-// Oracle-captured for `Class1 : Public F As Long` accessed from
+// Covers `Class1 : Public F As Long` accessed from
 // `Dim o As New Class1` as `o.F = 1` then `x = o.F`. Frame: o (Object, 4
 // bytes) at -136, x (Long) at -140, the hidden class-Get temp at -144.
-// Full raw bytes (re_lab recon, byte-exact):
+// Full raw bytes:
 //   f5 01 00 00 00 04 78 ff 24 00 00 0d 20 00 01 00
 //   04 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 6c 70 ff 71 74 ff
 
 #[test]
-fn class_field_store_then_load_matches_oracle_recon() {
+fn class_field_store_then_load_exact_bytes() {
     let mut ea = ExprArena::new();
     let o = name_ref(&mut ea, 0);
     let field_f_store = member_access_node(&mut ea, o, 10 /* sym for F */);
@@ -582,14 +582,14 @@ fn class_field_store_then_load_matches_oracle_recon() {
 
 // ── Property Get value type (Double) ─────────────────────────────────────────
 //
-// Oracle-captured (`c1_get_double`; see the `e2e_class_property_get_double`
+// Covered (`c1_get_double`; see the `e2e_class_property_get_double`
 // fixture for the full byte-exact sequence): a Property Get returning
 // `Double` reads its out-param temp back with `0x6f` (8-byte-sized), not
 // `0x6c` (4-byte `Long`/`Object`) — the class-member scratch temp's frame
 // size must track the property's real return type.
 
 #[test]
-fn class_property_get_double_matches_oracle_bytes() {
+fn class_property_get_double_exact_bytes() {
     assert_eq!(
         lower_property_get(VbaType::Double, double_var(1), false),
         &[
@@ -602,16 +602,8 @@ fn class_property_get_double_matches_oracle_bytes() {
 #[test]
 fn class_property_get_mixed_types_in_one_proc_uses_separate_regions() {
     // Two Get accesses of DIFFERENT type-contexts (Long then Double) sharing
-    // the same proc: an earlier pass of this port modeled the class-member
-    // scratch area as ONE shared temp for the whole proc and gated this
-    // shape as ungrounded. Two fresh oracle captures this session (slice
-    // #7's `e2e_class_mixed_double_get_and_method_call` and
-    // `e2e_class_mixed_long_and_string_get` — see `decl::ClassMemberRegion`)
-    // directly disproved the single-shared-temp model: each distinct
-    // type-context gets its OWN separate, non-overlapping frame region, not
-    // a fixed-size compromise. This test locks in that behavior for the
-    // Long+Double combination specifically (analogous to the captured
-    // Long+String case, same underlying mechanism) — no longer gated.
+    // the same proc: each distinct type context gets its own separate,
+    // non-overlapping frame region.
     let mut ea = ExprArena::new();
     let o = name_ref(&mut ea, 0);
     let get_long = member_access_node(&mut ea, o, 10);
@@ -689,14 +681,14 @@ fn class_field_access_with_two_fields_computes_second_fields_offset_slot() {
 
 // ── `Set` assignment to a plain object local (New/Nothing) ──────────────────
 //
-// Oracle-captured (`c7_set_new_reassign_nothing`; see the
+// Covered (`c7_set_new_reassign_nothing`; see the
 // `e2e_set_new_reassign_nothing` fixture for the full byte-exact three-
 // statement sequence). These unit tests isolate the GATED branches the
 // fixture doesn't exercise: a `New` of a class other than the target's
 // declared type, and a Set-source local that was never declared `As New`.
 
 #[test]
-fn set_new_class_matches_oracle_bytes() {
+fn set_new_class_exact_bytes() {
     let bytes =
         lower_set_into_object(vec![udt_var(0, 100)], &[100], SetSource::New(100)).unwrap();
     // `o` is the proc's only local: frame offset -136 (0xff78).
@@ -712,8 +704,8 @@ fn set_new_of_mismatched_class_is_gated() {
 
 #[test]
 fn set_from_non_as_new_object_local_is_gated() {
-    // `Dim other As Class1` (no `New`) read as a `Set` source has no oracle
-    // capture — only the `As New` lazy-fetch shape (opcode 0x56) is grounded.
+    // `Dim other As Class1` (no `New`) read as a `Set` source is not covered
+    // — only the `As New` lazy-fetch shape (opcode 0x56) is implemented.
     let err = lower_set_into_object(
         vec![udt_var(0, 100), udt_var(1, 100)],
         &[100],
@@ -723,7 +715,7 @@ fn set_from_non_as_new_object_local_is_gated() {
 }
 
 #[test]
-fn set_nothing_matches_oracle_bytes() {
+fn set_nothing_exact_bytes() {
     let bytes =
         lower_set_into_object(vec![udt_var(0, 100)], &[100], SetSource::Nothing).unwrap();
     // `fc 63` (push 0), `3d 00 00` (coerce to class 100's type-desc, its own
@@ -733,7 +725,7 @@ fn set_nothing_matches_oracle_bytes() {
 
 // ── Property Get value type (String) ─────────────────────────────────────────
 //
-// Oracle-captured (`c1_get_string`; see the `e2e_class_property_get_string`
+// Covered (`c1_get_string`; see the `e2e_class_property_get_string`
 // fixture): a Property Get returning `String` reads its out-param temp back
 // with the STEAL opcode `0x3e` (push the temp's BSTR pointer, zero the temp
 // — no separate release needed) rather than a plain typed load, and the
@@ -741,7 +733,7 @@ fn set_nothing_matches_oracle_bytes() {
 // copy-store `0x43` a plain string-variable source would use.
 
 #[test]
-fn class_property_get_string_matches_oracle_bytes() {
+fn class_property_get_string_exact_bytes() {
     assert_eq!(
         lower_property_get(VbaType::String, string_var(1), false),
         &[
@@ -753,7 +745,7 @@ fn class_property_get_string_matches_oracle_bytes() {
 
 // ── Property Get value type (Object) ─────────────────────────────────────────
 //
-// Oracle-captured (`c1_get_object`; see the `e2e_class_property_get_object`
+// Covered (`c1_get_object`; see the `e2e_class_property_get_object`
 // fixture): `Set x = o.P` where `P` returns `Object`. The Get-temp read-back
 // uses `0x51` (a distinct plain 4-byte pointer read from the load-context
 // table's own `0x6c` a variable read would use), and — because the client
@@ -762,7 +754,7 @@ fn class_property_get_string_matches_oracle_bytes() {
 // Nothing` use, not a typed variable store.
 
 #[test]
-fn class_property_get_object_matches_oracle_bytes() {
+fn class_property_get_object_exact_bytes() {
     assert_eq!(
         lower_property_get(VbaType::Object, object_var(1), true),
         &[
@@ -774,7 +766,7 @@ fn class_property_get_object_matches_oracle_bytes() {
 
 // ── Property Let value type (Double) ─────────────────────────────────────────
 //
-// Oracle-captured (`c2_let_double`; see the `e2e_class_property_let_double`
+// Covered (`c2_let_double`; see the `e2e_class_property_let_double`
 // fixture): a Property Let taking a `Double` stages its argument with the
 // FPU-aware store `0xfd 0xc9` (pop FPU-top, store as Double with overflow
 // check), not the plain `0x59` a `Long` Let uses — and the Integer literal
@@ -785,7 +777,7 @@ fn class_property_get_object_matches_oracle_bytes() {
 // conversion`) — no new coercion code needed, only the staging opcode itself.
 
 #[test]
-fn class_property_let_double_matches_oracle_bytes() {
+fn class_property_let_double_exact_bytes() {
     assert_eq!(
         lower_property_let(VbaType::Double, AstLit::Int(1), VbaType::Integer),
         &[
@@ -797,20 +789,20 @@ fn class_property_let_double_matches_oracle_bytes() {
 
 // ── Property Let value type (String) ─────────────────────────────────────────
 //
-// Oracle-captured (`c2_let_string`; see the `e2e_class_property_let_string`
+// Covered (`c2_let_string`; see the `e2e_class_property_let_string`
 // fixture): a Property Let taking a `String` copy-stores the pushed literal
 // into the shared class-member temp (`0x43`, the same refcounted store a
 // plain `Dim s As String: s = "x"` would use — properly owning the BSTR),
 // then passes the temp's ADDRESS (`0x04`) rather than a staged value, and
 // releases the temp copy (`0x2f`) after the vtable call returns. This test
-// ALSO exercises the const-pool-sharing fix: the string literal "x" claims
+// ALSO exercises constant-pool sharing: the string literal "x" claims
 // pool index 0, so the class-create entry (normally index 0 in every other
-// shipped slice's single-class, no-string proc) lands at index 1 instead —
+// single-class proc without strings) lands at index 1 instead —
 // and the vtable call's own member-type-descriptor operand, previously
 // hardcoded to a fixed `1`, must now correctly land at index 2.
 
 #[test]
-fn class_property_let_string_matches_oracle_bytes() {
+fn class_property_let_string_exact_bytes() {
     assert_eq!(
         lower_property_let(VbaType::String, AstLit::Str("x".into()), VbaType::String),
         &[

@@ -1,16 +1,16 @@
-//! Type-node construction helpers — the routines `EbBuildTypeNode2` uses to set
-//! the flag bits on the operand type-node it builds (the mini-p-code the resolver
-//! later classifies).
+//! Type-node construction helpers: the flag bits set on an operand type node
+//! (which the resolver later classifies).
 //!
 //! A "type node" here is a byte-addressed operand node in the records/emit heap.
 //! Only the bytes these routines touch are referenced: `+0` (opcode, low 6 bits
 //! select the form), `+1`/`+5` (type-class flag nibbles), `+4` (the inline
-//! follow-on opcode for a `0x1d`-form node), and `+2` (the `EbProcessType3`
+//! follow-on opcode for a `0x1d`-form node), and `+2` (the type-operation
+//! follow-on opcode for a `0x1d`-form node), and `+2` (the type-operation
 //! attribute word).
 
-/// Port of `EbToggleBitfield`: set the node's low-6-bit form to `mask` (via the
-/// `(mask ^ b) & 0x3f ^ b` toggle), and — when the result is the `0x1d` form —
-/// copy `word[0]` into `+4` and stamp the follow-on opcode (`+4 = (+4 & 0xe5) |
+/// Set the node's low-6-bit form to `mask`, and - when the result is the `0x1d`
+/// form - copy `word[0]` into `+4` and stamp the follow-on opcode (`+4 = (+4 &
+/// 0xe5) | 0x25`).
 /// 0x25`).
 pub fn toggle_bitfield(node: &mut [u8], mask: u8) {
     let b = ((mask ^ node[0]) & 0x3f) ^ node[0];
@@ -29,8 +29,8 @@ fn has_secondary_flag_slot(node: &[u8]) -> bool {
     node[0] & 0x3f == 0x1d && node[4] & 0x3f != 0x25
 }
 
-/// Port of `EbSetTypeFlag4`: set or clear bit `0x08` of the node's type-class
-/// nibble at `+1` (and at `+5` for a `0x1d`-form node).
+/// Set or clear bit `0x08` of the node's type-class nibble at `+1` (and at `+5`
+/// for a `0x1d`-form node).
 pub fn set_type_flag4(node: &mut [u8], set: bool) {
     let bit = (set as u8) << 3;
     if has_secondary_flag_slot(node) {
@@ -39,8 +39,8 @@ pub fn set_type_flag4(node: &mut [u8], set: bool) {
     node[1] = bit | (node[1] & 0xf7);
 }
 
-/// Port of `EbToggleTypeFlag`: toggle the low-3-bit type kind at `+1` (and at
-/// `+5` for a `0x1d`-form node) toward `enable` (`(enable ^ b) & 7 ^ b`).
+/// Toggle the low-3-bit type kind at `+1` (and at `+5` for a `0x1d`-form node)
+/// toward `enable`.
 pub fn toggle_type_flag(node: &mut [u8], enable: u8) {
     if has_secondary_flag_slot(node) {
         node[5] = ((enable ^ node[5]) & 7) ^ node[5];
@@ -48,16 +48,15 @@ pub fn toggle_type_flag(node: &mut [u8], enable: u8) {
     node[1] = ((enable ^ node[1]) & 7) ^ node[1];
 }
 
-/// Port of `EbProcessType3` (COM-free branches): set the attribute word at
-/// `type_node + 2` according to the type operation.
+/// Set the attribute word at `type_node + 2` according to the type operation
+/// (COM-free cases).
 ///
 /// The word's bits `0x0d00` are first cleared, then per op: `6` sets `0x80`
-/// (kind nibble) and `0x800`; `7` sets `0x80` and `0x100`; `8` (with no slot
-/// container, the `pParam4 == 0xffff` case) sets `0x40` and `0x400`. Any other
-/// op leaves the cleared word.
+/// (kind nibble) and `0x800`; `7` sets `0x80` and `0x100`; `8` with no slot
+/// container sets `0x40` and `0x400`. Any other op leaves the cleared word.
 ///
-/// The slot-container sub-paths of ops `8` (real container) and `0xc` resolve a
-/// COM ITypeInfo slot (`EbEnsureSlotResolved2` + vtable calls) and are gated.
+/// The slot-container cases of ops `8` (real container) and `0xc` resolve a
+/// type-library slot and are not implemented.
 pub fn process_type3_simple(type_node: &mut [u8], n_type_op: i32) -> Result<(), i32> {
     // *(u16)(node+2) &= 0xf2ff
     let mut w = read_word2(type_node) & 0xf2ff;
@@ -69,8 +68,8 @@ pub fn process_type3_simple(type_node: &mut [u8], n_type_op: i32) -> Result<(), 
         }
         0xc => {
             unimplemented!(
-                "EbProcessType3 op 0xc: COM ITypeInfo slot container \
-                 (EbEnsureSlotResolved2 + vtable); Phase 6"
+                "type operation 0xc: type-library slot container \
+                 is not implemented"
             );
         }
         6 => {
@@ -92,15 +91,12 @@ pub fn process_type3_simple(type_node: &mut [u8], n_type_op: i32) -> Result<(), 
     Ok(())
 }
 
-/// The inline type-node `EbBuildTypeNode2` produces for a scalar (base-type)
-/// declaration with no out-of-line data (`pbData == 0`): a 4-byte node written
-/// directly into the caller's output word, whose opcode (low 6 bits of byte 0)
-/// is the type code. The variant-like codes `0x0a`/`0x16`/`0x19` remap to the
-/// object form `3`. The caller's inline flag (`*piOutput`) is set to `1`.
+/// The inline type node for a scalar (base-type) declaration with no out-of-line
+/// data: a 4-byte node whose opcode (low 6 bits of byte 0) is the type code. The
+/// variant-like codes `0x0a`/`0x16`/`0x19` remap to the object form `3`.
 ///
 /// Returns the inline node as a dword. The recursion (`0x1a`), struct/array
-/// (`0x1b`/`0x1c`) and slot (`0x1d`) type forms take separate, COM-bearing
-/// paths and are handled elsewhere; this is the scalar leaf only.
+/// (`0x1b`/`0x1c`) and slot (`0x1d`) type forms are handled elsewhere.
 pub fn build_inline_type_node(type_word: u16) -> u32 {
     let code: u8 = if type_word == 0x16 || type_word == 0x19 || type_word == 0x0a {
         3

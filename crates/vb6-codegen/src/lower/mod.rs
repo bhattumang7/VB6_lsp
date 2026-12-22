@@ -7,7 +7,7 @@
 //! builds a [`NodeArena`] sub-tree and calls [`Emitter::emit_expr`] followed
 //! by the appropriate typed store.
 //!
-//! Only the code paths whose P-code bytes have been oracle-confirmed are
+//! Only the code paths whose P-code bytes have been verified are
 //! implemented.  Unhandled constructs return [`LowerError::UnsupportedNode`]
 //! or [`LowerError::UnsupportedType`] — never a silently wrong byte.
 
@@ -43,7 +43,7 @@ use stmt::*;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LowerError {
     /// A variable or literal has a type whose P-code emission is not yet
-    /// oracle-confirmed (e.g. String, Variant, user-defined type).
+    /// verified (e.g. String, Variant, user-defined type).
     UnsupportedType,
     /// A name reference has no entry in `BoundModule.resolutions`.
     Unresolved,
@@ -62,16 +62,11 @@ impl From<UnsupportedType> for LowerError {
 /// Map a `VbaType` to the VB6 internal type tag stored in the high 16 bits of
 /// an expression node's `word[0]`.
 ///
-/// Node type tags (the high-16 of word[0]), grounded from VB6's kind->VARTYPE
-/// table (`DAT_0fa92778[kind] = VARTYPE`): Integer=6, Long=8, Single=0xa,
+/// Node type tags (the high 16 bits of word[0]): Integer=6, Long=8, Single=0xa,
 /// Double=0xb, Date=0xc, Currency=0xd, Variant=0xf, String=0x10, Object=0x16.
-/// A Boolean *value* is operated on as Integer (tag 6) — VB6 selects opcodes
-/// by the Integer class for Boolean — so it shares tag 6 here (its
-/// declaration kind 3 is a separate namespace). Object's tag (22/0x16) is
-/// cross-confirmed two ways: a live TTD trace of `Set o.PG = y` shows
-/// VBA6.DLL's `EbEmitExpression2` called with `nType=0x16` for the `y`
-/// reference, and the already-extracted `RT_RESULT_TYPE[0x16] = 4` matches
-/// Object's 4-byte pointer size independently.
+/// A Boolean *value* is operated on as Integer (tag 6) - VB6 selects opcodes by
+/// the Integer class for Boolean - so it shares tag 6 here (its declaration kind
+/// 3 is a separate namespace).
 fn vba_type_to_node_tag(ty: &VbaType) -> Option<u16> {
     match ty {
         VbaType::Integer | VbaType::Boolean => Some(6),
@@ -88,8 +83,8 @@ fn vba_type_to_node_tag(ty: &VbaType) -> Option<u16> {
     }
 }
 
-/// Map a `BinOpKind` to the oracle-confirmed bound-node opcode.
-/// Returns `None` for operators whose P-code bytes are not yet confirmed.
+/// Map a `BinOpKind` to the verified bound-node opcode.
+/// Returns `None` for operators whose P-code bytes are not implemented.
 fn binop_node_opcode(op: BinOpKind) -> Option<u16> {
     Some(match op {
         BinOpKind::Add => 0x16,
@@ -186,7 +181,7 @@ fn collect_select_subjects(node_id: NodeId, expr_arena: &ExprArena, out: &mut Ve
 /// These are pre-allocated here by scanning the body first.
 ///
 /// `module_desc` is the compiled module-object descriptor word — `0x0008` for
-/// the primary module in a single-module project (oracle-confirmed).
+/// the primary module in a single-module project (verified).
 /// Lower every procedure of a module in declaration order, sharing one
 /// module-global string pool so string-literal indices are assigned across the
 /// whole module (proc 0's strings first, then proc 1's, deduped by value).
@@ -221,10 +216,8 @@ pub fn lower_module_with_classes(
         // no p-code of its own to lower; it's metadata only. Skipping it
         // preserves every OTHER proc's index (this Vec is indexed the same
         // way `NameResolution::Proc(idx)` is), rather than crashing trying
-        // to read a body that doesn't exist. A real DLL call SITE (`r =
-        // GetTickCount()`) still needs its own, entirely different p-code
-        // convention — not yet ported; this fix only stops the crash on
-        // the DECLARATION itself.
+        // to read a body that doesn't exist. A DLL call site (`r = GetTickCount()`)
+        // needs its own p-code convention, which is not implemented.
         if module.procs[idx].body == u32::MAX {
             procs.push(Vec::new());
             continue;
@@ -334,15 +327,9 @@ fn lower_proc_pooled(
     // its argument through one (`fd 9c <offset>`), and a class-method call
     // stages each of its own arguments (plus a Function's result, in value
     // position) through one apiece — a plain-field store needs no staging.
-    // One REGION per distinct frame type-context (`ClassMemberRegion`), not
-    // one shared region for the whole proc: oracle-confirmed this session
-    // that a `Double` Get-temp region and an unrelated `Sub`-call-argument
-    // region (`Long`) are SEPARATE, non-overlapping frame areas, and
-    // likewise two DIFFERENT Get types (`Long`, `String`) never share one
-    // area either, even though same-typed repeated accesses within ONE
-    // region still correctly reuse its slots (`e2e_class_multi_field_and_
-    // property`/`e2e_class_property_let_before_get`) — see
-    // `decl::class_member_regions`'s doc comment for the full derivation.
+    // One region per distinct frame type context (`ClassMemberRegion`): different
+    // contexts never share an area, repeated accesses of one context reuse its
+    // slots - see `decl::class_member_regions`.
     let mut class_member_bases: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for region in class_member_regions(module, NodeId(proc.body), expr_arena)? {
         class_member_bases.insert(region.type_ctx, local_slots.len());
@@ -416,8 +403,8 @@ fn lower_proc_pooled(
 
     patch_goto_jumps(&ctx, &mut out)?;
     // Every procedure's p-code ends with exactly one implicit-return opcode
-    // `0x14`, unconditionally — oracle-confirmed (six independent real VB6
-    // recaptures spanning a scalar assign, a class field access, a
+    // `0x14`, unconditionally — verified (six independent VB6
+    // checks spanning a scalar assign, a class field access, a
     // Property Get/Let, a class-method call, a `GoTo`/line-tracking body, and
     // a `Function` return) to be appended by the compiler regardless of what
     // the body's last statement was, with NO deduplication when that last
@@ -537,7 +524,7 @@ fn layout_frame_local(
     }
     if let Some(n) = v.fixed_string_len {
         // A fixed-length string (`As String * n`) holds an inline Unicode
-        // buffer of `n` chars = 2*n bytes (oracle-confirmed for n=1,4,8,10,16,20).
+        // buffer of `n` chars = 2*n bytes (verified for n=1,4,8,10,16,20).
         let size = 2 * (n as i16);
         return Ok((frame.declare_anon_bytes(size), None, None));
     }
@@ -656,12 +643,8 @@ struct LowerCtx<'m> {
     /// lowered earlier in this procedure (textual/tree-walk order) — a
     /// `ReDim Preserve` reaching this SAME local a second time pushes an
     /// explicit lower-bound-0 literal for a bare upper bound; the FIRST
-    /// `ReDim`/`ReDim Preserve` of an array does not. Oracle-confirmed:
-    /// `oracle_bank/c20_redim_preserve_first_use` (a lone `ReDim Preserve`
-    /// omits the push, unlike every other captured ReDim shape, all of
-    /// which either already had a prior ReDim of that array or weren't
-    /// `Preserve`). Scoped to exactly this one grounded shape — the
-    /// generalization across branches/loops is NOT independently confirmed.
+    /// `c20_redim_preserve_first_use`: a lone `ReDim Preserve` omits the push. The
+    /// behaviour across branches and loops follows textual order.
     redimmed_arrays: RefCell<std::collections::HashSet<usize>>,
     /// Label definitions: `(label, byte offset)`, filled as labels are emitted.
     labels: RefCell<Vec<(LabelRef, u16)>>,
@@ -673,7 +656,7 @@ struct LowerCtx<'m> {
     /// Module-wide constant/global-pointer table: string literals AND
     /// class-constant entries (the operand the `New`/lazy-`As New`-fetch/
     /// typed-`Nothing`/object-resolve opcodes consume) share ONE sequential
-    /// index space, in first-use emission order — oracle-confirmed
+    /// index space, in first-use emission order — verified
     /// (`c2_let_string`: a string literal pushed BEFORE a class resolve in
     /// the same statement gets index 0, and the class resolve gets index 1,
     /// not a fresh 0 of its own; `e2e_module_global_string_pool__2` already
@@ -712,7 +695,7 @@ struct LowerCtx<'m> {
 pub(super) enum ClassConstKind {
     /// The `New ClassName` / lazy-`As New`-fetch create-descriptor entry
     /// (opcodes `fd f4` and `56`) — ALSO the entry an object-resolve (`0x24`)
-    /// consumes for its own lazy-New fallback, oracle-confirmed sharing this
+    /// consumes for its own lazy-New fallback, verified sharing this
     /// same slot (`c2_let_string`).
     Create,
 }

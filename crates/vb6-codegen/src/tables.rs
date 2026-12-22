@@ -1,9 +1,8 @@
 //! VB6 P-code opcode/operand encoding tables.
 //! GENERATED - do not edit by hand.
 //!
-//! These are the opcode and operand-encoding tables of the VB6 P-code
-//! format, consumed by the code generator. Each table is added once its
-//! width and consuming semantics are confirmed.
+//! These are the opcode and operand-encoding tables of the VB6 P-code format,
+//! consumed by the code generator.
 #![allow(dead_code)]
 
 /// P-code opcode emitted for an operator expression, indexed by expression
@@ -77,18 +76,13 @@ pub const TYPE_CTX_BITS: [u8; 8] = [
 /// Runtime local-variable load opcode indexed by type context (typeCtx 0–7).
 /// Encoding: 1-byte opcode + 2-byte signed frame offset (i16 LE). A zero
 /// entry means the type has no direct plain-load opcode at this context —
-/// String uses a runtime-helper sequence; Date/Variant not yet confirmed.
+/// String uses a runtime-helper sequence; Date/Variant are not mapped.
 /// TYPE_CTX_BITS[ctx] gives the corresponding VT code (VT_I2=2, VT_I4=3,
 /// VT_R4=4, VT_R8=5, VT_BSTR=8, VT_CY=6). Load-opcode order in the runtime
 /// stream is: Integer(0x6b), Long(0x6c), Currency(0x6d), Single(0x6e),
 /// Double(0x6f) — not VT order.
 pub const RT_LOAD_BY_CTX: [u8; 8] = [
-    // Object: plain 4-byte pointer load, same final byte as Long. Confirmed
-    // via VBA6.DLL's EbEmitExpression2 value-emitter dispatch — Object's
-    // node-opcode index (0x1e8) and Long's (0x1e1) are distinct entries that
-    // both resolve through RT_OPCODE_BYTE to 0x6c — cross-checked against a
-    // live TTD trace of `Set o.PG = y`, where `EbEmitOpcode2(0x1e8, 0xff74)`
-    // matches the oracle capture's `6c 74 ff` byte-for-byte.
+    // Object: plain 4-byte pointer load, same final byte as Long.
     0x6c, // 0: Object
     0x6b, // 1: Integer  (TYPE_CTX_BITS → VT_I2)
     0x6c, // 2: Long     (TYPE_CTX_BITS → VT_I4)
@@ -96,7 +90,7 @@ pub const RT_LOAD_BY_CTX: [u8; 8] = [
     0x6f, // 4: Double   (TYPE_CTX_BITS → VT_R8)
     0x00, // 5: String   — runtime-helper sequence, not a plain load
     0x6d, // 6: Currency (TYPE_CTX_BITS → VT_CY)
-    0x00, // 7: Date/Variant — not yet confirmed
+0x00, // 7: Date/Variant - not mapped
 ];
 
 /// Runtime local-variable store opcode indexed by type context.
@@ -369,35 +363,29 @@ pub const RT_CALL_TYPECODE: [u16; 6] = [
     0x340, 0x310, 0x350, 0x300, 0x330, 0x320,
 ];
 
-/// Result-type size table — the byte size contributed by an argument/result of a
-/// given type tag, indexed by `node[0] >> 16` (the type tag, 0..0x1f). Used by the
-/// struct-size accumulator that sums an argument list's sizes. Confirmed 64 bytes
-/// (32 × u16) from the runtime (code begins immediately after).
+/// Result-type size table: the byte size contributed by an argument/result of a
+/// given type tag, indexed by `node[0] >> 16` (the type tag, 0..0x1f). Used to
+/// sum an argument list's sizes.
 pub const RT_RESULT_TYPE: [u16; 32] = [
     0x0, 0x0, 0x0, 0x4, 0x4, 0x4, 0x4, 0x4, 0x4, 0x4, 0x4, 0x8, 0x8, 0x8, 0x10, 0x10,
     0x4, 0x0, 0x4, 0x0, 0x4, 0x0, 0x4, 0x4, 0x0, 0x0, 0x4, 0x4, 0x4, 0x4, 0x4, 0x0,
 ];
 
-// ── Reference-resolver classifier tables (`EbGetExpressionType2`) ─────────────
+// -- Reference-resolver classifier tables ------------------------------------
 //
-// The expression-type classifier indexes two tables. Both abut another table in
-// the DLL, and the accessors mask/scale the index past the logical table's end,
-// so the genuine extent is the *accessor range*, not the table-symbol distance:
+// The expression-type classifier indexes two tables. The accessors mask/scale
+// the index past each table's logical end, so the stored extent is the accessor
+// range:
 //
-//  * `RT_RESOLVER_CLASS_FLAG` (`DAT_0fab5b10`): the logical class-flag table is
-//    0x28 bytes, but the accessor index is `pcode_opcode & 0x3f` (0..0x3f), so a
-//    low-6-bits value >= 0x28 reads on into the adjacent call-convention records.
-//    The window stored here is the exact 64-byte memory image — bytes 0x28..0x3f
-//    coincide with [`RT_CALL_CONV_RECORDS`] (@0fab5b38), reproduced so an opcode
-//    with low6 >= 0x28 reads the same byte the DLL would.
-//  * `RT_RESOLVER_TYPE_MAP` (`DAT_0fc10aa8`): the logical type-map is 0x28 bytes,
-//    but the accessor index `(local_c + (b1 & 7) * 3) * 2 + (b2 & 7)` reaches a
-//    maximum of 0x35 (local_c<=2, the two nibbles <=7), so 54 bytes are stored.
-//    Bytes 0x28..0x33 coincide with [`RT_CALL_TYPECODE`] (@0fc10ad0); 0x34/0x35
-//    are the two trailing bytes the accessor can still reach.
+//  * `RT_RESOLVER_CLASS_FLAG`: the logical table is 0x28 bytes, but the index is
+//    `pcode_opcode & 0x3f`; bytes 0x28..0x3f coincide with
+//    [`RT_CALL_CONV_RECORDS`].
+//  * `RT_RESOLVER_TYPE_MAP`: the logical table is 0x28 bytes, but the index
+//    `(class + (b1 & 7) * 3) * 2 + (b2 & 7)` reaches 0x35, so 54 bytes are
+//    stored. Bytes 0x28..0x33 coincide with [`RT_CALL_TYPECODE`].
 
-/// `DAT_0fab5b10` — the resolver class-flag table, the full 64-byte window the
-/// `& 0x3f` accessor can read (logical table is the first 0x28 bytes).
+/// The resolver class-flag table, the full 64-byte window the `& 0x3f` index can
+/// read.
 pub const RT_RESOLVER_CLASS_FLAG: [u8; 64] = [
     0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00,
     0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00,
@@ -405,9 +393,8 @@ pub const RT_RESOLVER_CLASS_FLAG: [u8; 64] = [
     0x93, 0x10, 0xb3, 0x14, 0xd3, 0x98, 0xf3, 0x1c, 0x13, 0x21, 0x33, 0x25, 0x53, 0x29, 0x73, 0x2d,
 ];
 
-/// `DAT_0fc10aa8` — the resolver type-map, the 54-byte window the
-/// `(local_c + (b1 & 7) * 3) * 2 + (b2 & 7)` accessor can reach (logical table is
-/// the first 0x28 bytes). Read with a signed-byte (`char`) cast.
+/// The resolver type map, the 54-byte window the
+/// `(class + (b1 & 7) * 3) * 2 + (b2 & 7)` index can reach. Read as signed bytes.
 pub const RT_RESOLVER_TYPE_MAP: [u8; 54] = [
     0x0d, 0x00, 0x0e, 0x00, 0x0f, 0x0f, 0x00, 0x00, 0x00, 0x00, 0x12, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x04, 0x07, 0x05, 0x08, 0x09, 0x0c, 0x01, 0x00, 0x02, 0x01, 0x03, 0x03, 0x00, 0x00,
@@ -415,13 +402,9 @@ pub const RT_RESOLVER_TYPE_MAP: [u8; 54] = [
     0x30, 0x03, 0x20, 0x03, 0x00, 0x00,
 ];
 
-/// `DAT_0fc10a58` — `EbGetTypeCode2`'s lookup table (`vba6_part0001.c:46418`,
-/// VBA6.DLL `@0faaf420`; part of the `argcoerce.rs` word-form port — see the
-/// `vb6-class-vtable-slot-rule` memory note's "WORD-FORM PORT" section).
-/// Confirmed 32-byte extent (`emit_rip/all_tables.manifest.tsv`, `tables_dump/
-/// 0fc10a58.bin`). Index 0x13 is a special case handled by the caller, NOT by
-/// this table (the table's own byte at that index, `0x14`, is never read).
+/// Argument type codes. Index 0x13 is a special case handled by the caller.
 pub const RT_ARG_COERCE_TYPE_CODE: [u8; 32] = [
     0x05, 0x06, 0x08, 0x0a, 0x0b, 0x0d, 0x0f, 0x10, 0x16, 0x03, 0x0c, 0x00, 0x14, 0x14, 0x11, 0x00,
     0x06, 0x10, 0x14, 0x14, 0x14, 0x06, 0x10, 0x14, 0x14, 0x0a, 0x07, 0x11, 0x00, 0x0e, 0x0a, 0x07,
 ];
+

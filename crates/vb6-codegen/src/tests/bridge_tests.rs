@@ -45,8 +45,7 @@ fn load_store_ctx_maps_numeric_primitives() {
 #[test]
 fn load_store_ctx_none_for_non_simple_types() {
     // String uses ctx 8 (BSTR load/refcounted store); Object uses ctx 0 (plain
-    // 4-byte pointer load, TTD-confirmed against `Set o.PG = y`); Variant is
-    // still unconfirmed.
+    // 4-byte pointer load); Variant is not mapped.
     assert_eq!(load_store_ctx(&VbaType::String), Some(8));
     assert_eq!(load_store_ctx(&VbaType::Object), Some(0));
     assert_eq!(load_store_ctx(&VbaType::Variant), None);
@@ -114,26 +113,24 @@ fn bridge_store_double() {
 
 #[test]
 fn bridge_load_unsupported_type_errors() {
-    // Variant has no confirmed simple load/store opcode yet.
+    // Variant has no simple load/store opcode.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     assert_eq!(emit_local_load(&mut e, &VbaType::Variant, -4), Err(UnsupportedType));
 }
 
 #[test]
-fn bridge_object_load_matches_oracle() {
-    // `Set o.PG = y` (set_probe2): loading the Object local `y` at frame offset
-    // -140 (0xff74) emits the plain single-byte load `6c 74 ff` — confirmed via
-    // a live TTD trace of VBA6.DLL's EbEmitOpcode2(0x1e8, 0xff74) call, cross-
-    // checked against RT_OPCODE_BYTE[0x1e8] = 0x6c.
+fn bridge_object_load() {
+    // `Set o.PG = y`: loading the Object local `y` at frame offset -140 (0xff74)
+    // emits the plain single-byte load `6c 74 ff`.
     assert_eq!(load_bytes(&VbaType::Object, -140), &[0x6c, 0x74, 0xff]);
 }
 
 // ── End-to-end: ProcFrame (VB6-exact offsets) + bridge ──────────────────────
 //
 // This ties the two halves: a Long declared through ProcFrame gets the
-// probe-confirmed frame offset (-136 for the first local), and the bridge maps
-// VbaType::Long → value class 8 → opcode 0x6c, producing the oracle load bytes.
+// first-local frame offset (-136), and the bridge maps VbaType::Long -> value
+// class 8 -> opcode 0x6c.
 
 #[test]
 fn procframe_offset_drives_bridge_load() {
@@ -161,7 +158,7 @@ fn procframe_offsets_drive_bridge_store() {
 // then emit by index.
 
 #[test]
-fn frame_from_local_types_matches_probe_offsets() {
+fn frame_from_local_types_exact_offsets() {
     // Dim a As Long, b As Long, r As Long
     let types = [VbaType::Long, VbaType::Long, VbaType::Long];
     let slots = frame_from_local_types(&types).unwrap();
@@ -172,7 +169,7 @@ fn frame_from_local_types_matches_probe_offsets() {
 
 #[test]
 fn frame_from_local_types_unsupported_errors() {
-    // A Decimal local has no confirmed frame size → refuse the whole layout.
+    // A Decimal local has no frame size → refuse the whole layout.
     let types = [VbaType::Long, VbaType::Decimal];
     assert_eq!(frame_from_local_types(&types), Err(UnsupportedType));
 }
@@ -214,11 +211,11 @@ fn resolved_local_mixed_type_frame() {
     assert_eq!(e.into_bytes(), &[0x6b, 0x7a, 0xff, 0x6f, 0x70, 0xff]);
 }
 
-// ── ByVal parameter bridge (oracle-verified) ──────────────────────────────────
+// ── ByVal parameter bridge  ──────────────────────────────────
 
 #[test]
 fn byval_param_long_load() {
-    // Oracle: `Sub Foo(ByVal p As Long)` → r = p → `6c 0c 00` (p at +12). ✓
+    // `Sub Foo(ByVal p As Long)` → r = p → `6c 0c 00` (p at +12). ✓
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     emit_byval_param_load(&mut e, &VbaType::Long, 12).unwrap();
@@ -227,7 +224,7 @@ fn byval_param_long_load() {
 
 #[test]
 fn byval_param_long_store() {
-    // Oracle: `p = r` (ByVal Long p at +12) → `71 0c 00`. ✓
+    // `p = r` (ByVal Long p at +12) → `71 0c 00`. ✓
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     emit_byval_param_store(&mut e, &VbaType::Long, 12).unwrap();
@@ -236,7 +233,7 @@ fn byval_param_long_store() {
 
 #[test]
 fn byval_param_single_load() {
-    // Oracle: `Sub Foo(ByVal p As Single)` → `6e 0c 00` (p at +12). ✓
+    // `Sub Foo(ByVal p As Single)` → `6e 0c 00` (p at +12). ✓
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     emit_byval_param_load(&mut e, &VbaType::Single, 12).unwrap();
@@ -245,7 +242,7 @@ fn byval_param_single_load() {
 
 #[test]
 fn byval_param_double_load() {
-    // Oracle: `Sub Foo(ByVal p As Double)` → `6f 0c 00` (p at +12). ✓
+    // `Sub Foo(ByVal p As Double)` → `6f 0c 00` (p at +12). ✓
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     emit_byval_param_load(&mut e, &VbaType::Double, 12).unwrap();
@@ -254,7 +251,7 @@ fn byval_param_double_load() {
 
 #[test]
 fn byval_param_second_long_at_16() {
-    // Oracle: `(ByVal p As Long, ByVal q As Long)` → q at +16.
+    // `(ByVal p As Long, ByVal q As Long)` → q at +16.
     // Load q: `6c 10 00`. ✓
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
@@ -262,11 +259,11 @@ fn byval_param_second_long_at_16() {
     assert_eq!(e.into_bytes(), &[0x6c, 0x10, 0x00]);
 }
 
-// ── ByRef parameter bridge (oracle-verified) ──────────────────────────────────
+// ── ByRef parameter bridge ──────────────────────────────────
 
 #[test]
 fn byref_param_long_load() {
-    // Oracle: `Sub Foo(ByRef p As Long)` → r = p → `80 0c 00`. ✓
+    // `Sub Foo(ByRef p As Long)` → r = p → `80 0c 00`. ✓
     // 0x80 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x14.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
@@ -276,7 +273,7 @@ fn byref_param_long_load() {
 
 #[test]
 fn byref_param_long_store() {
-    // Oracle: `p = r` (ByRef Long p at +12) → `85 0c 00`. ✓
+    // `p = r` (ByRef Long p at +12) → `85 0c 00`. ✓
     // 0x85 = RT_STORE_BY_CTX[Long=2] (0x71) + 0x14.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
@@ -320,11 +317,11 @@ fn emit_resolved_byref_param_load_by_index() {
     assert_eq!(e.into_bytes(), &[0x80, 0x0c, 0x00]);
 }
 
-// ── Module global bridge (oracle-verified) ────────────────────────────────────
+// ── Module global bridge ────────────────────────────────────
 
 #[test]
 fn global_long_load() {
-    // Oracle: `Public g As Long; r = g` → `94 08 00 00 00`. ✓
+    // `Public g As Long; r = g` → `94 08 00 00 00`. ✓
     // Opcode 0x94 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x28.
     // module_desc=0x0008, field_offset=0x0000.
     let arena = NodeArena::new();
@@ -335,7 +332,7 @@ fn global_long_load() {
 
 #[test]
 fn global_long_store() {
-    // Oracle: `g = r` → `99 08 00 00 00`. ✓
+    // `g = r` → `99 08 00 00 00`. ✓
     // Opcode 0x99 = RT_STORE_BY_CTX[Long=2] (0x71) + 0x28.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
@@ -345,7 +342,7 @@ fn global_long_store() {
 
 #[test]
 fn global_second_long_field_offset_4() {
-    // Oracle: second `Public b As Long` (after a) → `94 08 00 04 00`. ✓
+    // Second `Public b As Long` (after a) → `94 08 00 04 00`. ✓
     // field_offset=0x0004 because a occupies the first 4 bytes.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
@@ -355,7 +352,7 @@ fn global_second_long_field_offset_4() {
 
 #[test]
 fn global_integer_load() {
-    // Oracle: `Public g As Integer; r = g` → `93 08 00 00 00`. ✓
+    // `Public g As Integer; r = g` → `93 08 00 00 00`. ✓
     // Opcode 0x93 = RT_LOAD_BY_CTX[Integer=1] (0x6b) + 0x28.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
@@ -365,7 +362,7 @@ fn global_integer_load() {
 
 #[test]
 fn global_integer_store() {
-    // Oracle: `g = r` (Integer) → `98 08 00 00 00`. ✓
+    // `g = r` (Integer) → `98 08 00 00 00`. ✓
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     emit_global_var_store(&mut e, &VbaType::Integer, 0x0008, 0x0000).unwrap();
@@ -374,7 +371,7 @@ fn global_integer_store() {
 
 #[test]
 fn global_double_load() {
-    // Oracle: `Public g As Double; r = g` → `97 08 00 00 00`. ✓
+    // `Public g As Double; r = g` → `97 08 00 00 00`. ✓
     // Opcode 0x97 = RT_LOAD_BY_CTX[Double=4] (0x6f) + 0x28.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
@@ -384,7 +381,7 @@ fn global_double_load() {
 
 #[test]
 fn global_double_store() {
-    // Oracle: `g = r` (Double) → `9c 08 00 00 00`. ✓
+    // `g = r` (Double) → `9c 08 00 00 00`. ✓
     // Opcode 0x9c = RT_STORE_BY_CTX[Double=4] (0x74) + 0x28.
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);

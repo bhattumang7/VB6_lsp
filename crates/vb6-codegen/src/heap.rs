@@ -1,5 +1,5 @@
-//! The module symbol heap — the free-list allocator VB6's declaration compiler
-//! uses to lay out the compiled member records (the "bags") the resolver reads.
+//! The module symbol heap - a free-list allocator that lays out the compiled
+//! member records the resolver reads.
 //!
 //! Records are addressed by byte offset into a single heap buffer (the "base").
 //! Free space is tracked as an offset-ordered singly linked list of blocks; each
@@ -11,28 +11,25 @@
 //!   +6  u16   pad                (always 0)
 //! ```
 //!
-//! The allocator must reproduce VB6's placement byte-for-byte so record offsets
-//! match: the resolver dereferences record `+0xc` as an offset into this same
-//! heap. This module ports the offset arithmetic exactly; the grow path (which
-//! bottoms out in a COM buffer-manager call) and the deferred-free path are gated
-//! until their reverse-engineered call-site objects are modelled.
+//! The placement rules fix the record offsets: the resolver dereferences record
+//! `+0xc` as an offset into this same heap. The grow path and the deferred-free
+//! path are not implemented.
 
 /// End-of-list / null sentinel for a free-list offset.
 pub const NIL: u32 = 0xffff_ffff;
 
-/// The failure code `EbAllocateHeapSpace` returns when a request cannot be
-/// satisfied (oversized, or growth disabled).
-pub const EB_ALLOC_FAILED: i32 = -0x7ff8_fff2;
+/// The failure code returned when a request cannot be satisfied (oversized, or
+/// growth disabled).
+pub const ALLOC_FAILED: i32 = -0x7ff8_fff2;
 
-/// The module heap context — the object VB6 threads as `this` (`in_ECX`) through
-/// the allocator family. Only the fields the ported routines touch are modelled.
+/// The module heap context. Only the fields these routines touch are modelled.
 ///
 /// * `mem` — the heap buffer; offset `0` is the "base" all block offsets are
 ///   relative to.
 /// * `free_head` — context `+0xc`: the offset of the first free block.
 /// * `flags` — context byte `+0x18`: bit `0` selects the in-place coalescing
 ///   mode (clear ⇒ the gated deferred-free path); bit `1` selects 8-byte
-///   alignment (clear ⇒ 2-byte alignment).
+///   alignment (clear => 2-byte alignment).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HeapContext {
     pub mem: Vec<u8>,
@@ -48,8 +45,8 @@ pub struct HeapContext {
 const INITIAL_BUFFER_SIZE: usize = 0x80;
 
 impl HeapContext {
-    /// Port of the module-heap initializer: allocate the context's starting
-    /// buffer and format it as one free block spanning the whole thing.
+    /// Allocate the context's starting buffer and format it as one free block
+    /// spanning the whole thing.
     ///
     /// `coalesce_mode` sets flag bit `0` (in-place coalescing when set, the
     /// gated deferred-free path when clear); `align8` sets flag bit `1`
@@ -97,9 +94,8 @@ impl HeapContext {
         self.mem[o + 6..o + 8].copy_from_slice(&v.to_le_bytes());
     }
 
-    /// Port of `EbAlignSize8`: round a requested byte size up to the heap's
-    /// alignment, with a minimum of 8. Alignment is 8 bytes when context flag
-    /// bit `1` is set, otherwise 2 bytes.
+    /// Round a requested byte size up to the heap's alignment, with a minimum of 8.
+    /// Alignment is 8 bytes when context flag bit `1` is set, otherwise 2 bytes.
     pub fn align_size8(&self, cb: u32) -> u32 {
         if (self.flags >> 1) & 1 == 0 {
             if cb < 8 {
@@ -114,9 +110,8 @@ impl HeapContext {
         }
     }
 
-    /// Port of `EbFindFreeBlock`: carve a block of (at least) `nsize` aligned
-    /// bytes out of the free list, returning its offset, or [`NIL`] if no block
-    /// fits.
+    /// Carve a block of (at least) `nsize` aligned bytes out of the free list,
+    /// returning its offset, or [`NIL`] if no block fits.
     ///
     /// The list is searched first-fit by usable capacity (`block size + 8`, since
     /// a satisfied request reuses the block's own 8-byte header). A block with at
@@ -162,20 +157,19 @@ impl HeapContext {
         found
     }
 
-    /// Port of `EbCoalesceMemory` (the in-place mode, context flag bit `0` set):
-    /// return the `size`-byte region at offset `address` to the free list,
-    /// merging it with an adjacent predecessor and/or successor block where the
-    /// two are contiguous and lie in the same 64 KiB segment and the merged
+    /// Return the `size`-byte region at offset `address` to the free list (the
+    /// in-place mode, context flag bit `0` set), merging it with an adjacent
+    /// predecessor and/or successor block where the two are contiguous and lie in
+    /// the same 64 KiB segment and the merged block would still fit in 64 KiB.
     /// block would still fit in 64 KiB.
     ///
     /// The free list is kept ordered by ascending offset. The deferred-free mode
-    /// (flag bit `0` clear, which hands the region to `EbPushStackEntry`) is
-    /// gated.
+    /// (flag bit `0` clear) is not implemented.
     pub fn coalesce_memory(&mut self, address: u32, size: i32) {
         if self.flags & 1 == 0 {
             unimplemented!(
-                "EbCoalesceMemory deferred-free path (context +0x18 bit 0 clear, \
-                 EbPushStackEntry); Phase 6"
+                "heap coalescing deferred-free path (context +0x18 bit 0 clear, \
+                 not implemented)"
             );
         }
 
@@ -276,7 +270,7 @@ impl HeapContext {
         self.mem[o..o + 4].copy_from_slice(&v.to_le_bytes());
     }
 
-    /// Port of `EbLinkListNode3`: append the record at offset `node_value` to a
+    /// Append the record at offset `node_value` to a
     /// singly-linked child list. The list's head pointer lives in the heap at
     /// `head_off` (e.g. a parent record's `+0x28` slot); each node's next pointer
     /// is at the node's `+0x14`; `tail` is the caller's running tail offset
@@ -292,15 +286,12 @@ impl HeapContext {
         }
     }
 
-    /// Port of `EbAllocateHeapSpace`: allocate `size` aligned bytes, returning the
-    /// record's offset into the heap, or [`EB_ALLOC_FAILED`].
+    /// Allocate `size` aligned bytes, returning the record's offset into the heap, or
+    /// [`ALLOC_FAILED`].
     ///
-    /// A request is served from the free list ([`find_free_block`]) when one
-    /// fits. The grow path (an exhausted free list with growth enabled) is gated:
-    /// it calls a COM buffer-manager (a global singleton's vtable) to realloc the
-    /// backing buffer, then coalesces the new tail in — modelling that, and the
-    /// initial heap state it depends on, is the remaining declaration-compiler
-    /// front-half work.
+    /// A request is served from the free list ([`find_free_block`]) when one fits.
+    /// The grow path (an exhausted free list with growth enabled) is not
+    /// implemented.
     ///
     /// [`find_free_block`]: HeapContext::find_free_block
     pub fn allocate_heap_space(&mut self, size: u32) -> Result<u32, i32> {
@@ -312,13 +303,13 @@ impl HeapContext {
             }
             if self.buffer_flag == 0 {
                 unimplemented!(
-                    "EbAllocateHeapSpace grow path: COM buffer-manager realloc \
+                    "heap grow path: buffer reallocation \
                      (global singleton vtable +0x10) + the heap-init seeding it \
                      depends on; Phase 6"
                 );
             }
         }
-        Err(EB_ALLOC_FAILED)
+        Err(ALLOC_FAILED)
     }
 
     /// Zero a freshly-allocated record's first `len` bytes — the effect of the
@@ -328,9 +319,8 @@ impl HeapContext {
         self.mem[o..o + len].fill(0);
     }
 
-    /// Port of `EbAllocateStructure2` (+ its `EbZeroMemory2` init): allocate a
-    /// type-structure record sized for `n_elements` slots and zero its live
-    /// bytes.
+    /// Allocate a type-structure record sized for `n_elements` slots and zero its
+    /// live bytes.
     ///
     /// The allocation is `n*8 + 0x10` bytes for `n != 0`, else `0x18`. The zero
     /// fill covers the leading 0x10 bytes plus 8 per element (`0x10 + 8*n`); for
@@ -346,8 +336,8 @@ impl HeapContext {
         Ok(off)
     }
 
-    /// Port of `EbAllocateMethodBag`: a 0x40-byte member record with the low 3
-    /// bits of byte `+0` set to the method tag (4).
+    /// A 0x40-byte member record with the low 3 bits of byte `+0` set to the method
+    /// tag (4).
     pub fn allocate_method_bag(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x40)?;
         self.zero_record(off, 0x40);
@@ -356,23 +346,22 @@ impl HeapContext {
         Ok(off)
     }
 
-    /// Port of `EbAllocateInterfaceBag`: a 0x40-byte all-zero member record.
+    /// A 0x40-byte all-zero member record.
     pub fn allocate_interface_bag(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x40)?;
         self.zero_record(off, 0x40);
         Ok(off)
     }
 
-    /// Port of `EbAllocatePropertyBag`: a 0x1c-byte all-zero member record.
+    /// A 0x1c-byte all-zero member record.
     pub fn allocate_property_bag(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x1c)?;
         self.zero_record(off, 0x1c);
         Ok(off)
     }
 
-    /// Port of `EbAllocateParameterBag`: a 0x28-byte member record with the low 3
-    /// bits of byte `+0` set to the parameter tag (2) and bytes `+0x12`/`+0x13`
-    /// set to `0xff`.
+    /// A 0x28-byte member record with the low 3 bits of byte `+0` set to the
+    /// parameter tag (2) and bytes `+0x12`/`+0x13` set to `0xff`.
     pub fn allocate_parameter_bag(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x28)?;
         self.zero_record(off, 0x28);
@@ -383,9 +372,8 @@ impl HeapContext {
         Ok(off)
     }
 
-    /// Port of `EbAllocateTypeDescriptor`: a 0x24-byte descriptor whose first
-    /// 0x20 bytes are zeroed by the template copy; the trailing 4 bytes
-    /// (`+0x20..0x24`) are left as the carved block's existing contents.
+    /// A 0x24-byte descriptor whose first 0x20 bytes are zeroed; the trailing 4
+    /// bytes (`+0x20..0x24`) are left as the carved block's existing contents.
     pub fn allocate_type_descriptor(&mut self) -> Result<u32, i32> {
         let off = self.allocate_heap_space(0x24)?;
         self.zero_record(off, 0x20);

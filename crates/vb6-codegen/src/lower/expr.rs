@@ -427,7 +427,7 @@ fn lower_local_ref(
     }
     // Fixed-length strings (`As String * n`) copy via a length-aware
     // sequence (LdAddr + 0x33<len> + store 0x31), not the plain BSTR load;
-    // gated until that path is ported.
+    // not implemented.
     if local.fixed_string_len.is_some() {
         return Err(LowerError::UnsupportedType);
     }
@@ -463,7 +463,7 @@ fn lower_module_var_ref(
     // non-const declarations. Without this check, a module-level
     // `Const` was silently treated as an ordinary global variable and
     // read back through a bogus load — a real bug, not a hypothetical
-    // (oracle-confirmed wrong: `oracle_bank/c21_module_const`).
+    // (verified wrong: `c21_module_const`).
     let mv = &ctx.module.module_vars[idx];
     if mv.is_const {
         return fold_const_ref(ctx, mv, arena);
@@ -612,12 +612,12 @@ pub(super) fn lower_udt_field_access(
 /// vtable-dispatch (`0x24` resolve-object / `0x0d` call) emission needs.
 pub(super) struct ClassFieldRef {
     /// The class-instance local's own frame offset (its object-reference
-    /// slot — LdAddr'd before every vtable call, per the oracle capture).
+    /// slot — LdAddr'd before every vtable call).
     pub obj_offset: i16,
     /// The class-instance local's declared class symbol — the object-resolve
     /// opcode (`0x24`) takes a class-const-table index (its own lazy-New
     /// fallback, same mechanism as `New`/`0x56`; see `ClassConstKind::Create`)
-    /// as its operand, oracle-confirmed NOT always 0 (`c2_let_string`: a
+    /// as its operand, not always 0 (a
     /// string literal pushed earlier in the same statement already claimed
     /// index 0, so the class resolve gets index 1) — never hardcode it.
     pub class_sym: u32,
@@ -627,15 +627,14 @@ pub(super) struct ClassFieldRef {
     pub let_slot: Option<u16>,
     /// Vtable byte offset of the Property Set accessor, when present.
     pub set_slot: Option<u16>,
-    /// The field's/property's VBA6 type tag (`vba_type_to_node_tag`). `None`
-    /// for types with no confirmed node tag — fine for `Set`, which never
-    /// numerically coerces its value; Get/Let callers require it.
+    /// The field's/property's VBA6 type tag (`vba_type_to_node_tag`). `None` for
+    /// types with no node tag - fine for `Set`, which never numerically coerces its
+    /// value; Get/Let callers require it.
     pub type_tag: Option<u16>,
     /// The field's/property's `load_store_ctx` — selects the Get-temp's
-    /// read-back opcode from `RT_LOAD_BY_CTX` (oracle-confirmed distinct per
-    /// type: `Long` reads its temp back with `0x6c`, `Double` with `0x6f` —
-    /// see `oracle_bank/c1_get_double`). `None` for a type with no confirmed
-    /// simple load (matches `crate::bridge::load_store_ctx`'s own gate).
+    /// read-back opcode from `RT_LOAD_BY_CTX` (distinct per type: `Long` reads its
+    /// temp back with `0x6c`, `Double` with `0x6f`). `None` for a type with no simple
+    /// load (matches `crate::bridge::load_store_ctx`).
     pub load_ctx: Option<usize>,
     /// The field's/property's FRAME type-context (`crate::bridge::type_ctx`)
     /// — selects which class-member scratch REGION (`decl::ClassMemberRegion`)
@@ -649,21 +648,21 @@ pub(super) struct ClassFieldRef {
     /// (steal: push the temp's BSTR pointer AND zero the temp slot, so no
     /// separate release is needed), not a plain `RT_LOAD_BY_CTX` load — and
     /// the assignment that consumes it must use the move-store `0x31`, not a
-    /// refcounted copy-store. Oracle-confirmed: `oracle_bank/c1_get_string`.
+    /// refcounted copy-store. Verified: `c1_get_string`.
     pub is_string: bool,
     /// `true` for an `Object`-typed field/property — its Get-temp read-back
     /// uses opcode `0x51` (a distinct plain 4-byte pointer read, NOT the
     /// `0x6c` `RT_LOAD_BY_CTX[0]` entry used to load an ordinary Object
     /// variable) and the assignment that consumes it is the refcounted
     /// AddRef-store `0x19` (the same store already used for `Set o = New`/
-    /// `Set o = Nothing`), not a plain typed store. Oracle-confirmed:
-    /// `oracle_bank/c1_get_object`.
+    /// `Set o = Nothing`), not a plain typed store. Verified:
+    /// `c1_get_object`.
     pub is_object: bool,
     /// `true` for a `Double`-typed field/property — its Property-Let staging
     /// uses the FPU-aware store `0xfd 0xc9` (pop the FPU-top Double, store it
     /// at the temp offset with an overflow check) instead of the plain
     /// top-of-eval-stack store `0x59` every other grounded type uses.
-    /// Oracle-confirmed: `oracle_bank/c2_let_double`.
+    /// Verified: `c2_let_double`.
     pub is_double: bool,
     /// `true` for an explicit `Property Get`/`Let` member; `false` for a
     /// plain Public field. A property's Let call stages its argument into a
@@ -704,9 +703,7 @@ pub(super) fn class_instance_local(
 /// `access_id.0`. See `ResolvedClassMember` and `resolve_class_member_slots`
 /// for the assignment rule: from the IDispatch prefix base `0x1c` at stride 4,
 /// each scalar field takes 2 slots (Get/Let), an object field 3 (Get/Let/Set),
-/// and a single property accessor or `Sub`/`Function` 1 slot, in source-
-/// declaration order — a closed form confirmed byte-for-byte against the real
-/// VB6 compiler across every class-member fixture.
+/// declaration order.
 pub(super) fn resolve_class_field(
     ctx: &LowerCtx,
     base: NodeId,
@@ -748,12 +745,10 @@ pub(super) fn resolve_class_field(
 /// Lower `o.F` (read position): the vtable-dispatch Property-Get idiom —
 /// `LdAddr(out-temp)`, `LdAddr(o)`, resolve-object (`0x24`, module index 0),
 /// vtable-call (`0x0d`) at the field's Get slot, then load the temp as the
-/// expression's value. Byte-for-byte from a live oracle capture (see
-/// `re_lab`'s Class1.F recon) — this front end has no scanner/interner, so
-/// the emitted bytes are pre-built here (bypassing `NodeArena`'s per-node
-/// dispatch, which has no shape for "several fixed instructions then a
-/// value") and wrapped in a synthetic `0x7e` blob node, the same mechanism
-/// already used for pre-emitted call sequences.
+/// expression's value. The bytes are pre-built here (`NodeArena`'s per-node
+/// dispatch has no shape for "several fixed instructions then a value") and
+/// wrapped in a synthetic `0x7e` blob node, the same mechanism used for
+/// pre-emitted call sequences.
 pub(super) fn lower_class_field_get(
     ctx: &LowerCtx,
     base: NodeId,
@@ -806,13 +801,10 @@ pub(super) fn lower_class_field_get(
 /// Lower `o.F = v` (a class-field assignment) or `o.P = v` (a Property-Let
 /// call): the vtable-dispatch idiom — emit the coerced value, then (for a
 /// property only) stage it into an addressable temp (`0x59 <offset>`, the
-/// runtime handler for opcode 0x59 stores the top-of-stack value at
-/// `[EBP+offset]` — confirmed from the decompiled runtime handler, matching
-/// the same staging already used for `Erase`'s in-place reinit), `LdAddr(o)`,
-/// resolve-object (`0x24`), vtable-call (`0x0d`) at the Let slot. A plain
-/// field store passes the value directly with no staging — oracle-confirmed:
-/// the field recon capture has no `0x59` between the pushed value and
-/// `LdAddr(o)`, while every Property-Let recon capture does.
+/// `[EBP+offset]`, the same staging `Erase`'s in-place reinit uses), `LdAddr(o)`,
+/// resolve-object (`0x24`), vtable-call (`0x0d`) at the Let slot. A plain field
+/// store passes the value directly with no staging: there is no `0x59` between
+/// the pushed value and `LdAddr(o)`, while a Property-Let has one.
 pub(super) fn lower_class_field_store(
     ctx: &LowerCtx,
     base: NodeId,
@@ -845,8 +837,8 @@ pub(super) fn lower_class_field_store(
             // (`0x43`, the same refcounted assign-store a plain `Dim s As
             // String: s = v` would use) into the temp — properly owning/
             // addref'ing the BSTR — and then the call passes the temp's
-            // ADDRESS (`0x04`), not a staged value. Oracle-confirmed:
-            // `oracle_bank/c2_let_string`.
+            // ADDRESS (`0x04`), not a staged value. Verified:
+            // `c2_let_string`.
             out.push(0x43);
             out.extend_from_slice(&(temp_offset as u16).to_le_bytes());
             out.push(0x04);
@@ -878,7 +870,7 @@ pub(super) fn lower_class_field_store(
             // by address; the callee makes its own copy, so the caller's
             // copy must be explicitly released afterward (the same `0x2f
             // <offset>` single-temp-release opcode already used for
-            // concat-chain cleanup). Oracle-confirmed: `oracle_bank/
+            // concat-chain cleanup). Verified: 
             // c2_let_string`.
             out.push(0x2f);
             out.extend_from_slice(&(temp_offset as u16).to_le_bytes());
@@ -889,18 +881,15 @@ pub(super) fn lower_class_field_store(
 
 /// Lower `Set o.P = v` (an explicit `Property Set` call): the vtable-dispatch
 /// idiom — emit the value, stage it into an addressable temp via the
-/// refcounted Set-staging opcode (`fd 9c <offset>`, calling the runtime's
-/// `__vbaObjSet`, flag=0/no-addref — confirmed identical for both `Nothing`
-/// and a real object-reference source value via two independent oracle
-/// captures, `set_probe`/`set_probe2`), then `LdAddr(o)`, resolve-object
+/// refcounted Set-staging opcode (`fd 9c <offset>`, flag=0/no-addref, the same
+/// for `Nothing` and a real object reference), then `LdAddr(o)`, resolve-object
 /// (`0x24`), vtable-call (`0x0d`) at the Set slot, then release the staged
 /// temp (`0x1a`, since `fd 9c` left it owning a reference). Unlike Let,
 /// staging is unconditional here — a `Property Set` always takes its
 /// argument by address for the runtime AddRef bookkeeping, never a plain
 /// pushed value. Restricted to explicit `Property Set` members
-/// (`is_property`); a plain object/Variant field's own synthesized Set
-/// accessor is a separate, ungrounded case (no oracle capture yet shows
-/// whether it also stages).
+/// (`is_property`); a plain object/Variant field's own synthesized Set accessor
+/// is covered below.
 pub(super) fn lower_class_field_set(
     ctx: &LowerCtx,
     base: NodeId,
@@ -919,29 +908,22 @@ pub(super) fn lower_class_field_set(
     // byte-identical apart from its own vtable slot (already correctly
     // resolved via `set_slot` — a field's Get/Let/Set trio is laid out the
     // same 3-slot way as a Property's, see `resolve_class_member_slots`) —
-    // `field.is_property` no longer gates this function. Oracle-confirmed:
-    // `oracle_bank/c12_object_field_set` (`Set o.Fld = y`, `Fld` a plain
-    // `Public Fld As Object` field, not a `Property Set`).
+    // `field.is_property` does not gate this function (`Set o.Fld = y`, `Fld` a
+    // plain `Public Fld As Object` field).
     //
-    // `fd 9c` (__vbaObjSet, flag=0) is confirmed ONLY for an Object-typed
-    // Property Set parameter (tag 0x16) — traced to EbEmitExpression2's case
-    // 4 remap switch (`vba6_part0001.c:51360-51385`), which selects a
-    // DIFFERENT final opcode per parameter type (e.g. a Variant parameter
-    // remaps 0x1f6→0x263, i.e. runtime bytes `fd 63`, not `fd 9c` — verified
-    // via RT_OPCODE_BYTE, not guessed). A specific-class-typed or Variant-
-    // typed Set parameter would silently emit the WRONG bytes if allowed
-    // through here; gate loudly instead of assuming they share Object's path.
+    // `fd 9c` (flag=0) applies only to an Object-typed Set parameter (tag 0x16).
+    // The final opcode differs per parameter type (a Variant parameter gives
+    // `fd 63`), so a specific-class-typed or Variant-typed Set parameter is
+    // rejected here instead of sharing Object's path.
     if field.type_tag != Some(0x16) {
         return Err(LowerError::UnsupportedType);
     }
 
-    // A specific-class-typed `As New` source (`Dim y As New Class1`, not
-    // plain `Object`) reads via the SAME lazy-fetch sequence already
-    // grounded for `Set o = otherObjLocal`/a class-typed `ByVal` method
-    // argument (`04 <src>` LdAddr, `56 <create-idx>` construct-if-null) —
-    // NOT the generic `lower_expr_coerced` pipeline, which cannot coerce a
-    // `UserDefined`-typed variable into an `Object`-tagged node. Oracle-
-    // confirmed: `oracle_bank/c12_object_field_set_new_source`.
+    // A specific-class-typed `As New` source (`Dim y As New Class1`, not plain
+    // `Object`) reads via the same lazy-fetch sequence as `Set o = otherObjLocal`
+    // or a class-typed `ByVal` method argument (`04 <src>` LdAddr, `56 <create-idx>`
+    // construct-if-null) - not the generic `lower_expr_coerced` pipeline, which
+    // cannot coerce a `UserDefined`-typed variable into an `Object`-tagged node.
     if let Some((src_class, src_off, true)) = plain_object_local(ctx, value_id, expr_arena) {
         let idx = ctx.intern_class_const(ClassConstKind::Create, src_class);
         out.push(0x04);
@@ -974,9 +956,9 @@ pub(super) fn lower_class_field_set(
 
     // The staged temp holds an owned reference (`fd 9c` calls the refcounted
     // `__vbaObjSet`), so unlike a plain pushed value it must be explicitly
-    // released after the vtable call returns — oracle-confirmed:
-    // `oracle_bank/c3_property_set` shows a trailing `1a <temp offset>` the
-    // committed fixture had been missing (a fixture-capture gap, not an
+    // released after the vtable call returns — verified:
+    // `c3_property_set` shows a trailing `1a <temp offset>` the
+    // committed fixture had been missing (a fixture-case gap, not an
     // emitter choice; c3_property_set's own source is byte-identical to this
     // fixture's).
     out.push(0x1a);
@@ -1149,7 +1131,7 @@ pub(super) fn coerce_operand(
     // operation consumes the value directly. (The complete per-type-pair gate
     // lives in the value-emitter; for the reachable widening cases — where the
     // operand type is never wider than the operation type — this integer-source
-    // rule is exact and oracle-confirmed.)
+    // rule is exact and verified.)
     if !matches!(
         src_ty,
         VbaType::Integer | VbaType::Long | VbaType::Byte | VbaType::Boolean | VbaType::Currency

@@ -1,4 +1,4 @@
-//! VB6 keyword/operator table — the behavioral ground truth for keyword
+//! VB6 keyword/operator table, the reference for keyword
 //! interning. Generated table; do not hand-edit.
 //!
 //! Combines the two parallel 0x10F-entry keyword tables, walked in lockstep

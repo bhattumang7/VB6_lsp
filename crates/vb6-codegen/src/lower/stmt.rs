@@ -185,7 +185,7 @@ pub(super) fn lower_stmt(
         // never reaches the `CallStmt`/`Call` arms. Passing the node itself
         // as the arg list (matching the bare-`Proc`-call convention just
         // above it) yields no arguments, since it is not an `ArgList`.
-        // Oracle-confirmed: `oracle_bank/c10_bare_0arg_method_call`.
+        // Verified: `c10_bare_0arg_method_call`.
         ExprNode::MemberAccess { base, .. } if member_access_base_is_class(ctx.module, *base) => {
             let base = *base;
             lower_class_method_call(ctx, base, node_id, node_id, ClassCallMode::STATEMENT, expr_arena, out).map(|_| ())
@@ -225,11 +225,11 @@ pub(super) fn lower_stmt(
         }
         ExprNode::FileIoStmt { .. } => lower_file_io(ctx, node_id, expr_arena, out),
         // `Debug.Print`/`Debug.Assert`/any other `Debug.X` statement: the
-        // real VB6 compiler strips the ENTIRE construct at compile time —
+        // VB6 strips the ENTIRE construct at compile time —
         // it emits ZERO p-code, not merely a no-op opcode — for BOTH native
-        // and p-code (`CompilationType=-1`) output alike. Oracle-confirmed:
-        // `oracle_bank/c22_debug_print_stripped` (a `Debug.Print`-only body
-        // compiles to just the procedure terminator) and `oracle_bank/
+        // and p-code (`CompilationType=-1`) output alike. Verified:
+        // `c22_debug_print_stripped` (a `Debug.Print`-only body
+        // compiles to just the procedure terminator) and 
         // c22_debug_assert_stripped` (a `Debug.Assert` + a second `Debug.
         // Print`, both surrounding a real assignment, leave only the
         // assignment's own bytes — neither Debug statement contributes
@@ -367,10 +367,8 @@ fn lower_redim(
     };
     // The FIRST `ReDim`/`ReDim Preserve` of a given array (textual
     // order) is tracked separately from every later one — see
-    // `LowerCtx::redimmed_arrays`'s own doc comment for the oracle
-    // evidence a lone `ReDim Preserve` (no earlier ReDim of that
-    // array in this proc) omits the bare-bound's explicit
-    // lower-bound-0 push that every other captured shape has.
+    // `LowerCtx::redimmed_arrays`: a lone `ReDim Preserve` (no earlier ReDim of that
+    // array in this proc) omits the bare bound's explicit lower-bound-0 push.
     let is_first_redim = ctx.redimmed_arrays.borrow_mut().insert(local_idx);
     for &d in &dim_ids {
         lower_redim_dimension(ctx, d, preserve && is_first_redim, expr_arena, out)?;
@@ -390,8 +388,8 @@ fn lower_redim(
 
 /// Push one `ReDim` dimension's bounds. A bare upper bound's lower bound
 /// defaults to 0, pushed explicitly EXCEPT for a `Preserve` that is this
-/// array's very first `ReDim` in the proc (`skip_zero_lower`; oracle-confirmed:
-/// `oracle_bank/c20_redim_preserve_first_use`).
+/// array's very first `ReDim` in the proc (`skip_zero_lower`; verified:
+/// `c20_redim_preserve_first_use`).
 fn lower_redim_dimension(
     ctx: &LowerCtx,
     dim: NodeId,
@@ -587,7 +585,7 @@ pub(super) fn patch_to_here(out: &mut [u8], patch: usize) {
 
 /// `If cond Then then_body [Else else_body] End If`
 ///
-/// Opcode layout (oracle-confirmed):
+/// Opcode layout (verified):
 ///   <cond bytes>
 ///   0x1c [2-byte LE absolute offset to else_body or end]   ; BranchFalse
 ///   <then_body bytes>
@@ -630,7 +628,7 @@ pub(super) fn lower_if(
 
 /// `While cond ... Wend`  and  `Do While cond ... Loop`
 ///
-/// Opcode layout (oracle-confirmed):
+/// Opcode layout (verified):
 ///   [loop_start:]
 ///   <cond bytes>
 ///   0x1c [2-byte LE absolute offset to past loop]   ; BranchFalse
@@ -664,7 +662,7 @@ pub(super) fn lower_while(
 
 /// `Do [While/Until cond] ... Loop [While/Until cond]`
 ///
-/// Opcode layout variants (oracle-confirmed):
+/// Opcode layout variants (verified):
 ///
 ///   PreWhile:  [start:] cond BranchFalse[end] body Jump[start]
 ///   PreUntil:  [start:] cond BranchTrue[end]  body Jump[start]
@@ -840,7 +838,7 @@ pub(super) struct ForParts {
 
 /// `For var = start To end [Step step] ... Next`
 ///
-/// Opcode layout (oracle-confirmed for Long counter, no-step):
+/// Opcode layout (verified for Long counter, no-step):
 ///   <start bytes>
 ///   0x04 [2-byte frame_var]              ; LdAddr: push address of counter var
 ///   <end bytes>

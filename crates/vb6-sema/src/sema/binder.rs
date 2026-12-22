@@ -809,7 +809,7 @@ impl<'a> Binder<'a> {
     /// code generator's `NameResolution::ModuleVar` path had no fallback for
     /// this: it read a module-level `Const` back as an ordinary global
     /// variable (a bogus load through an unused frame slot, wrong bytes) —
-    /// oracle-confirmed broken (`oracle_bank/c21_module_const`) before this
+    /// verified broken (`c21_module_const`) before this
     /// fix.
     fn collect_top_var(&mut self, id: NodeId, sym_id: u32) {
         let ExprNode::DimItem { is_const, is_new, bounds, type_node, init, .. } = self.arena.get(id) else {
@@ -3017,9 +3017,7 @@ fn class_member_type(member: &ClassMemberSlot, member_name: &str) -> Option<VbaT
 /// The class vtable's fixed IDispatch prefix width: 7 standard COM methods
 /// (QueryInterface, AddRef, Release, GetTypeInfoCount, GetTypeInfo,
 /// GetIDsOfNames, Invoke) × 4 bytes. A class's first member's own dispatch
-/// slots start here. This is the observed base of the first member's slots in
-/// every class-member fixture, confirmed byte-for-byte against the real VB6
-/// compiler's output.
+/// slots start here: it is the base of the first member's slots.
 const IDISPATCH_PREFIX: u16 = 0x1c;
 
 /// Resolve `member_name`'s vtable dispatch slots within `class`, by walking
@@ -3028,7 +3026,7 @@ const IDISPATCH_PREFIX: u16 = 0x1c;
 /// ordering invariant): a scalar field takes a Get and a Let slot, an
 /// object-typed field additionally a Set slot, a single property accessor or
 /// a `Sub`/`Function` one slot each; non-exposed (`Private`) members are not
-/// in the list and consume no slot. This closed form reproduces the real VB6
+/// in the list and consume no slot. This closed form reproduces the VB6
 /// compiler's emitted `0x0d <slot>` operands byte-for-byte across every
 /// class-member fixture — scalar fields of mixed types, an object field
 /// interleaved between scalars, `Get`-only / `Let`-only / `Get`+`Let`+`Set`
@@ -3264,8 +3262,8 @@ fn binop_type(
         B::Eq | B::Ne | B::Lt | B::Gt | B::Le | B::Ge
         | B::Like | B::Is
             => VbaType::Boolean,
-        // And/Or/Xor/Eqv/Imp are bitwise: the back-end (EbEmitBinaryOperation2
-        // @0fab2e1e) selects their opcode from the bound node's *own* type tag on
+        // And/Or/Xor/Eqv/Imp are bitwise: the back-end selects their opcode from the
+        // bound node's *own* type tag on
         // the same arithmetic dispatch path as Add/Sub/Mul (RT_DISPATCH_FLAG bit
         // 0x10 clear → RT_TYPE_OFFSET[node.type_tag]). The node therefore carries
         // the operand-promoted type, not Boolean (Long Xor Long → Long).
@@ -3337,3 +3335,4 @@ fn numeric_promote(a: &VbaType, b: &VbaType) -> VbaType {
     };
     if rank(a) >= rank(b) { a.clone() } else { b.clone() }
 }
+

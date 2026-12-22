@@ -44,8 +44,8 @@ impl MemberRecord {
         self.bytes[off..off + 2].copy_from_slice(&v.to_le_bytes());
     }
 
-    /// The convention kind — `record[0x3a]`: bit `0x10` set ⇒ kind 8, else the
-    /// low 3 bits. (Port of the `*param == 5` branch of `FUN_0fabac12`.)
+    /// The convention kind - `record[0x3a]`: bit `0x10` set => kind 8, else the low 3
+    /// bits.
     pub fn kind(&self) -> i32 {
         let b = self.byte(0x3a);
         if b & 0x10 == 0 {
@@ -55,9 +55,8 @@ impl MemberRecord {
         }
     }
 
-    /// The by-reference passing mode — `record[1] & 7` when `record[0x3d] & 6`
-    /// is not `6`, otherwise 0. (Port of the `*param == 5` branch of
-    /// `FUN_0fabac47`.)
+    /// The by-reference passing mode - `record[1] & 7` when `record[0x3d] & 6` is not
+    /// `6`, otherwise 0.
     pub fn byref(&self) -> i32 {
         if self.byte(0x3d) & 6 != 6 {
             (self.byte(1) & 7) as i32
@@ -76,9 +75,8 @@ impl MemberRecord {
         self.set_u16(0x30, id);
     }
 
-    /// Pack the type-size class into the high nibble of `record[1]` from a type
-    /// code, preserving the low nibble. (Port of `FUN_0fac2536`: the nibble is
-    /// `tc==1 ? 1 : tc==2 ? 2 : tc==4 ? 4 : tc==8 ? 8 : 0`.)
+    /// Pack the type-size class into the high nibble of `record[1]` from a type code,
+    /// preserving the low nibble (`tc==1 ? 1 : tc==2 ? 2 : tc==4 ? 4 : tc==8 ? 8 : 0`).
     pub fn pack_type_size_class(&mut self, type_code: i32) {
         let nibble = (((((type_code == 4) as u8 | ((type_code == 8) as u8) << 1) << 1
             | (type_code == 2) as u8)
@@ -94,8 +92,7 @@ impl MemberRecord {
 /// by-reference mode are read.
 #[derive(Clone, Copy, Debug)]
 pub enum CalleeTypeInfo<'a> {
-    /// Discriminator 1: a type-library item. Kind comes from `FUN_0fbe1daa`,
-    /// which is not yet ported.
+    /// Discriminator 1: a type-library item. Its kind is not implemented.
     TypeLib,
     /// Discriminator 5: a resolved module member — read its record.
     ResolvedMember(&'a MemberRecord),
@@ -104,18 +101,18 @@ pub enum CalleeTypeInfo<'a> {
 }
 
 impl CalleeTypeInfo<'_> {
-    /// Convention kind (port of `FUN_0fabac12`).
+    /// Convention kind.
     pub fn kind(&self) -> i32 {
         match self {
             CalleeTypeInfo::TypeLib => {
-                unimplemented!("type-library callee kind (FUN_0fbe1daa); Phase 6")
+                unimplemented!("type-library callee kind is not implemented")
             }
             CalleeTypeInfo::ResolvedMember(m) => m.kind(),
             CalleeTypeInfo::Default => 4,
         }
     }
 
-    /// By-reference mode (port of `FUN_0fabac47`).
+    /// By-reference mode.
     pub fn byref(&self) -> i32 {
         match self {
             CalleeTypeInfo::ResolvedMember(m) => m.byref(),

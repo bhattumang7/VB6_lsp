@@ -159,7 +159,7 @@ fn assign_rtc_temps(module: &BoundModule, value: NodeId, expr_arena: &ExprArena)
     // (a Missing-variant literal needs a separate value buffer alongside its
     // temp); plus one result temp.
     if let Some(BuiltinCall::RtcString { args }) = module.builtins.get(&value.0) {
-        return rtc_call_temp_count(args);
+        return runtime_call_temp_count(args);
     }
     // An owned-temp concat uses the 16-byte pool for every operand
     // materialization and intermediate concat result.
@@ -193,7 +193,7 @@ fn owned_len_rtc_temps(module: &BoundModule, value: NodeId, expr_arena: &ExprAre
         return 0;
     };
     match module.builtins.get(&arg.0) {
-        Some(BuiltinCall::RtcString { args: sig }) => rtc_call_temp_count(sig) + 1,
+        Some(BuiltinCall::RtcString { args: sig }) => runtime_call_temp_count(sig) + 1,
         _ => 0,
     }
 }
@@ -225,7 +225,7 @@ pub(super) fn count_call_owned_temps(module: &BoundModule, args_node: NodeId, ex
     };
     args.iter()
         .map(|&a| match module.builtins.get(&a.0) {
-            Some(BuiltinCall::RtcString { args: sig }) => rtc_call_temp_count(sig),
+            Some(BuiltinCall::RtcString { args: sig }) => runtime_call_temp_count(sig),
             _ => 0,
         })
         .sum()
@@ -312,19 +312,8 @@ pub(super) fn plain_object_local(
 /// once in this proc. Regions are allocated in FIRST-ENCOUNTERED order
 /// (source order).
 ///
-/// An earlier pass of this port modeled this as a SINGLE shared temp for the
-/// whole proc, gating loudly the moment two distinct type-contexts appeared
-/// — that turned out to be wrong in general, not merely an unfinished
-/// generalization. Two fresh oracle captures this session directly disprove
-/// it: a `Double`-returning Property `Get` followed by a no-return `Sub`
-/// call (one proc) lands on TWO separate, non-overlapping frame offsets —
-/// not one shared slot; a `Long` field `Get` followed by a `String`
-/// property `Get` (one proc) ALSO lands on two separate offsets despite
-/// both being 4-byte-wide contexts, proving the split is genuinely per
-/// TYPE-CONTEXT, not per byte-width. `e2e_class_multi_field_and_property`'s
-/// six SAME-typed (`Long`) accesses still correctly share ONE slot — that
-/// finding stands, it just never had a second, DIFFERENTLY-typed access in
-/// the same proc to reveal the type-independence.
+/// Each distinct type context gets its own region, even between contexts of the
+/// same width; repeated accesses of one context share its slots.
 pub(super) struct ClassMemberRegion {
     pub type_ctx: usize,
     pub slots: usize,
@@ -332,13 +321,13 @@ pub(super) struct ClassMemberRegion {
 
 /// Assign each staged argument of one class-method call its own
 /// `(type_ctx, index-within-that-context's-bucket)`, in PARAMETER
-/// DECLARATION order (bucket-creation order — oracle-confirmed:
-/// `oracle_bank/c4_sub_2arg_mixed_call`'s `DoIt(x As Long, s As String)`
+/// DECLARATION order (bucket-creation order — verified:
+/// `c4_sub_2arg_mixed_call`'s `DoIt(x As Long, s As String)`
 /// creates the Long bucket before the String bucket, matching declaration
 /// order, not right-to-left push order). `result_ctx` (a `Function` call in
 /// value position) claims one more slot in ITS OWN return type's bucket,
-/// positioned AFTER that bucket's own argument slots — oracle-confirmed:
-/// `oracle_bank/c5_func_string`'s result temp and its two `String`
+/// positioned AFTER that bucket's own argument slots — verified:
+/// `c5_func_string`'s result temp and its two `String`
 /// arguments all share the one String bucket; the result's frame offset is
 /// SMALLER than either argument's (frame offsets decrement per allocation),
 /// meaning it was allocated LAST, i.e. after the args. Returns the
@@ -574,25 +563,16 @@ fn method_result_ctx(resolved: &vb6_sema::sema::ResolvedClassMember) -> Result<O
 }
 /// Whether a class-method argument at `arg_id` needs materializing into a
 /// pool temp before the call, given its parameter's declared type/mode.
-/// Oracle-confirmed via three probes this pass (`argtype_probe`,
-/// `argmix_probe`, `argbyval_lit_probe` — see the `vb6-class-vtable-slot-
-/// rule` memory note), refining the earlier "every argument always stages"
-/// finding (which only ever tested all-literal calls):
-/// - ByRef + a plain same-type local variable → its own address is pushed
-///   directly (`04 <offset>`), no staging (`argtype_probe`'s `TakeInt`/
-///   `TakeStr`, `argmix_probe`'s first argument).
-/// - ByVal + a plain same-type local variable, scalar type → its own value
-///   is loaded directly (a sized value load), no staging (`argtype_probe`'s
-///   `TakeIntByVal`).
-/// - ByVal + a literal/expression, scalar type → the value is pushed
-///   directly, no staging (`argbyval_lit_probe`: a ByVal literal emits no
-///   `0x59` at all, unlike the ByRef-literal case).
-/// - ByRef + a literal/expression (not independently addressable) → staged
-///   (`0x59`) — the original `argcount_probe`/`funcarg_probe` finding, now
-///   understood to apply only to this narrower case.
-/// - `Object` type, ANY mode → ALWAYS staged (`fd 9c`, refcount safety) even
-///   when the source is a plain variable (`argtype_probe`'s `TakeObj(y)`,
-///   consistent with `Set`'s own always-stages behavior).
+/// How each plain-variable or literal argument is passed, by parameter type and
+/// mode:
+/// - ByRef + a plain same-type local variable: its own address is pushed
+///   (`04 <offset>`), no staging.
+/// - ByVal + a plain same-type local variable, scalar type: its value is loaded
+///   directly (a sized value load), no staging.
+/// - ByVal + a literal/expression, scalar type: the value is pushed directly.
+/// - ByRef + a literal/expression (not addressable): staged (`0x59`).
+/// - `Object`, any mode: always staged (`fd 9c`, reference counting), even when
+///   the source is a plain variable.
 pub(super) fn class_method_arg_needs_staging(
     module: &BoundModule,
     arg_id: NodeId,
@@ -603,7 +583,7 @@ pub(super) fn class_method_arg_needs_staging(
     // An `Array` argument is ALWAYS staged, even when it's a plain same-
     // declared-type variable (the ONLY shape arrays can appear as — VB6 has
     // no array literals) — matching `Object`'s own unconditional staging.
-    // Oracle-confirmed: `oracle_bank/c19_array_arg_ref`/`c19_array_arg_
+    // Verified: `c19_array_arg_ref`/`c19_array_arg_
     // mixed_with_long` both stage the array-descriptor address into a temp
     // rather than taking the plain-variable ByRef fast path.
     if matches!(param_ty, VbaType::Object | VbaType::Array(_)) {
@@ -620,92 +600,24 @@ pub(super) fn class_method_arg_needs_staging(
     !by_val
 }
 
-/// The set of class-method parameter types whose staging/addressing
-/// convention is actually grounded (see `class_method_arg_needs_staging`'s
-/// doc comment) — `Integer`/`Long` (both modes), `Object` (both modes,
-/// always-staged), and `String` (both modes: ByRef via `argtype_probe`'s
-/// `TakeStr`, a plain address, no staging, matching the type-agnostic ByRef
-/// rule; ByVal via a dedicated `argstrbyval_probe` oracle capture —
-/// `re_lab/pcode_lab/argstrbyval_probe/`, compiled directly with VB6.EXE and
-/// read via `capture_pcode.extract_pcode`, no TTD needed — showing `o.
-/// TakeStrByVal s` emits a PLAIN VALUE LOAD (`6c <offset>`, matching
-/// `emit_sized_value_load`'s existing 4-byte-size fallback exactly) with NO
-/// staging at all — overturning the earlier caution that String, being
-/// refcounted like `Object`, might need `Object`-style `fd 9c` staging; the
-/// real compiler does not do that for a plain-variable ByVal String
-/// argument). `Variant` (both modes, plain-variable source ONLY): ByRef via
-/// `argvariant_probe`'s `TakeVar v` — plain `LdAddr`, no staging, matching
-/// the type-agnostic ByRef rule; ByVal via the SAME probe's `TakeVarByVal
-/// v` capture, fully decoded (not merely observed) — the complete byte
-/// sequence is `fc ed <offset:i16 LE>`, exactly the same "opcode(s) + 2-byte
-/// offset" shape `emit_sized_value_load` already models for every other
-/// size, now with an explicit `16 =>` arm rather than silently falling
-/// through to the wrong `0x6c` default. What was previously described as an
-/// "unexplored opcode" turned out to have no further structure to explore —
-/// it's a complete, self-contained 4-byte sequence, not a prefix of
-/// something larger, confirmed by the next bytes in the same oracle capture
-/// being the START of the following call's own address-push. A non-
-/// addressable Variant argument (literal/expression) is still NOT covered
-/// for EITHER mode — VB6's Variant-boxing machinery for that case is
-/// unverified, so `lower_class_method_call` additionally requires a plain-
-/// variable source whenever a parameter is `Variant` (checked separately,
-/// since this function only sees the type/mode, not the argument
-/// expression). `Byte`/`Boolean`/`Single`/`Double`/`Currency` (all five, both
-/// modes, plain-variable source): oracle-captured directly, one dedicated
-/// 2-call probe per type (`re_lab/pcode_lab/argbyte_probe/`, `argbool_
-/// probe/`, `argsingle_probe/`, `argdouble_probe/`, `argcurrency_probe/` —
-/// a SIX-call single probe was tried first and produced garbage, `00 14`;
-/// `capture_pcode.py`'s backward-scan window is a fixed 128 bytes from
-/// `ProcDsc`, too small for six calls' worth of body — splitting into
-/// 2-call probes, matching every prior successful capture's shape, fixed
-/// it). Each confirms the SAME already-established pattern with no new
-/// opcodes: ByRef is a plain `04 <offset>` address push; ByVal is exactly
-/// what `emit_sized_value_load(static_var_size(ty), ...)` already produces
-/// (`Byte`→`fc e0` size 1; `Boolean`→`6b` size 2, same opcode as `Integer`;
-/// `Single`→`6c` size 4, same opcode as `Long`/`String`; `Double`→`6d` size
-/// 8, SAME opcode as `Currency`) — no staging in any of them.
+/// The set of class-method parameter types whose staging/addressing convention is
+/// implemented (see above) - `Integer`/`Long`, `Object`, `String` (ByRef: plain
+/// address; ByVal: plain value load `6c <offset>`, no staging), `Variant`
+/// (plain-variable source only: ByRef is the plain address, ByVal is
+/// `fc ed <offset>`), `Byte`/`Boolean`/`Single`/`Double`/`Currency`/`Date`
+/// (plain-variable source: ByRef is `04 <offset>`; ByVal is the size-based load,
+/// `Byte` -> `fc e0`, `Boolean` -> `6b`, `Single` -> `6c`, `Double`/`Currency`/
+/// `Date` -> `6d`). Argument passing picks the load purely by size, unlike
+/// general expression loads, which are type-based. `Array` (ByRef only) stages
+/// the array variable's own address (its descriptor-pointer slot) into the same
+/// slot region as `Long` with the generic `0x59` store and pushes nothing
+/// further.
 ///
-/// **A specific claim in an earlier version of this comment was WRONG and
-/// is corrected here, not just updated**: it asserted `emit_sized_value_
-/// load`'s 8-byte case was a known bug (hardcoding Currency's `0x6d` for
-/// Double too, which it claimed should be `0x6f`) — that assumption came
-/// from `RT_LOAD_BY_CTX` (`tables.rs`), an already-oracle-confirmed table
-/// for a DIFFERENT context (general expression loads, e.g. `r = d`
-/// arithmetic/assignment) where Double genuinely does use `0x6f`, distinct
-/// from Currency's `0x6d`. Assuming that distinction carried over to THIS
-/// context (ByVal class-method-call argument passing) without checking was
-/// exactly the kind of unverified extrapolation this project's discipline
-/// exists to prevent — direct oracle capture of `argdouble_probe`/
-/// `argcurrency_probe` settled it: BOTH emit `6d <offset>` here, no
-/// distinction. The two contexts use genuinely different opcode schemes —
-/// argument-passing is purely SIZE-based (the callee's own parameter
-/// descriptor handles subtype interpretation), general expression loading
-/// is type-based (arithmetic needs the exact subtype) — and conflating them
-/// was the actual error, not a bug in `emit_sized_value_load`. `Date` (both
-/// modes, plain-variable source): oracle-captured directly (`argdate_
-/// probe`) rather than assumed from `Double`'s pattern despite sharing its
-/// 8-byte size — ByVal emits `6d <offset>`, IDENTICAL to `Double`/
-/// `Currency`, confirming (not assuming) the same size-based scheme applies.
-/// `Array` (ByRef only — the only mode captured; VB6 has no array literals,
-/// so a ByVal array argument's shape, if legal at all, is unconfirmed):
-/// oracle-captured (`oracle_bank/c19_array_arg_ref`, `c19_array_arg_mixed_
-/// with_long`) — a plain array-variable argument stages the ARRAY
-/// VARIABLE'S OWN ADDRESS (its descriptor-pointer slot's address, i.e. a
-/// ByRef-style `LdAddr`) into the SAME type-context region as `Long` (both
-/// stage via the generic `0x59` store into a 4-byte-wide temp; the second
-/// capture proves this directly — a `Long` argument and an `Array`
-/// argument in one proc land on the EXACT SAME temp offset, sharing one
-/// region, not two separate ones). No further push follows the stage —
-/// same "stage only, no address re-push" shape as every non-`String`
-/// grounded type.
-///
-/// TODO(not implemented): `UDT` remains gated (excluded from the `matches!`
-/// below, so `LowerError::UnsupportedNode`) — no addressability/staging
-/// convention has been captured for it. Closing this needs a dedicated
-/// oracle probe (a UDT ByVal/ByRef pair) the same way every other type
-/// above was closed, plus (for ByVal specifically) a real per-shape size/
-/// copy convention — `static_var_size`'s fixed-size model does not apply
-/// (see its own doc comment).
+/// A non-addressable `Variant` argument is not implemented in either mode, so the
+/// caller additionally requires a plain-variable source for `Variant`.
+/// `UDT` is not implemented (`LowerError::UnsupportedNode`); ByVal needs a
+/// per-shape size and copy convention, which `static_var_size`'s fixed sizes do
+/// not give.
 pub(super) fn class_method_param_is_grounded(ty: &VbaType, by_val: bool) -> bool {
     if matches!(ty, VbaType::Array(_)) {
         return !by_val;
@@ -760,13 +672,12 @@ pub(super) fn single_index(args_id: NodeId, expr_arena: &ExprArena) -> Option<No
 }
 
 /// Byte size of a Static local within its procedure's static block.
-/// TODO(not implemented): the `_ => 4` fallback below is WRONG for
-/// `VbaType::UserDefined` (a UDT's size depends on its fields; no oracle
-/// capture exists for the actual layout convention) and `VbaType::Array`
-/// (a SAFEARRAY descriptor, not a fixed 4 bytes either). Every
-/// argument-passing call site that can reach an arbitrary `VbaType` gates
-/// these two explicitly before calling this function (see `lower_call`'s
-/// and the `RtcNumeric` intrinsic's own `UserDefined`/`Array` checks in
+/// TODO(not implemented): the `_ => 4` fallback below is wrong for
+/// `VbaType::UserDefined` (a UDT's size depends on its fields) and
+/// `VbaType::Array` (a SAFEARRAY descriptor, not a fixed 4 bytes). Every
+/// argument-passing call site that can reach an arbitrary `VbaType` rejects
+/// these two before calling this function (see `lower_call`
+/// and the runtime numeric intrinsic's own `UserDefined`/`Array` checks in
 /// `intrinsics.rs`/`expr.rs`) — but this function itself has no `Result`
 /// to signal the gap, so a `debug_assert` catches any NEW call site that
 /// forgets to gate first, rather than staying silent.
@@ -834,7 +745,7 @@ pub(super) fn call_arg_bytes(ty: &VbaType) -> u16 {
 
 /// The OLE Automation VARTYPE used to tag a value boxed into a runtime-call temp
 /// (the byte before the fixed `0x40` marker). `None` for types whose boxed form is
-/// not yet confirmed (gated rather than guessed).
+/// not implemented.
 pub(super) fn vba_type_to_vartype(ty: &VbaType) -> Option<u8> {
     Some(match ty {
         VbaType::Integer => 2,
@@ -852,10 +763,8 @@ pub(super) fn vba_type_to_vartype(ty: &VbaType) -> Option<u8> {
 
 /// Emit a size-based value load (load `size` bytes from a frame offset), the form
 /// used to push a same-typed ByVal argument: 1→0xfc 0xe0, 2→0x6b, 4→0x6c, 8→0x6d,
-/// 16→0xfc 0xed (Variant — oracle-captured via `argvariant_probe`'s
-/// `TakeVarByVal v`, `re_lab/pcode_lab/argvariant_probe/`: the full byte
-/// sequence is `fc ed <offset:i16 LE>`, the same "opcode(s) + 2-byte offset"
-/// shape as every other case here, not a special form).
+/// 16->0xfc 0xed (Variant: `fc ed <offset:i16 LE>`, the same "opcode(s) + 2-byte
+/// offset" shape as the other cases).
 pub(super) fn emit_sized_value_load(size: u16, off: i16, buf: &mut Vec<u8>) {
     match size {
         1 => buf.extend_from_slice(&[0xfc, 0xe0]),
@@ -877,7 +786,7 @@ pub(super) fn arg_var_offset(ctx: &LowerCtx, arg_id: NodeId) -> Option<i16> {
 
 /// Number of hidden 16-byte temps a String-returning runtime call needs: one per
 /// boxed argument, two per omitted-Optional argument, plus the result temp.
-pub(super) fn rtc_call_temp_count(sig: &[RtcArg]) -> usize {
+pub(super) fn runtime_call_temp_count(sig: &[RtcArg]) -> usize {
     sig.iter()
         .map(|a| match a {
             RtcArg::Boxed => 1,
@@ -918,7 +827,7 @@ pub(super) fn emit_variant_temp_free(out: &mut Vec<u8>, offsets: &[i16]) {
 /// of an expression's rtc-call temps ahead of its materialization/result temps).
 pub(super) fn reserve_rtc_temps(ctx: &LowerCtx, sig: &[RtcArg]) -> usize {
     let base = ctx.string_rtc_next.get();
-    ctx.string_rtc_next.set(base + rtc_call_temp_count(sig));
+    ctx.string_rtc_next.set(base + runtime_call_temp_count(sig));
     base
 }
 
@@ -942,7 +851,7 @@ pub(super) fn count_owned_concat_temps(module: &BoundModule, ops: &[NodeId]) -> 
     let mut n = 0;
     for &op in ops {
         match module.builtins.get(&op.0) {
-            Some(BuiltinCall::RtcString { args }) => n += rtc_call_temp_count(args),
+            Some(BuiltinCall::RtcString { args }) => n += runtime_call_temp_count(args),
             _ => n += 1,
         }
     }
@@ -1010,7 +919,7 @@ pub(super) fn is_owned_compare(module: &BoundModule, node: NodeId, expr_arena: &
 /// compare temp.
 pub(super) fn count_owned_compare_temps(module: &BoundModule, lhs: NodeId, rhs: NodeId) -> usize {
     let one = |op: NodeId| match module.builtins.get(&op.0) {
-        Some(BuiltinCall::RtcString { args }) => rtc_call_temp_count(args),
+        Some(BuiltinCall::RtcString { args }) => runtime_call_temp_count(args),
         _ => 1,
     };
     one(lhs) + one(rhs) + 1

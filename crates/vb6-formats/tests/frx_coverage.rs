@@ -1,6 +1,6 @@
 //! Real-corpus byte-accounting for VB6 companion files (.frx/.ctx).
 //!
-//! Measures, across the `re_lab/corpus` sample, how many bytes of every companion
+//! Measures, across the corpus sample, how many bytes of every companion
 //! we attribute to a decoded reference — the empirical answer to "do we read the
 //! whole file". Skips automatically when the corpus is absent (e.g. in CI).
 
@@ -67,7 +67,7 @@ fn corpus_byte_accounting_report() {
     };
     worst.sort_by_key(|b| std::cmp::Reverse(b.1));
 
-    eprintln!("=== FRX/CTX BYTE-ACCOUNTING (re_lab/corpus) ===");
+    eprintln!("=== FRX/CTX BYTE-ACCOUNTING ===");
     eprintln!("forms/ctls scanned  : {}", forms.len());
     eprintln!("companions analysed : {}", companions);
     eprintln!(

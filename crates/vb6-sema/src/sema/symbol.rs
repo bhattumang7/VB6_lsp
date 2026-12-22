@@ -93,7 +93,7 @@ pub struct BoundVar {
 /// `members` MUST be in strict source-declaration order across every kind
 /// (fields, property accessors, procedures) — VB6's class vtable-slot
 /// numbering is a single running counter over the whole class's declaration
-/// sequence, not per-kind (oracle-confirmed against the real VB6 compiler: a
+/// sequence, not per-kind (verified against VB6: a
 /// `Property Let` declared before its own `Property Get` gets the earlier
 /// slot; a Sub/Function declared between two fields still advances the counter
 /// positionally; a non-exposed `Private` member is absent from this list and
@@ -119,7 +119,7 @@ pub enum AccessorKind {
 pub enum ClassMemberSlot {
     /// A `Public` field. Synthesizes an implicit `Get`+`Let` (value type,
     /// two slots) or `Get`+`Let`+`Set` (object/Variant type, three slots) —
-    /// oracle-confirmed: the middle `Let` slot exists for an object/Variant
+    /// verified: the middle `Let` slot exists for an object/Variant
     /// field even though a caller only ever calls `Get` or `Set` on it.
     Field {
         name: String,
@@ -140,9 +140,7 @@ pub enum ClassMemberSlot {
     /// A `Public Sub`/`Function` declaration (one slot), called through the
     /// vtable like a Property accessor but with its own argument-staging
     /// convention (each argument — including ByVal — is staged into its own
-    /// addressable temp before the call, right-to-left, byte-exact against
-    /// `argcount_probe`/`funcarg_probe`; see the `vb6-class-vtable-slot-rule`
-    /// memory note).
+    /// addressable temp before the call, right-to-left).
     Method {
         name: String,
         /// Return type (`Variant` for a `Sub`, matching `BoundProc::ret_type`'s

@@ -4,7 +4,7 @@
 //! `[next: u32][size: u16][pad: u16]`, where `size` is the usable bytes (total
 //! block size minus the 8-byte header) and `next` is `NIL` at the list tail.
 
-use crate::heap::{HeapContext, EB_ALLOC_FAILED, NIL};
+use crate::heap::{HeapContext, ALLOC_FAILED, NIL};
 
 /// Build a heap with `len` bytes of zeroed backing and the in-place coalescing
 /// mode enabled (flag bit 0), 2-byte alignment (flag bit 1 clear).
@@ -294,7 +294,7 @@ fn allocate_heap_space_fails_when_oversized_and_growth_disabled() {
     let mut h = seeded(0x200);
     h.buffer_flag = 1; // growth disabled
     // 0x10000+ aligns past the in-line limit → straight to failure.
-    assert_eq!(h.allocate_heap_space(0x10000), Err(EB_ALLOC_FAILED));
+    assert_eq!(h.allocate_heap_space(0x10000), Err(ALLOC_FAILED));
 }
 
 #[test]
@@ -303,7 +303,7 @@ fn allocate_heap_space_fails_when_no_fit_and_growth_disabled() {
     put_block(&mut h, 0, NIL, 0x04); // tiny block, nothing fits
     h.free_head = 0;
     h.buffer_flag = 1; // growth disabled
-    assert_eq!(h.allocate_heap_space(0x20), Err(EB_ALLOC_FAILED));
+    assert_eq!(h.allocate_heap_space(0x20), Err(ALLOC_FAILED));
 }
 
 #[test]

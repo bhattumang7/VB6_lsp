@@ -1,14 +1,8 @@
-//! Byte-exact oracle confirmation for the emitter.
-//!
-//! Every expected byte vector here was captured from a real VB6-compiled p-code
-//! exe by `re_lab/pcode_lab/oracle_survey.py` (and `cmp_survey.py`): compile a
-//! one-line `Sub Main`, locate Sub Main's p-code block, and read the exact
-//! bytes. These tests assert the Rust emitter reproduces that ground truth.
+//! Emitter output for one-line assignment statements, byte for byte.
 //!
 //! Each statement `r = <expr>` becomes: emit the bound expression
 //! (`Emitter::emit_expr`) followed by the typed store of `r`
-//! (`Emitter::emit_var_store`). Frame offsets match the oracle's layout for the
-//! corresponding `Dim` order.
+//! (`Emitter::emit_var_store`). Frame offsets follow the `Dim` order.
 
 use vb6_codegen::{Emitter, NodeArena, NodeRef, RefDescriptor};
 
@@ -182,10 +176,9 @@ fn double_add() {
     assert_eq!(double_arith(0x16), &[0x6f, 0x74, 0xff, 0x6f, 0x6c, 0xff, 0xab, 0x74, 0x64, 0xff]);
 }
 
-// ── EbEmitExpression2 port: resolved-reference load/store ────────────────────
+// ── resolved-reference load/store ────────────────────
 //
-// emit_reference is the verbatim port of EbEmitExpression2 — the function that
-// turns a resolved reference into a typed load/store opcode. It is a pure
+// emit_reference turns a resolved reference into a typed load/store opcode. It is a pure
 // function of (descriptor kind, value class, operand, flags, nOp): local kind
 // uses opcode base 0x1e0 (load) / 0x1f0 (store), with the offset from
 // RT_TYPE_OFFSET[value_class] (10→4 / 9→1 remap). nOp 1 = value load, 4 = store.
@@ -193,7 +186,7 @@ fn double_add() {
 // The *value class* is what the resolver assigns to a variable's type (NOT the
 // node type tag): Integer=6, Long=8, Currency=12 (0xc), Single=0x11. These are
 // supplied directly here (the vb6-sema bridge will derive them). Emitted bytes
-// match the oracle's plain `r = a` load/store sequences.
+// are the plain `r = a` load/store sequences.
 
 /// Local-variable descriptor (kind 1) at the given frame offset.
 fn local(offset: i16) -> RefDescriptor {
@@ -244,15 +237,15 @@ fn ref_store_currency() {
 }
 
 // NOTE: Single (0x6e @ 0x1e9) and Double (0x6f @ 0x1ea) loads sit at offsets
-// (9, 10) that EbEmitExpression2's simple nOp-1 path remaps away (off 9→1,
-// off 10→4); they are reached only through the fFlags & 0x4000 branch
-// (EbEmitTypeExpr / EbGetValueTypeClass2), which is unimplemented!() pending
+// (9, 10) that the simple nOp-1 path remaps away (off 9→1,
+// off 10→4); they are reached only through the fFlags & 0x4000 branch,
+// which is unimplemented!() pending
 // the resolver. So no Single/Double emit_reference test yet — the resolver will
 // supply the flags/class that drive that branch.
 
 #[test]
 fn double_div() {
-    // r = a / b   (op 0x19, floating divide). Oracle: 0xb6.
+    // r = a / b   (op 0x19, floating divide): 0xb6.
     let mut a = NodeArena::new();
     let lhs = load(&mut a, T_DOUBLE, CTX_DOUBLE, 0xff74u16 as i16);
     let rhs = load(&mut a, T_DOUBLE, CTX_DOUBLE, 0xff6cu16 as i16);

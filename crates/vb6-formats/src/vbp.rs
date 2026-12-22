@@ -3,7 +3,7 @@
 //! Parses Visual Basic 6 project files (.vbp) to extract project structure.
 //! VBP files are INI-style text files with key=value pairs.
 //!
-//! Features ported from previous implementations:
+//! Supported features:
 //! - Custom property sections ([MS Transaction Server], etc.)
 //! - Strongly-typed properties (compilation, version info, threading)
 
