@@ -47,6 +47,7 @@ pub fn write(
     out: &mut Vec<u8>,
     class: &Class,
     id: u8,
+    name: &str,
     block: &BeginBlock,
     context: &Context<'_>,
 ) -> Result<(), FormError> {
@@ -65,7 +66,7 @@ pub fn write(
     }
     string(
         out,
-        &value::ansi(&block.name, context.environment.code_page)?,
+        &value::ansi(name, context.environment.code_page)?,
     )?;
     out.push(class.type_code);
     if let Some(external) = context.external {
@@ -1025,7 +1026,7 @@ pub fn font_of(
             return Err(v.refused());
         }
         // A face that is not installed has no character set of its own.
-        font.charset = environment.charset_of(&name).map_or(u16::MAX, u16::from);
+        font.charset = (environment.face_charset)(&name).map_or(u16::MAX, u16::from);
         font.name = name;
     }
     if let Some(v) = line("FontSize") {

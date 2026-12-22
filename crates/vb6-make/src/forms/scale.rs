@@ -1,7 +1,7 @@
 //! Conversion of designer coordinates to the twips stored in the compiled form.
 
 /// What the build machine contributes to a compiled form.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct Environment {
     /// 1440 divided by the screen's horizontal pixels per inch.
     pub twips_per_pixel_x: i32,
@@ -17,8 +17,10 @@ pub struct Environment {
     /// The width and height in pixels of the average character of the system font,
     /// which `Char(n)` measures count in.
     pub character_size: (i32, i32),
-    /// The installed font faces.
-    pub installed_fonts: Vec<InstalledFont>,
+    /// The character set the system lists first for the face of this name, given in
+    /// the ANSI code page; `None` if no such face is installed.
+    /// [`system_face_charset`] asks the screen.
+    pub face_charset: fn(&[u8]) -> Option<u8>,
     pub scroll_bars: ScrollBarMetrics,
     /// The client areas of the windows whose contents are measured in a user-defined
     /// scale with a `ScaleWidth` or `ScaleHeight`.
@@ -45,8 +47,8 @@ pub struct Environment {
     /// that is not a string in half-width characters: what it makes of the values
     /// that are not plain ASCII. `None` on other systems.
     pub half_width: Option<Vec<HalfWidth>>,
-    /// The ANSI code page of the system, which the text of the program is in.
-    pub code_page: &'static encoding_rs::Encoding,
+    /// The number of the system's ANSI code page, which the text of the program is in.
+    pub code_page: u16,
     /// For each byte of the code page the system calls a letter, its capital.
     pub capitals: Box<[Option<u8>; 256]>,
 }
@@ -210,22 +212,10 @@ pub struct ClientArea {
     pub height: i32,
 }
 
-/// A font face of the system.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InstalledFont {
-    pub name: Vec<u8>,
-    /// The character set the system lists first for the face.
-    pub charset: u8,
-}
-
-impl Environment {
-    /// The character set of the face of this name, if it is installed.
-    pub fn charset_of(&self, name: &[u8]) -> Option<u8> {
-        self.installed_fonts
-            .iter()
-            .find(|f| f.name.eq_ignore_ascii_case(name))
-            .map(|f| f.charset)
-    }
+/// The character set of a face as the screen's device context lists it.
+#[cfg(windows)]
+pub fn system_face_charset(name: &[u8]) -> Option<u8> {
+    super::faces::charset(name)
 }
 
 /// The system's scroll bar sizes in pixels.

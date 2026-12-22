@@ -12,8 +12,12 @@
 //! what is missing.
 
 pub mod class;
+mod codepage;
 mod coerce;
+#[cfg(windows)]
+mod faces;
 mod format;
+mod names;
 mod number;
 mod record;
 pub mod scale;
@@ -29,11 +33,10 @@ use std::fmt;
 use vb6_formats::frm::{BeginBlock, FrmFile, PropValue, Property};
 
 use class::{Class, Syntax};
-use encoding_rs::Encoding;
 use vb6_formats::frx::FrxError;
 
 pub use scale::{
-    Axis, ClientArea, Environment, ExternalControl, FormWindow, HalfWidth, InstalledFont,
+    Axis, ClientArea, Environment, ExternalControl, FormWindow, HalfWidth,
     ListWindow, Persistence, PictureSize, Scale, ScrollBarMetrics,
 };
 pub use value::Companions;
@@ -84,6 +87,9 @@ pub enum FormError {
         control: String,
         property: String,
     },
+    /// The system has no conversions for the code page of this number, or is not
+    /// Windows.
+    NoCodePage(u16),
     /// The environment does not give the half-width form of this value.
     MissingHalfWidth {
         control: String,
@@ -170,6 +176,7 @@ impl fmt::Display for FormError {
                 write!(f, "the control {control} is not described")
             }
             FormError::NotPersistable { control } => write!(f, "{control} cannot be saved"),
+            FormError::NoCodePage(page) => write!(f, "code page {page} cannot be converted"),
             FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
             FormError::Companion(e) => write!(f, "companion file: {e}"),
             FormError::Unmappable(text) => write!(f, "not representable in the code page: {text}"),
@@ -259,7 +266,7 @@ const LONGEST_VALUE: usize = 128;
 const LONGEST_PATH: usize = 260;
 
 /// The ANSI bytes of a value that is not a quoted string, as far as it is read.
-fn read_value(text: &str, code_page: &'static Encoding) -> Result<Vec<u8>, FormError> {
+fn read_value(text: &str, code_page: u16) -> Result<Vec<u8>, FormError> {
     let mut bytes = value::ansi(text, code_page)?;
     // The longer limit holds from a `:` or `\` met before the shorter one is passed;
     // the first byte does not count.
@@ -279,17 +286,17 @@ fn quoted(text: &str) -> bool {
 /// Cut the members of property blocks to what is read of them.
 fn shorten_members(
     block: &mut BeginBlock,
-    code_page: &'static Encoding,
+    code_page: u16,
 ) -> Result<(), FormError> {
     fn members(
         properties: &mut [Property],
-        code_page: &'static Encoding,
+        code_page: u16,
     ) -> Result<(), FormError> {
         for property in properties {
             match &mut property.value {
                 PropValue::Scalar(text) if !quoted(text) && text.len() > LONGEST_VALUE => {
                     let bytes = read_value(text, code_page)?;
-                    *text = code_page.decode_without_bom_handling(&bytes).0.into_owned();
+                    *text = codepage::read(&bytes, code_page)?;
                 }
                 PropValue::Bag(inner) => members(inner, code_page)?,
                 _ => {}
@@ -357,7 +364,7 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
             }
         }
         // A character the cut has split in two reads as no digit or letter.
-        let mut read = code_page.decode_without_bom_handling(&bytes).0.into_owned();
+        let mut read = codepage::read(&bytes, code_page)?;
         if fraction {
             if read.contains('.') {
                 return Err(FormError::Refused {

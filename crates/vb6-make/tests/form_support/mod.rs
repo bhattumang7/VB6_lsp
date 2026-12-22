@@ -5,8 +5,16 @@
 use vb6_formats::frm::parse_frm;
 use vb6_formats::frx::records::StdFontRecord;
 use vb6_make::forms::{
-    encode_form, Environment, FormError, FormIdentity, InstalledFont, ScrollBarMetrics,
+    encode_form, Environment, FormError, FormIdentity, ScrollBarMetrics,
 };
+
+/// Arial and Symbol are installed.
+pub fn faces(name: &[u8]) -> Option<u8> {
+    [(&b"Arial"[..], 0), (b"Symbol", 2)]
+        .iter()
+        .find(|(face, _)| face.eq_ignore_ascii_case(name))
+        .map(|&(_, charset)| charset)
+}
 
 pub fn environment() -> Environment {
     Environment {
@@ -20,16 +28,7 @@ pub fn environment() -> Environment {
             size_times_10k: 82500,
             name: b"MS Sans Serif".to_vec(),
         },
-        installed_fonts: vec![
-            InstalledFont {
-                name: b"Arial".to_vec(),
-                charset: 0,
-            },
-            InstalledFont {
-                name: b"Symbol".to_vec(),
-                charset: 2,
-            },
-        ],
+        face_charset: faces,
         scroll_bars: ScrollBarMetrics {
             vertical_width: 17,
             vertical_arrow_height: 18,
@@ -52,7 +51,7 @@ pub fn environment() -> Environment {
         form_windows: Vec::new(),
         character_size: (7, 16),
         half_width: None,
-        code_page: encoding_rs::WINDOWS_1252,
+        code_page: 1252,
         capitals: latin_capitals(),
         external_controls: Vec::new(),
     }

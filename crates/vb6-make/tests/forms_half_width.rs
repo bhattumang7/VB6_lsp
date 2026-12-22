@@ -28,7 +28,7 @@ fn double_byte(pairs: &[(&str, &str)]) -> Environment {
 
 fn japanese_system() -> Environment {
     Environment {
-        code_page: encoding_rs::SHIFT_JIS,
+        code_page: 932,
         ..environment()
     }
 }
@@ -263,4 +263,22 @@ fn a_face_name_is_measured_in_characters_and_compared_as_characters() {
     system.default_font.name = japanese(first);
     let stored = encode_in(&faced(second), &system).unwrap();
     assert!(stored.windows(3).any(|w| w == [2, 0x83, b'a']));
+}
+
+#[test]
+fn text_is_converted_both_ways_by_the_system() {
+    use vb6_make::forms::value::ansi;
+    assert_eq!(ansi("", 932), Ok(Vec::new()));
+    assert_eq!(ansi("\u{4E00}", 950), Ok(vec![0xA4, 0x40]));
+    assert_eq!(ansi("\u{FF17}", 932), Ok(vec![0x82, 0x56]));
+    // A character that has only a look-alike in the code page is not held by it.
+    assert_eq!(
+        ansi("\u{FF21}", 1252),
+        Err(FormError::Unmappable("\u{FF21}".into()))
+    );
+    assert_eq!(ansi("a", 4), Err(FormError::NoCodePage(4)));
+    assert_eq!(
+        FormError::NoCodePage(4).to_string(),
+        "code page 4 cannot be converted"
+    );
 }

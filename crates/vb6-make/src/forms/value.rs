@@ -1,8 +1,8 @@
 //! Reading designer values and the companion records they point at.
 
 use super::coerce::{self, Source};
+use super::codepage;
 use super::number::Number;
-use encoding_rs::Encoding;
 use vb6_formats::frm::{BeginBlock, PropValue, Property};
 use vb6_formats::frx::records::{
     ItemDataRecord, LenPrefixedBytes, ListRecord, PictureRecord, PropertyPagesRecord,
@@ -19,7 +19,7 @@ pub type Companions<'a> = dyn Fn(&str) -> Option<Vec<u8>> + 'a;
 #[derive(Clone, Copy)]
 pub struct Files<'a> {
     pub companions: &'a Companions<'a>,
-    pub code_page: &'static Encoding,
+    pub code_page: u16,
     /// See [`super::Environment::capitals`].
     pub capitals: &'a [Option<u8>; 256],
 }
@@ -132,15 +132,7 @@ impl<'a> Value<'a> {
 
     /// The text of a quoted value.
     pub fn characters(&self) -> Result<String, FormError> {
-        let bytes = self.string()?;
-        match self
-            .companions
-            .code_page
-            .decode_without_bom_handling_and_without_replacement(&bytes)
-        {
-            Some(text) => Ok(text.into_owned()),
-            None => unimplemented!("widen bytes that are no text of the ANSI code page"),
-        }
+        codepage::read(&self.string()?, self.companions.code_page)
     }
 
     /// What the program stores for the picture the value points at; `None` for an
@@ -232,14 +224,8 @@ enum Image {
 }
 
 /// Text in the ANSI code page.
-pub fn ansi(text: &str, code_page: &'static Encoding) -> Result<Vec<u8>, FormError> {
-    let (bytes, _, unmappable) = code_page.encode(text);
-    // A character the code page has only a substitute for comes back changed.
-    let back = code_page.decode_without_bom_handling(&bytes).0;
-    if unmappable || back != text {
-        return Err(FormError::Unmappable(text.to_string()));
-    }
-    Ok(bytes.into_owned())
+pub fn ansi(text: &str, code_page: u16) -> Result<Vec<u8>, FormError> {
+    codepage::narrow(text, code_page)
 }
 
 /// What a line of a property block holds, before the object converts it to the type
@@ -448,21 +434,15 @@ pub fn font(
     let mut font = start.clone();
     if let Some(name) = member("Name") {
         if let Some(face) = name.member_string()? {
-            let wide = |bytes: &[u8]| {
-                companions
-                    .code_page
-                    .decode_without_bom_handling(bytes)
-                    .0
-                    .into_owned()
-            };
-            if wide(&face).encode_utf16().count() > LONGEST_FACE {
+            let wide = |bytes: &[u8]| codepage::read(bytes, companions.code_page);
+            if wide(&face)?.encode_utf16().count() > LONGEST_FACE {
                 return Err(name.refused());
             }
             if face.len() > LONGEST_STORED_FACE {
                 unimplemented!("store a face name longer than 32 bytes of the ANSI code page");
             }
             // A name that differs only in case keeps the spelling the font has.
-            if !wide(&face).eq_ignore_ascii_case(&wide(&font.name)) {
+            if !wide(&face)?.eq_ignore_ascii_case(&wide(&font.name)?) {
                 font.name = face;
             }
         }

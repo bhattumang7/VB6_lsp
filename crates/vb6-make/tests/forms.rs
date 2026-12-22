@@ -130,7 +130,7 @@ fn a_control_array_shares_its_number_and_stores_its_index() {
         let properties = [vec![2, i, 0, 4], POSITION_BYTES.to_vec(), vec![17, i, 0]].concat();
         record(2, Some(i.into()), name, 4, &properties)
     };
-    let expected = program_data(2, &body_with(&[timer, element("C", 0), element("c", 1)]));
+    let expected = program_data(2, &body_with(&[timer, element("C", 0), element("C", 1)]));
     assert_eq!(encode(&form(&lines)), expected);
 }
 
@@ -949,4 +949,68 @@ fn the_bindings_of_an_embedded_object_container_are_never_stored() {
     let bindings = ole.properties.iter().find(|p| p.name == "Bindings").unwrap();
     assert_eq!((bindings.code, bindings.kind), (68, vb6_make::forms::class::Kind::Omitted));
     assert!(!ole.knows("DataMember"));
+}
+
+#[test]
+fn wide_text_is_what_the_system_makes_of_the_bytes() {
+    let lines = "Begin VB.Data D\n Connect = \"F.frx\":0000\n DatabaseName = \"\"\n \
+                 Exclusive = 0\n ReadOnly = 0\n RecordSource = \"\"\n Options = 0\n \
+                 RecordsetType = 1\n DefaultType = 2\n DefaultCursorType = 0\n Left = 1\n \
+                 Top = 2\n End";
+    // 0x81 has no character of its own in this code page.
+    let companion = [2, 0x81, 0xE9];
+    let mut properties = vec![2, 1, 0, 2, 0, 0x74, 4, 0xC0, 0];
+    properties.extend([18, 2, 0, 0x81, 0, 0xE9, 0, 19, 0, 0, 22, 0, 23, 0, 24, 0, 0]);
+    properties.extend([27, 0, 0, 37, 1, 44, 2, 45, 0]);
+    let expected = body_with(&[record(1, None, "D", 37, &properties)]);
+    assert_eq!(
+        body_of(&encode_with(&form(lines), &companion).unwrap()),
+        expected
+    );
+}
+
+/// Names are compared as the system compares them, accented letters included, and an
+/// array keeps the spelling of its first element.
+#[test]
+fn accented_names_are_one_name_whatever_their_case() {
+    let lines = [
+        control("CommandButton", "\u{c9}t\u{e9}", "Index = 0\n TabIndex = 0"),
+        control("CommandButton", "\u{e9}T\u{c9}", "Index = 1\n TabIndex = 1"),
+        control("CommandButton", "Ete", "TabIndex = 2"),
+    ]
+    .join("\n");
+    let element = |number: u8, name: &[u8], index: Option<u8>, tab: u8| {
+        let mut properties = index.map_or_else(Vec::new, |i| vec![2, i, 0]);
+        properties.push(4);
+        properties.extend(POSITION_BYTES);
+        properties.extend([17, tab, 0]);
+        let mut out = record(number, index.map(i16::from), "?", 4, &properties);
+        // The name in its ANSI bytes: length, bytes, NUL.
+        let at = if index.is_some() { 7 } else { 5 };
+        let mut stored = vec![name.len() as u8, 0];
+        stored.extend(name);
+        stored.push(0);
+        out.splice(at..at + 4, stored);
+        let length = out.len() as u16;
+        out[..2].copy_from_slice(&length.to_le_bytes());
+        out
+    };
+    let records = [
+        element(1, b"\xc9t\xe9", Some(0), 0),
+        element(1, b"\xc9t\xe9", Some(1), 1),
+        element(2, b"Ete", None, 2),
+    ];
+    assert_eq!(
+        encode(&form(&lines)),
+        program_data(2, &body_with(&records))
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn faces_are_those_the_screen_lists() {
+    use vb6_make::forms::scale::system_face_charset;
+    assert_eq!(system_face_charset(b"Symbol"), Some(2));
+    assert_eq!(system_face_charset(b"sYMBOL"), Some(2));
+    assert_eq!(system_face_charset(b"No such face here"), None);
 }

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use vb6_formats::frm::BeginBlock;
 use vb6_formats::frx::records::StdFontRecord;
 
+use super::names::{self, Names};
 use super::class::Class;
 use super::record::{self, Context};
 use super::scale::{Environment, ExternalControl, Scale};
@@ -40,7 +41,7 @@ struct Walk<'a> {
     companions: Files<'a>,
     form_font: StdFontRecord,
     old_format: bool,
-    ids: HashMap<String, u8>,
+    names: Names,
     tab_order: HashMap<*const BeginBlock, i16>,
     aligned: HashMap<*const BeginBlock, [i32; 4]>,
     out: Vec<u8>,
@@ -84,9 +85,9 @@ pub fn build<'a>(
         return Err(FormError::NotAForm);
     };
     // The object itself is number zero; a control array shares one number.
-    let mut ids = HashMap::new();
-    let mut highest_id = 0;
-    number(root, &mut ids, &mut highest_id)?;
+    let mut names = Names::default();
+    number(root, &mut names, environment)?;
+    let highest_id = names.highest();
 
     let start_font = if old_format {
         &environment.old_default_font
@@ -99,7 +100,7 @@ pub fn build<'a>(
         companions,
         form_font,
         old_format,
-        ids,
+        names,
         tab_order: tab_order(root, environment, companions)?,
         aligned: HashMap::new(),
         out: Vec::new(),
@@ -170,14 +171,14 @@ fn external_of<'a>(
         .map(|v| v.short())
         .transpose()?
         .filter(|&i| i != -1);
-    environment
-        .external_controls
-        .iter()
-        .find(|e| e.control.eq_ignore_ascii_case(&block.name) && e.index == index)
-        .map(Some)
-        .ok_or_else(|| FormError::MissingExternalControl {
-            control: block.name.clone(),
-        })
+    for control in &environment.external_controls {
+        if control.index == index && names::same(&control.control, &block.name, environment)? {
+            return Ok(Some(control));
+        }
+    }
+    Err(FormError::MissingExternalControl {
+        control: block.name.clone(),
+    })
 }
 
 fn is_menu(block: &BeginBlock) -> bool {
@@ -245,30 +246,17 @@ fn tab_order(
 /// Number the names in the order the designer section introduces them.
 fn number(
     block: &BeginBlock,
-    ids: &mut HashMap<String, u8>,
-    highest: &mut u8,
+    names: &mut Names,
+    environment: &Environment,
 ) -> Result<(), FormError> {
-    let key = block.name.to_ascii_lowercase();
-    if !ids.contains_key(&key) {
-        let id = ids.len();
-        // 255 means no number.
-        *highest = u8::try_from(id)
-            .ok()
-            .filter(|&i| i < 0xFF)
-            .ok_or(FormError::TooManyControls)?;
-        ids.insert(key, *highest);
-    }
+    names.add(&block.name, environment)?;
     block
         .children
         .iter()
-        .try_for_each(|child| number(child, ids, highest))
+        .try_for_each(|child| number(child, names, environment))
 }
 
 impl Walk<'_> {
-    fn id(&self, block: &BeginBlock) -> u8 {
-        self.ids[&block.name.to_ascii_lowercase()]
-    }
-
     /// Create the control of `block` in `container`, then read the blocks inside
     /// it. A control that holds none leaves those to its container, and each time
     /// one has been read, moves what follows it by its own place.
@@ -358,10 +346,10 @@ impl Walk<'_> {
     fn control(&mut self, node: &Node<'_>, container: Scale) -> Result<(), FormError> {
         let block = node.block;
         let class = class_of(block);
-        let id = self.id(block);
         let mut out = std::mem::take(&mut self.out);
         let context = self.context(block, container, node.moved)?;
-        record::write(&mut out, class, id, block, &context)?;
+        let (id, name) = self.names.find(&block.name, self.environment)?;
+        record::write(&mut out, class, id, name, block, &context)?;
         self.out = out;
 
         if node.children().next().is_none() {
@@ -446,8 +434,8 @@ impl Walk<'_> {
                 tab_index: None,
                 external: None,
             };
-            let id = self.id(menu);
-            record::write(&mut self.out, class_of(menu), id, menu, &context)?;
+            let (id, name) = self.names.find(&menu.name, self.environment)?;
+            record::write(&mut self.out, class_of(menu), id, name, menu, &context)?;
             if !below.is_empty() {
                 self.out.push(NEXT_MENU);
                 self.menus(&below)?;

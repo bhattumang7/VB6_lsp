@@ -347,7 +347,7 @@ fn form_font(name: &str, charset: u16, weight: u16, flags: u8, size: u32) -> Vec
 
 #[test]
 fn a_member_a_font_block_lacks_stays_as_the_font_had_it() {
-    let charset = environment().charset_of(b"Courier").map_or(u16::MAX, u16::from);
+    let charset = (environment().face_charset)(b"Courier").map_or(u16::MAX, u16::from);
     for (members, expected) in [
         ("", form_font("Courier", charset, 700, 14, 120_000)),
         ("Name = \"Arial\"", form_font("Arial", charset, 700, 14, 120_000)),
