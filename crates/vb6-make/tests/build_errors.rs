@@ -204,4 +204,9 @@ fn the_compile_error_line_is_not_written_yet() {
         assert_eq!(refusal.kind(), std::io::ErrorKind::Unsupported, "{module}");
         assert!(!log.exists(), "{module}");
     }
+
+    let error = BuildError::Compile(CompileError::Binding { module: "Module1".into(), diagnostics: Vec::new() });
+    let refusal = write_log(&log, Some("p.exe"), Err(&error), encoding_rs::WINDOWS_1252).unwrap_err();
+    assert_eq!(refusal.kind(), std::io::ErrorKind::Unsupported);
+    assert!(!log.exists());
 }

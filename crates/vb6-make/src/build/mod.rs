@@ -168,7 +168,11 @@ pub fn write_log(
     result: Result<(), &BuildError>,
     code_page: &'static Encoding,
 ) -> io::Result<()> {
-    if let Err(BuildError::Source { .. } | BuildError::Compile(CompileError::Lower { .. })) = result {
+    if let Err(
+        BuildError::Source { .. }
+        | BuildError::Compile(CompileError::Binding { .. } | CompileError::Lower { .. }),
+    ) = result
+    {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "not implemented: the log line of an error in a module's code",
