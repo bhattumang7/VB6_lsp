@@ -9,6 +9,7 @@ mod entry;
 mod header;
 mod objects;
 mod record;
+mod registration;
 
 use std::fmt;
 
@@ -29,6 +30,7 @@ pub use objects::{
     object_table, DesignedModule, Guid, ModuleKind, ToolboxBitmap, UserControl, OBJECT_RECORD_LENGTH,
 };
 pub use record::{Fixup, Record, Reference};
+pub use registration::{registration_data, Registration, TypeLibrary};
 
 use crate::icon::{icon_resources, IconError, IconIds};
 use crate::settings::{is_in_process, ProjectSettings};
