@@ -81,7 +81,7 @@ fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), L
 
 const ASSIGN_HANDLERS: [AssignHandler; 13] = [
     assign_runtime_string,
-    super::variant_join::assign_variant_join,
+    super::variant_operators::assign_variant_operator,
     assign_owned_concat,
     assign_owned_len,
     assign_owned_compare,
@@ -147,7 +147,7 @@ impl Slot {
 
     /// Store as `emit_store` does; `on_fpu` tells whether a floating-point
     /// value was left on the floating-point stack.
-    fn store_with(self, ctx: &LowerCtx, store_ctx: usize, on_fpu: bool, em: &mut Emitter) {
+    pub(super) fn store_with(self, ctx: &LowerCtx, store_ctx: usize, on_fpu: bool, em: &mut Emitter) {
         let storage = match self {
             Slot::Frame(offset) => Storage::Frame(offset),
             Slot::ByRef(offset) => Storage::ByRef(offset),
@@ -382,6 +382,16 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     let (target, _) = site.variable()?;
     let temp_off = ctx.take_temp(10, false);
     emit_variant_temp_init(ctx, site.value_id, temp_off, site.expr_arena, out)?;
+    emit_variant_move(ctx, target, out)?;
+    Ok(true)
+}
+
+/// Move the `Variant` temporary whose address is on the stack into `target`.
+pub(super) fn emit_variant_move(
+    ctx: &LowerCtx,
+    target: Slot,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
     match target {
         Slot::Frame(offset) => {
             out.extend_from_slice(&[0xfc, 0xf6]);
@@ -400,7 +410,7 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
         }
         Slot::ByRef(_) => return Err(LowerErrorKind::UnsupportedNode),
     }
-    Ok(true)
+    Ok(())
 }
 
 /// Initialize a hidden Variant temp from the assigned value.
@@ -466,10 +476,6 @@ fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     }
     let source = ctx.module.resolutions.get(&value_id.0).ok_or(LowerErrorKind::Unresolved)?;
     let (source, _) = variable_slot(ctx, source)?;
-    // A ByRef Variant parameter is not read by this path.
-    if matches!(source, Slot::ByRef(_)) {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
     let (target, ty) = site.variable()?;
     let target_tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let store_ctx = store_ctx_of(ty, false)?;

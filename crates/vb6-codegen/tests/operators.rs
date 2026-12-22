@@ -86,9 +86,6 @@ fn a_string_divided_whole_by_a_boolean_is_computed_in_long() {
 
 #[test]
 fn operators_that_need_a_temporary_or_an_object_are_refused() {
-    refused("Dim a, b, c\nc = a + b", LowerErrorKind::UnsupportedNode);
-    refused("Dim a, c\nc = a & \"x\"", LowerErrorKind::UnsupportedNode);
-    refused("Dim a, b\nDim r As Boolean\nr = a = b", LowerErrorKind::UnsupportedNode);
     refused("Dim o As Object\nDim l As Long\nl = o + 1", LowerErrorKind::UnsupportedType);
 }
 
@@ -188,10 +185,19 @@ fn a_variant_parameter_or_module_variable_is_joined_where_it_stands() {
 }
 
 #[test]
+fn a_variant_join_is_moved_into_a_variant_and_converted_into_a_number() {
+    check(
+        "Dim v, b As Boolean\nv = b & \"x\"",
+        "6b 6a ff fd f8 58 ff 3a 48 ff 00 00 fb ef 38 ff fc f6 6c ff 14",
+    );
+    check(
+        "Dim l As Long, b As Boolean\nl = b & \"x\"",
+        "6b 76 ff fd f8 64 ff 3a 54 ff 00 00 fb ef 44 ff fc 22 71 78 ff 35 44 ff 14",
+    );
+}
+
+#[test]
 fn variant_joins_without_an_implemented_form_are_refused() {
-    // Another destination than a `String` variable.
-    refused("Dim v, b As Boolean\nv = b & \"x\"", LowerErrorKind::UnsupportedNode);
-    refused("Dim l As Long, b As Boolean\nl = b & \"x\"", LowerErrorKind::UnsupportedNode);
     // Two constants.
     refused("Dim s As String\ns = True & \"x\"", LowerErrorKind::UnsupportedNode);
     // An operand that is neither a constant, a variable nor a join.

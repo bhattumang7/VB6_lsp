@@ -121,6 +121,5 @@ fn an_array_index_is_converted_to_long() {
 #[test]
 fn conversions_that_are_not_implemented_are_refused() {
     refused("Dim o As Object\nDim l As Long\nl = o", LowerErrorKind::UnsupportedType);
-    refused("Dim v\nv = v + 1.5", LowerErrorKind::UnsupportedNode);
     refused("Dim b As Boolean\nDim s As String\ns = CStr(b)", LowerErrorKind::UnsupportedNode);
 }

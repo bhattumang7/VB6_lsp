@@ -275,6 +275,10 @@ impl<'a> Emitter<'a> {
             };
             let temp = self.emit_fixed_type_size(n.w[6]) as u16;
             self.emit_opcode_with_operand(opcode as usize, temp);
+            // The value keeps its own type when a `Variant` is compared with it.
+            if (n.w[1] >> 8) & 0x80 != 0 {
+                self.emit_opcode(0x202);
+            }
             return;
         }
         // A temporary `Variant` hands its string over instead of copying it.

@@ -41,7 +41,7 @@ mod position;
 mod project;
 mod result;
 mod temps;
-mod variant_join;
+mod variant_operators;
 
 pub use temps::{TemporaryKind, TemporaryList};
 mod set;
