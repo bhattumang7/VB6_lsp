@@ -10,7 +10,7 @@ use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::bind;
 
-fn try_compile(decl: &str, stmt: &str) -> Result<Vec<u8>, vb6_codegen::LowerError> {
+fn try_compile(decl: &str, stmt: &str) -> Result<Vec<u8>, vb6_codegen::LowerErrorKind> {
     let src =
         format!("Attribute VB_Name = \"Module1\"\r\nSub Main()\r\n{decl}\r\n{stmt}\r\nEnd Sub\r\n");
     let mut ctx = ScannerContext::new(1, 1, 0x0409);
@@ -22,7 +22,7 @@ fn try_compile(decl: &str, stmt: &str) -> Result<Vec<u8>, vb6_codegen::LowerErro
     let vis = std::mem::take(&mut parser.decl_public);
     drop(parser);
     let module = bind(&ctx, &arena, &top, &spans, &vis);
-    lower_proc(&module, 0, &arena, 0x0008)
+    lower_proc(&module, 0, &arena, 0x0008).map_err(|error| error.kind)
 }
 
 fn compile_module(src: &str, module_desc: u16) -> Vec<Vec<u8>> {

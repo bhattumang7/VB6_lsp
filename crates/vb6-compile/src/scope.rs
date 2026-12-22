@@ -10,6 +10,8 @@ use vb6_sema::sema::{
     ProjectScope, Qualifier, SemType, TypeName, VbaType,
 };
 
+use crate::variable::NamedTypes;
+
 /// One module's name and declarations.
 pub(crate) struct Declarations<'a> {
     pub name: &'a str,
@@ -25,6 +27,10 @@ pub(crate) struct StandardModules<'a> {
     pub modules: Vec<Declarations<'a>>,
     /// The modules that name a `Type` or `Enum` of a module listed after them.
     pub forward_types: RefCell<BTreeSet<usize>>,
+    /// What each module's type names were found to stand for.
+    pub named_types: RefCell<Vec<NamedTypes>>,
+    /// The names a module uses for more than one type, with the module's index.
+    pub ambiguous_types: RefCell<BTreeSet<(usize, String)>>,
 }
 
 fn same(one: &str, other: &str) -> bool {
@@ -217,7 +223,15 @@ impl ProjectScope for StandardModules<'_> {
 
     fn resolve_type_decl(&self, from: usize, ty: &TypeName) -> NameResolution {
         match self.type_decl(from, ty) {
-            Some((module, decl)) => NameResolution::External { module, decl },
+            Some((module, decl)) => {
+                let name = ty.name.to_lowercase();
+                let earlier =
+                    self.named_types.borrow_mut()[from].insert(name.clone(), (module, decl));
+                if earlier.is_some_and(|earlier| earlier != (module, decl)) {
+                    self.ambiguous_types.borrow_mut().insert((from, name));
+                }
+                NameResolution::External { module, decl }
+            }
             None => NameResolution::Unresolved,
         }
     }

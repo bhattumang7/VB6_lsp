@@ -27,7 +27,7 @@ pub(super) fn lower_is(
     rhs: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let mut bytes = Code::new();
     for operand in [lhs, rhs] {
         if let ObjectOperand::VariantAddress =
@@ -48,7 +48,7 @@ pub(super) fn lower_type_of(
     type_spec: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let mut bytes = Code::new();
     let opcode: [u8; 2] = match lower_object_operand(ctx, expr, expr_arena, &mut bytes)? {
         ObjectOperand::Reference => [0xfe, 0x8d],
@@ -58,15 +58,16 @@ pub(super) fn lower_type_of(
     // own constant-table entries come first.
     let interface = match expr_arena.get(type_spec) {
         ExprNode::UserType { name, child: None } => {
-            if ctx.module.type_decls.iter().any(|d| d.sym_id == *name) {
-                return Err(LowerError::UnsupportedType);
+            let record = ctx.module.type_decls.iter().any(|d| d.sym_id == *name);
+            if record || ctx.module.project_types.contains_key(name) {
+                return Err(LowerErrorKind::UnsupportedType);
             }
             Constant::Interface(*name)
         }
         ExprNode::BuiltinType { kind } if VbaType::from_kind(*kind) == VbaType::Object => {
             Constant::ObjectInterface
         }
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     bytes.extend_from_slice(&opcode);
     bytes.push_constant(interface);
@@ -84,14 +85,14 @@ fn lower_object_operand(
     node: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<ObjectOperand, LowerError> {
+) -> Result<ObjectOperand, LowerErrorKind> {
     match expr_arena.get(node) {
         ExprNode::Nothing => {
             out.extend_from_slice(&[0xfc, 0x63]);
             Ok(ObjectOperand::Reference)
         }
         ExprNode::NameRef { .. } => lower_object_variable(ctx, node, expr_arena, out),
-        _ => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
@@ -100,12 +101,12 @@ fn lower_object_variable(
     node: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<ObjectOperand, LowerError> {
+) -> Result<ObjectOperand, LowerErrorKind> {
     if let Some(variable) = object_variable(ctx, node, expr_arena)? {
         variable.emit_load(ctx, out)?;
         return Ok(ObjectOperand::Reference);
     }
-    let resolution = ctx.module.resolutions.get(&node.0).ok_or(LowerError::Unresolved)?;
+    let resolution = ctx.module.resolutions.get(&node.0).ok_or(LowerErrorKind::Unresolved)?;
     match resolution {
         // A Variant local is checked in place, through its address.
         NameResolution::Local { local_idx, .. }
@@ -119,20 +120,20 @@ fn lower_object_variable(
         NameResolution::Local { local_idx, .. }
             if matches!(ctx.local_type(*local_idx), VbaType::Variant) =>
         {
-            Err(LowerError::UnsupportedNode)
+            Err(LowerErrorKind::UnsupportedNode)
         }
         NameResolution::Param { param_idx, .. }
             if matches!(ctx.param_type(*param_idx), VbaType::Variant) =>
         {
-            Err(LowerError::UnsupportedNode)
+            Err(LowerErrorKind::UnsupportedNode)
         }
         NameResolution::Local { .. } | NameResolution::Param { .. } => {
-            Err(LowerError::UnsupportedType)
+            Err(LowerErrorKind::UnsupportedType)
         }
         other => match ctx.module_variable(other) {
-            Some((var, _)) if var.vba_type == VbaType::Variant => Err(LowerError::UnsupportedNode),
-            Some(_) => Err(LowerError::UnsupportedType),
-            None => Err(LowerError::UnsupportedNode),
+            Some((var, _)) if var.vba_type == VbaType::Variant => Err(LowerErrorKind::UnsupportedNode),
+            Some(_) => Err(LowerErrorKind::UnsupportedType),
+            None => Err(LowerErrorKind::UnsupportedNode),
         },
     }
 }

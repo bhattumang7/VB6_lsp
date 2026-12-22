@@ -137,11 +137,6 @@ impl ReleaseTable {
         Ok((self.data, self.links))
     }
 
-    /// Whether later entries carry their number.
-    pub(crate) fn is_numbered(&self) -> bool {
-        self.numbered
-    }
-
     fn grow(&mut self, len: usize) -> usize {
         let at = self.data.len();
         self.data.resize(at + len, 0);
@@ -157,8 +152,10 @@ impl ReleaseTable {
         let mut layout = None;
         let flags = match kind {
             SlotKind::Plain => 0,
-            SlotKind::Number { .. } if self.layout && self.numbered => MEMBER_NUMBER,
-            SlotKind::Number { .. } => 0,
+            SlotKind::Number { .. } | SlotKind::Enumeration if self.layout && self.numbered => {
+                MEMBER_NUMBER
+            }
+            SlotKind::Number { .. } | SlotKind::Enumeration => 0,
             SlotKind::Text => TEXT,
             SlotKind::Variant => VARIANT,
             SlotKind::Object => OBJECT,
@@ -241,6 +238,7 @@ impl ReleaseTable {
                 initialise = !self.layout;
             }
             SlotKind::Number { size } => self.put(at + 4, u16::from(*size)),
+            SlotKind::Enumeration => self.put(at + 4, u16::MAX),
             SlotKind::Record(record) => {
                 if let Some(layout) = layout {
                     self.links.push((at + 8, layout));

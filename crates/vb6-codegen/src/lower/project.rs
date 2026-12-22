@@ -2,7 +2,7 @@
 //! of another standard module of the project.
 
 use super::*;
-use vb6_sema::sema::ExternalDecl;
+use vb6_sema::sema::{BoundTypeDecl, ExternalDecl};
 
 /// Where a module variable lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +11,39 @@ pub(super) enum Home {
     Own(usize),
     /// In the data of another standard module.
     Imported { module: usize, var: usize },
+}
+
+/// What a `VbaType::UserDefined` name that is not a class stands for.
+pub(super) enum NamedType<'m> {
+    Record { home: &'m BoundModule, decl: &'m BoundTypeDecl },
+    Enum,
+}
+
+/// The record or enumeration `sym` names in `module`, its own or another
+/// standard module's.
+pub(super) fn named_type<'m>(
+    module: &'m BoundModule,
+    project: &[Option<&'m BoundModule>],
+    sym: u32,
+) -> Result<NamedType<'m>, LowerErrorKind> {
+    match module.project_types.get(&sym) {
+        // The two declarations one name stands for are not told apart.
+        Some(None) => Err(LowerErrorKind::UnsupportedNode),
+        Some(&Some((home, ExternalDecl::Type(index)))) => {
+            let home = project.get(home).copied().flatten().ok_or(LowerErrorKind::Unresolved)?;
+            let decl = home.type_decls.get(index).ok_or(LowerErrorKind::Unresolved)?;
+            Ok(NamedType::Record { home, decl })
+        }
+        Some(&Some((_, ExternalDecl::Enum(_)))) => Ok(NamedType::Enum),
+        _ => {
+            if module.enum_decls.iter().any(|decl| decl.sym_id == sym) {
+                return Ok(NamedType::Enum);
+            }
+            let decl = module.type_decls.iter().find(|decl| decl.sym_id == sym);
+            let decl = decl.ok_or(LowerErrorKind::Unresolved)?;
+            Ok(NamedType::Record { home: module, decl })
+        }
+    }
 }
 
 impl<'m> LowerCtx<'m> {

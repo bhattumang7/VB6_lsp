@@ -15,7 +15,7 @@ pub(super) fn lower_block(
     node_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     match expr_arena.get(node_id) {
         ExprNode::Block { stmts } => {
             let ids: Vec<NodeId> = stmts.clone();
@@ -38,7 +38,7 @@ pub(super) fn lower_tracked_stmt(
     id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let no_code = matches!(
         expr_arena.get(id),
         ExprNode::DimItem { .. } | ExprNode::Label { .. } | ExprNode::Block { .. }
@@ -48,7 +48,16 @@ pub(super) fn lower_tracked_stmt(
         out.extend_from_slice(&[0x00, 0x00]);
     }
     ctx.temps.borrow_mut().end_statement();
-    lower_stmt(ctx, id, expr_arena, out)
+    let position = position::first_token(id, expr_arena, &ctx.module.node_spans);
+    ctx.statement_position.set(position);
+    let used_before_placed = ctx.used_before_placed.get();
+    let result = lower_stmt(ctx, id, expr_arena, out);
+    // The innermost statement at fault says where the error is.
+    let early_use = !used_before_placed && ctx.used_before_placed.get();
+    if (result.is_err() || early_use) && ctx.error_position.get().is_none() {
+        ctx.error_position.set(Some(position));
+    }
+    result
 }
 
 /// Whether a procedure body needs the statement line-number table: it contains a
@@ -82,7 +91,7 @@ pub(super) fn lower_stmt(
     node_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     match expr_arena.get(node_id) {
         ExprNode::Assign { target, value } => {
             let (tgt, val) = (*target, *value);
@@ -94,7 +103,7 @@ pub(super) fn lower_stmt(
         }
         ExprNode::DimItem { name, .. } => {
             let declared = ctx.proc.locals.iter().position(|local| local.sym_id == *name);
-            ctx.place_local(declared.ok_or(LowerError::Unresolved)?)
+            ctx.place_local(declared.ok_or(LowerErrorKind::Unresolved)?)
         }
         ExprNode::Block { stmts } => {
             let ids: Vec<NodeId> = stmts.clone();
@@ -131,7 +140,7 @@ pub(super) fn lower_stmt(
         }
         ExprNode::SelectCase { subject, pre, cases } => {
             if !pre.is_empty() {
-                return Err(LowerError::UnsupportedNode);
+                return Err(LowerErrorKind::UnsupportedNode);
             }
             let (subject_id, cases) = (*subject, cases.clone());
             lower_select(ctx, subject_id, &cases, expr_arena, out)
@@ -139,7 +148,7 @@ pub(super) fn lower_stmt(
         // A line label emits no code; it records the current byte offset as the
         // jump target for any `GoTo`/`Exit` referencing it.
         ExprNode::Label { target } => {
-            frame::note_label(ctx, *target);
+            frame::note_label(ctx, *target, ctx.statement_position.get());
             ctx.labels.borrow_mut().push((*target, out.len() as u16));
             Ok(())
         }
@@ -169,7 +178,7 @@ pub(super) fn lower_stmt(
             Ok(())
         }
         // A member array (`ReDim udt.Field(n)`) has no lowering yet.
-        ExprNode::ReDimItem { base: Some(_), .. } => Err(LowerError::UnsupportedNode),
+        ExprNode::ReDimItem { base: Some(_), .. } => Err(LowerErrorKind::UnsupportedNode),
         ExprNode::ReDimItem { name, bounds, preserve, base: None, .. } => {
             lower_redim(ctx, *name, *bounds, *preserve, expr_arena, out)
         }
@@ -245,17 +254,18 @@ pub(super) fn lower_stmt(
         // anything in it, including its argument expressions, even ones with
         // side effects.
         ExprNode::DebugPrint { .. } | ExprNode::DebugAssert { .. } => Ok(()),
-        _ => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
 /// Emit a 2-byte placeholder and record it for backpatching to `target`'s
 /// byte offset at procedure end.
 fn push_label_patch(ctx: &LowerCtx, out: &mut Code, target: LabelRef) {
-    frame::note_label(ctx, target);
+    let position = ctx.statement_position.get();
+    frame::note_label(ctx, target, position);
     let patch = out.len();
     out.extend_from_slice(&[0x00, 0x00]);
-    ctx.goto_patches.borrow_mut().push((target, patch));
+    ctx.goto_patches.borrow_mut().push((target, patch, position));
 }
 
 /// Whether `id` was resolved to a procedure of a module.
@@ -277,7 +287,7 @@ fn class_member_access_base(ctx: &LowerCtx, expr_arena: &ExprArena, id: NodeId) 
 /// backpatched when the loop finishes; leaving a `For Each` names its state
 /// instead. `Exit Sub`/`Exit Function`/`Exit Property` = the instruction that
 /// leaves the procedure.
-fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), LowerError> {
+fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), LowerErrorKind> {
     match kind {
         ExitKind::For => exit_loop(ctx, LoopKind::For, out),
         ExitKind::Do => exit_loop(ctx, LoopKind::Do, out),
@@ -289,13 +299,13 @@ fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), Low
     }
 }
 
-fn exit_loop(ctx: &LowerCtx, kind: LoopKind, out: &mut Code) -> Result<(), LowerError> {
+fn exit_loop(ctx: &LowerCtx, kind: LoopKind, out: &mut Code) -> Result<(), LowerErrorKind> {
     let mut loops = ctx.loops.borrow_mut();
     let scope = loops
         .iter_mut()
         .rev()
         .find(|scope| scope.kind == kind)
-        .ok_or(LowerError::UnsupportedNode)?;
+        .ok_or(LowerErrorKind::UnsupportedNode)?;
     let patch = match &scope.leave {
         Some(leave) => {
             out.append(leave);
@@ -318,17 +328,17 @@ fn lower_mid_assign(
     value: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let arg_ids = match expr_arena.get(args) {
         ExprNode::ArgList { args } => args.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     if arg_ids.len() < 2 {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let s_off = match ctx.module.resolutions.get(&arg_ids[0].0) {
         Some(NameResolution::Local { local_idx, .. }) => ctx.local_slot(*local_idx)?.frame_offset,
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     out.push(0x04);
     out.extend_from_slice(&s_off.to_le_bytes());
@@ -350,22 +360,22 @@ fn lower_mid_assign(
 }
 
 /// Resolve a `ReDim` target to `(local index, element VARTYPE, element size)`.
-fn redim_target(ctx: &LowerCtx, name: u32) -> Result<(usize, u16, u16), LowerError> {
+fn redim_target(ctx: &LowerCtx, name: u32) -> Result<(usize, u16, u16), LowerErrorKind> {
     let local_idx = ctx
         .proc
         .locals
         .iter()
         .position(|v| v.sym_id == name)
-        .ok_or(LowerError::Unresolved)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
     let elem = match &ctx.proc.locals[local_idx].vba_type {
         VbaType::Array(e) => (**e).clone(),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let (vartype, size): (u16, u16) = match elem {
         VbaType::Long => (3, 4),
         VbaType::Integer => (2, 2),
         VbaType::Double => (5, 8),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     Ok((local_idx, vartype, size))
 }
@@ -380,18 +390,18 @@ fn lower_redim(
     preserve: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (local_idx, vartype, size) = redim_target(ctx, name)?;
     // An array declared by the `ReDim` itself (or declared only further down)
     // has no frame layout yet.
     if !ctx.is_placed(local_idx) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let arr_off = ctx.local_slot(local_idx)?.frame_offset;
-    let bounds_id = bounds.ok_or(LowerError::UnsupportedNode)?;
+    let bounds_id = bounds.ok_or(LowerErrorKind::UnsupportedNode)?;
     let dim_ids = match expr_arena.get(bounds_id) {
         ExprNode::ArgList { args } => args.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     // The FIRST `ReDim`/`ReDim Preserve` of a given array (textual
     // order) is tracked separately from every later one — see
@@ -423,7 +433,7 @@ fn lower_redim_dimension(
     skip_zero_lower: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if let ExprNode::RangeTo { lo, hi } = expr_arena.get(dim) {
         out.append(&lower_expr_to_bytes_coerced(ctx, *lo, expr_arena, Some(8))?);
         out.append(&lower_expr_to_bytes_coerced(ctx, *hi, expr_arena, Some(8))?);
@@ -440,7 +450,7 @@ fn lower_redim_dimension(
 /// `On Error GoTo 0` disables the handler: opcode 0x4b with the sentinel
 /// target 0xfffe. `On Error Resume Next` = opcode 0x4b with the sentinel target
 /// 0xffff (this statement makes the procedure need the line-number table).
-fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<(), LowerError> {
+fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<(), LowerErrorKind> {
     match kind {
         OnErrorKind::Goto(target) => {
             out.push(0x4b);
@@ -448,7 +458,7 @@ fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<
             Ok(())
         }
         // `On Error GoTo -1` has no encoding here yet.
-        OnErrorKind::ClearError => Err(LowerError::UnsupportedNode),
+        OnErrorKind::ClearError => Err(LowerErrorKind::UnsupportedNode),
         OnErrorKind::Disable => {
             out.push(0x4b);
             out.extend_from_slice(&0xfffe_u16.to_le_bytes());
@@ -465,7 +475,7 @@ fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<
 /// `Resume` / `Resume Next` / `Resume label`: opcode 0xfd 0x0c + target.
 /// Retry (`Resume`) = sentinel 0xfffe; `Resume Next` = 0xffff; a label/line
 /// target is the (backpatched) byte offset.
-fn lower_resume(ctx: &LowerCtx, target: &ResumeTarget, out: &mut Code) -> Result<(), LowerError> {
+fn lower_resume(ctx: &LowerCtx, target: &ResumeTarget, out: &mut Code) -> Result<(), LowerErrorKind> {
     out.extend_from_slice(&[0xfd, 0x0c]);
     match target {
         ResumeTarget::Retry => out.extend_from_slice(&0xfffe_u16.to_le_bytes()),
@@ -485,7 +495,7 @@ fn lower_call_stmt(
     args: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (callee_ref, args_ref) = match expr_arena.get(callee) {
         ExprNode::Call { func, args: inner } => (*func, *inner),
         _ => (callee, args),
@@ -506,7 +516,7 @@ fn lower_call_expr_stmt(
     args: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if resolves_to_proc(ctx, func) {
         return lower_call(ctx, func, args, false, expr_arena, out);
     }
@@ -514,22 +524,22 @@ fn lower_call_expr_stmt(
         Some(base) => {
             lower_class_method_call(ctx, base, func, args, ClassCallMode::STATEMENT, expr_arena, out).map(|_| ())
         }
-        None => Err(LowerError::UnsupportedNode),
+        None => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
 /// `Erase var1[, var2...]`: for each array, LdAddr the array slot then the
 /// erase opcode. A dynamic array is freed (0x5a); a fixed array is
 /// reinitialized in place, which needs its type-descriptor offset — gated.
-fn lower_erase(ctx: &LowerCtx, vars: &[NodeId], out: &mut Code) -> Result<(), LowerError> {
+fn lower_erase(ctx: &LowerCtx, vars: &[NodeId], out: &mut Code) -> Result<(), LowerErrorKind> {
     for &v in vars {
         let (arr_off, _elem, _dims) =
-            array_local_info(ctx, v).ok_or(LowerError::UnsupportedNode)?;
+            array_local_info(ctx, v).ok_or(LowerErrorKind::UnsupportedNode)?;
         let is_dynamic = match ctx.module.resolutions.get(&v.0) {
             Some(NameResolution::Local { local_idx, .. }) => {
                 ctx.proc.locals[*local_idx].array_dims.is_none()
             }
-            _ => return Err(LowerError::UnsupportedNode),
+            _ => return Err(LowerErrorKind::UnsupportedNode),
         };
         out.push(0x04);
         out.extend_from_slice(&arr_off.to_le_bytes());
@@ -554,7 +564,7 @@ fn lower_on_go(
     labels: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, expr, expr_arena, &mut arena)?;
     // The selector is converted to Integer (e.g. Long selector → 0xe4).
@@ -568,7 +578,7 @@ fn lower_on_go(
     for &lbl in labels {
         let target = match expr_arena.get(lbl) {
             ExprNode::JumpTarget { target } => *target,
-            _ => return Err(LowerError::UnsupportedNode),
+            _ => return Err(LowerErrorKind::UnsupportedNode),
         };
         push_label_patch(ctx, out, target);
     }
@@ -582,7 +592,7 @@ pub(super) fn lower_expr_to_bytes(
     ctx: &LowerCtx,
     node_id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, node_id, expr_arena, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
@@ -625,7 +635,7 @@ pub(super) fn lower_if(
     else_id: Option<NodeId>,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let cond_bytes = lower_expr_to_bytes(ctx, cond_id, expr_arena)?;
     out.append(&cond_bytes);
 
@@ -667,7 +677,7 @@ pub(super) fn lower_while(
     body_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let loop_start = out.len() as u16;
 
     let cond_bytes = lower_expr_to_bytes(ctx, cond_id, expr_arena)?;
@@ -718,7 +728,7 @@ pub(super) fn lower_negated_condition_bytes(
     ctx: &LowerCtx,
     cond_id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Option<Code>, LowerError> {
+) -> Result<Option<Code>, LowerErrorKind> {
     if let ExprNode::BinOp { op, lhs, rhs } = expr_arena.get(cond_id) {
         if let Some(neg) = negate_comparison(*op) {
             let (lhs_id, rhs_id) = (*lhs, *rhs);
@@ -739,7 +749,7 @@ pub(super) fn lower_do(
     body_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     // Open an Exit-Do patch scope; every `Exit Do` in the body is backpatched to
     // the loop-end offset (the byte just past the loop's back-branch).
     ctx.loops.borrow_mut().push(LoopScope::new(LoopKind::Do, None));
@@ -759,15 +769,15 @@ pub(super) fn lower_do_inner(
     body_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     match kind {
         DoKind::PreWhile => {
             // Same structure as While/Wend
-            let cond = cond_id.ok_or(LowerError::UnsupportedNode)?;
+            let cond = cond_id.ok_or(LowerErrorKind::UnsupportedNode)?;
             lower_while(ctx, cond, body_id, expr_arena, out)
         }
         DoKind::PreUntil => {
-            let cond = cond_id.ok_or(LowerError::UnsupportedNode)?;
+            let cond = cond_id.ok_or(LowerErrorKind::UnsupportedNode)?;
             let loop_start = out.len() as u16;
 
             // VB6 compiles `Do Until cond` as `Do While Not cond`: for a
@@ -794,7 +804,7 @@ pub(super) fn lower_do_inner(
             Ok(())
         }
         DoKind::PostWhile => {
-            let cond = cond_id.ok_or(LowerError::UnsupportedNode)?;
+            let cond = cond_id.ok_or(LowerErrorKind::UnsupportedNode)?;
             let loop_start = out.len() as u16;
 
             lower_block(ctx, body_id, expr_arena, out)?;
@@ -810,7 +820,7 @@ pub(super) fn lower_do_inner(
             Ok(())
         }
         DoKind::PostUntil => {
-            let cond = cond_id.ok_or(LowerError::UnsupportedNode)?;
+            let cond = cond_id.ok_or(LowerErrorKind::UnsupportedNode)?;
             let loop_start = out.len() as u16;
 
             lower_block(ctx, body_id, expr_arena, out)?;
@@ -849,7 +859,7 @@ pub(super) fn lower_expr_to_bytes_coerced(
     node_id: NodeId,
     expr_arena: &ExprArena,
     coerce_tag: Option<u16>,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let mut arena = NodeArena::new();
     let mut root = lower_expr_coerced(ctx, node_id, expr_arena, &mut arena, coerce_tag)?;
     if let Some(tag) = coerce_tag {
@@ -891,7 +901,7 @@ fn lower_for_value(
     value_id: NodeId,
     tag: u16,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
     let root = coerce_assign_value(ctx, value_id, root, tag, &mut arena)?;
@@ -908,7 +918,7 @@ fn lower_for_variant_values(
     ctx: &LowerCtx,
     parts: &ForParts,
     expr_arena: &ExprArena,
-) -> Result<(Code, Code, Option<Code>), LowerError> {
+) -> Result<(Code, Code, Option<Code>), LowerErrorKind> {
     let variable = |id: NodeId| -> Option<Slot> {
         if !ctx.is_variable_name(expr_arena, id) {
             return None;
@@ -926,12 +936,12 @@ fn lower_for_variant_values(
     let step_temp = temporary(parts.step_id);
     let limit_temp = temporary(Some(parts.end_id));
     let start_temp = temporary(Some(parts.start_id));
-    let value = |id: NodeId, temp: Option<i16>| -> Result<Code, LowerError> {
+    let value = |id: NodeId, temp: Option<i16>| -> Result<Code, LowerErrorKind> {
         let mut code = Code::default();
         match (variable(id), temp) {
             (Some(slot), _) => slot.emit_value(ctx, 10, &mut code),
             (None, Some(temp)) => emit_variant_temp_init(ctx, id, temp, expr_arena, &mut code)?,
-            (None, None) => return Err(LowerError::UnsupportedNode),
+            (None, None) => return Err(LowerErrorKind::UnsupportedNode),
         }
         Ok(code)
     };
@@ -952,21 +962,21 @@ pub(super) fn lower_for(
     parts: &ForParts,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let ForParts { var_id, start_id, end_id, step_id, body_id } = *parts;
     let resolution = ctx
         .module
         .resolutions
         .get(&var_id.0)
-        .ok_or(LowerError::Unresolved)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
     let (counter, ty) = variable_slot(ctx, resolution)?;
-    let class = for_counter_class(ty).ok_or(LowerError::UnsupportedType)?;
-    let frame_ctx = type_ctx(ty).ok_or(LowerError::UnsupportedType)?;
+    let class = for_counter_class(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+    let frame_ctx = type_ctx(ty).ok_or(LowerErrorKind::UnsupportedType)?;
 
     let (start, limit, step) = if *ty == VbaType::Variant {
         lower_for_variant_values(ctx, parts, expr_arena)?
     } else {
-        let tag = vba_type_to_node_tag(ty).ok_or(LowerError::UnsupportedType)?;
+        let tag = vba_type_to_node_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
         (
             lower_for_value(ctx, start_id, tag, expr_arena)?,
             lower_for_value(ctx, end_id, tag, expr_arena)?,
@@ -1023,11 +1033,11 @@ pub(super) fn emit_clause_test(
     lctx: usize,
     temp_offset: i16,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let mut arena = NodeArena::new();
     let temp_load = build_frame_load_node(&mut arena, 0x74, subj_tag, lctx, temp_offset);
     // Every value of a `Case` is converted to the subject's type.
-    let value = |id: NodeId, arena: &mut NodeArena| -> Result<NodeRef, LowerError> {
+    let value = |id: NodeId, arena: &mut NodeArena| -> Result<NodeRef, LowerErrorKind> {
         let root = lower_expr(ctx, id, expr_arena, arena)?;
         coerce_assign_value(ctx, id, root, conv_tag, arena)
     };
@@ -1044,7 +1054,7 @@ pub(super) fn emit_clause_test(
         }
         ExprNode::CaseIs { op, rhs } => {
             let rhs_r = value(*rhs, &mut arena)?;
-            let opcode = binop_node_opcode(*op).ok_or(LowerError::UnsupportedNode)?;
+            let opcode = binop_node_opcode(*op).ok_or(LowerErrorKind::UnsupportedNode)?;
             let cmp = ctx.alloc_comparison(&mut arena, opcode, 0, temp_load, rhs_r);
             let mut em = Emitter::new(&arena);
             em.emit_expr(cmp, 0);
@@ -1070,16 +1080,16 @@ pub(super) fn lower_select(
     cases: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let subj_ty = ctx
         .module
         .types
         .get(&subject_id.0)
-        .ok_or(LowerError::Unresolved)?;
-    let subj_tag = vba_type_to_node_tag(subj_ty).ok_or(LowerError::UnsupportedType)?;
-    let subj_frame = crate::bridge::type_ctx(subj_ty).ok_or(LowerError::UnsupportedType)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
+    let subj_tag = vba_type_to_node_tag(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
+    let subj_frame = crate::bridge::type_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let temp_offset = ctx.temps.borrow_mut().hold(subj_frame);
-    let lctx = load_store_ctx(subj_ty).ok_or(LowerError::UnsupportedType)?;
+    let lctx = load_store_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
 
     // Evaluate the subject once and store it to the hidden temp.
     {
@@ -1091,7 +1101,7 @@ pub(super) fn lower_select(
         out.append(&emitter.into_code());
     }
 
-    let conv = conversion_tag(subj_ty).ok_or(LowerError::UnsupportedType)?;
+    let conv = conversion_tag(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let subject = SelectSubject { tag: subj_tag, conv, lctx, temp_offset };
     let mut end_patches = Vec::new();
     let case_count = cases.len();
@@ -1127,7 +1137,7 @@ fn lower_select_case(
     is_last: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<Option<usize>, LowerError> {
+) -> Result<Option<usize>, LowerErrorKind> {
     match expr_arena.get(case_id) {
         ExprNode::CaseBlock { test, body } => {
             // Each `Case` is a statement of its own.
@@ -1138,10 +1148,10 @@ fn lower_select_case(
             // case (so the single-clause form is just compare + BranchFalse).
             let clauses = match expr_arena.get(*test) {
                 ExprNode::ArgList { args } => args.clone(),
-                _ => return Err(LowerError::UnsupportedNode),
+                _ => return Err(LowerErrorKind::UnsupportedNode),
             };
             if clauses.is_empty() {
-                return Err(LowerError::UnsupportedNode);
+                return Err(LowerErrorKind::UnsupportedNode);
             }
             let (body_patches, next_patch) = lower_case_clauses(ctx, &clauses, subject, expr_arena, out)?;
             let body_start = out.len() as u16;
@@ -1160,7 +1170,7 @@ fn lower_select_case(
             lower_block(ctx, *body, expr_arena, out)?;
             Ok(None)
         }
-        _ => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
@@ -1173,18 +1183,26 @@ fn lower_case_clauses(
     subject: &SelectSubject,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(Vec<usize>, usize), LowerError> {
+) -> Result<(Vec<usize>, usize), LowerErrorKind> {
     let mut body_patches = Vec::new();
     let last = clauses.len() - 1;
-    for &clause in &clauses[..last] {
-        out.append(&emit_clause_test(
+    // A clause is on its `Case` line, not on the line of the `Select Case`.
+    let test = |clause| {
+        emit_clause_test(
             ctx, clause, subject.tag, subject.conv, subject.lctx, subject.temp_offset, expr_arena,
-        )?);
+        )
+        .inspect_err(|_| {
+            if ctx.error_position.get().is_none() {
+                let position = position::first_token(clause, expr_arena, &ctx.module.node_spans);
+                ctx.error_position.set(Some(position));
+            }
+        })
+    };
+    for &clause in &clauses[..last] {
+        out.append(&test(clause)?);
         body_patches.push(emit_branch_placeholder(out, 0x1d));
     }
-    out.append(&emit_clause_test(
-        ctx, clauses[last], subject.tag, subject.conv, subject.lctx, subject.temp_offset, expr_arena,
-    )?);
+    out.append(&test(clauses[last])?);
     let next_patch = emit_branch_placeholder(out, 0x1c);
     Ok((body_patches, next_patch))
 }
@@ -1200,17 +1218,17 @@ pub(super) fn lower_array_store(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (arr_off, elem, dims) =
-        array_local_info(ctx, func_id).ok_or(LowerError::UnsupportedNode)?;
+        array_local_info(ctx, func_id).ok_or(LowerErrorKind::UnsupportedNode)?;
     let indices = match expr_arena.get(args_id) {
         ExprNode::ArgList { args } => args.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     if indices.len() != dims as usize {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
-    let elem_tag = vba_type_to_node_tag(&elem).ok_or(LowerError::UnsupportedType)?;
+    let elem_tag = vba_type_to_node_tag(&elem).ok_or(LowerErrorKind::UnsupportedType)?;
     if matches!(elem, VbaType::Variant) {
         // A Variant element store pushes the source variant's address, not value.
         let v_off = match (expr_arena.get(value_id), ctx.module.resolutions.get(&value_id.0)) {
@@ -1219,7 +1237,7 @@ pub(super) fn lower_array_store(
             {
                 ctx.local_slot(*local_idx)?.frame_offset
             }
-            _ => return Err(LowerError::UnsupportedNode),
+            _ => return Err(LowerErrorKind::UnsupportedNode),
         };
         out.push(0x04);
         out.extend_from_slice(&v_off.to_le_bytes());
@@ -1244,13 +1262,13 @@ pub(super) fn lower_array_store(
             // Variant element store: move the source variant (loaded by address
             // above) into the element.
             VbaType::Variant => out.extend_from_slice(&[0xfc, 0xb0]),
-            _ => return Err(LowerError::UnsupportedNode),
+            _ => return Err(LowerErrorKind::UnsupportedNode),
         }
     } else {
         // Multi-dimensional indexed store: compute the element address (0xa7 +
         // dimension count), then store through it (0x8f for Long).
         if !matches!(elem, VbaType::Long) {
-            return Err(LowerError::UnsupportedNode);
+            return Err(LowerErrorKind::UnsupportedNode);
         }
         out.push(0xa7);
         out.extend_from_slice(&dims.to_le_bytes());

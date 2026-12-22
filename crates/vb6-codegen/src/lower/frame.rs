@@ -1,9 +1,9 @@
 //! What a procedure's descriptor needs to know about its frame.
 
 use vb6_sema::sema::{BoundProc, VbaType};
-use vb6_syntax::frontend::ast::LabelRef;
+use vb6_syntax::frontend::ast::{LabelRef, Span};
 
-use super::{LowerCtx, LowerError};
+use super::{LowerCtx, LowerError, LowerErrorKind};
 use crate::bind::{LocalVar, UdtLocal};
 
 /// The frame of one procedure of a module.
@@ -85,11 +85,11 @@ pub(super) fn frame_variables(
 }
 
 /// Remember the first mention of a numeric label.
-pub(super) fn note_label(ctx: &LowerCtx, target: LabelRef) {
+pub(super) fn note_label(ctx: &LowerCtx, target: LabelRef, position: Option<Span>) {
     if let LabelRef::Line(_) = target {
         let mut mentioned = ctx.numeric_labels.borrow_mut();
-        if !mentioned.contains(&target) {
-            mentioned.push(target);
+        if !mentioned.iter().any(|&(label, _)| label == target) {
+            mentioned.push((target, position));
         }
     }
 }
@@ -108,14 +108,15 @@ pub(super) fn procedure_frame(
     mut info: FrameInfo,
 ) -> Result<ProcedureFrame, LowerError> {
     let labels = ctx.labels.borrow();
-    for &target in ctx.numeric_labels.borrow().iter().rev() {
+    for &(target, position) in ctx.numeric_labels.borrow().iter().rev() {
         let LabelRef::Line(line) = target else { continue };
-        let line = u16::try_from(line).map_err(|_| LowerError::LineNumberOutOfRange)?;
+        let at = |kind: LowerErrorKind| kind.reported_at(position);
+        let line = u16::try_from(line).map_err(|_| at(LowerErrorKind::LineNumberOutOfRange))?;
         let code_offset = labels
             .iter()
             .find(|(label, _)| *label == target)
             .map(|&(_, offset)| offset)
-            .ok_or(LowerError::Unresolved)?;
+            .ok_or_else(|| at(LowerErrorKind::Unresolved))?;
         info.line_labels.push(LineLabel { line, code_offset });
     }
     info.wide_operands = ctx.wide_operands.borrow().clone();

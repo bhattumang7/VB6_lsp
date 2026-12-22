@@ -16,19 +16,19 @@ pub(super) fn lower_call(
     is_value: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (proc, callee) = ctx
         .module
         .resolutions
         .get(&callee_id.0)
         .and_then(|resolution| ctx.procedure(resolution))
-        .ok_or(LowerError::UnsupportedNode)?;
+        .ok_or(LowerErrorKind::UnsupportedNode)?;
     // A `Declare`d external DLL function is collected with the module's
     // procedures, but its calling convention differs and is not implemented.
     // `body == u32::MAX` is the "no body" sentinel `collect_top_decl` uses to
     // mark a Declare.
     if proc.body == u32::MAX || proc.params.iter().any(|p| p.flags.param_array) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let args = call_arg_list(expr_arena, args_id);
     // TODO(not implemented): an omitted Optional argument must push the
@@ -39,7 +39,7 @@ pub(super) fn lower_call(
     // argument count doesn't match the parameter count rather than emit a
     // short argument list.
     if args.len() != proc.params.len() {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let result = ResultKind::of(ctx.module, proc)?;
     // A result passed back through a pointer needs a temporary for it, and a
@@ -50,14 +50,14 @@ pub(super) fn lower_call(
             || (!is_value
                 && matches!(kind, ResultKind::String | ResultKind::Object | ResultKind::Array))
     }) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     let has_owned_arg = args
         .iter()
         .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RtcString { .. })));
     if has_owned_arg {
         if result.is_some() {
-            return Err(LowerError::UnsupportedNode);
+            return Err(LowerErrorKind::UnsupportedNode);
         }
         return lower_call_owned_string_arg(ctx, proc, callee, &args, expr_arena, out);
     }
@@ -105,7 +105,7 @@ fn emit_coerced_expr_bytes(
     coerce: Option<u16>,
     pushed: Option<&VbaType>,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let mut arena = NodeArena::new();
     let mut root = lower_expr(ctx, expr, expr_arena, &mut arena)?;
     if let Some(tag) = coerce {
@@ -140,13 +140,13 @@ fn lower_call_owned_string_arg(
     args: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if args.len() != 1 {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let param = &proc.params[0];
     if !param.flags.by_val || !matches!(param.vba_type, VbaType::String) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let (result_temp, free) = emit_rtc_string_call(ctx, args[0], expr_arena, out)?;
     out.push(0x04);
@@ -169,12 +169,12 @@ fn build_call_arg(
     i: usize,
     arg: NodeId,
     expr_arena: &ExprArena,
-) -> Result<(Code, u16), LowerError> {
+) -> Result<(Code, u16), LowerErrorKind> {
     let param = proc.params.get(i);
     let by_ref = param.map(|p| !p.flags.by_val).unwrap_or(false);
     if by_ref {
         // ByRef: push the argument variable's address.
-        let off = arg_var_offset(ctx, arg).ok_or(LowerError::UnsupportedNode)?;
+        let off = arg_var_offset(ctx, arg).ok_or(LowerErrorKind::UnsupportedNode)?;
         let mut buf = Code::new();
         buf.push(0x04);
         buf.extend_from_slice(&off.to_le_bytes());
@@ -187,7 +187,7 @@ fn build_call_arg(
     // models (it falls back to `4`, which is wrong for both). Reject explicitly
     // here rather than let that fallback produce a wrong `6c <offset>` load.
     if matches!(pty, Some(VbaType::Variant) | Some(VbaType::UserDefined(_)) | Some(VbaType::Array(_))) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let buf = build_byval_call_arg(ctx, arg, pty.as_ref(), expr_arena)?;
     Ok((buf, pty.as_ref().map(call_arg_bytes).unwrap_or(4)))
@@ -203,7 +203,7 @@ fn build_byval_call_arg(
     arg: NodeId,
     pty: Option<&VbaType>,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let same_type = matches!(expr_arena.get(arg), ExprNode::NameRef { .. })
         && pty == ctx.module.types.get(&arg.0);
     let off = arg_var_offset(ctx, arg);
@@ -273,7 +273,7 @@ pub(super) fn lower_class_method_call(
     mode: ClassCallMode,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<ClassCallOutcome, LowerError> {
+) -> Result<ClassCallOutcome, LowerErrorKind> {
     let ClassCallMode { is_value, object_raw_load } = mode;
     let plan = resolve_class_call(ctx, base, func_access_id, args_id, is_value, expr_arena)?;
 
@@ -413,14 +413,14 @@ fn resolve_class_call(
     args_id: NodeId,
     is_value: bool,
     expr_arena: &ExprArena,
-) -> Result<ClassCallPlan, LowerError> {
+) -> Result<ClassCallPlan, LowerErrorKind> {
     let (obj_offset, class_sym) = class_instance_local(ctx, base)?;
     let resolved = ctx
         .module
         .class_member_slots
         .get(&func_access_id.0)
-        .ok_or(LowerError::Unresolved)?;
-    let method_slot = resolved.method_slot.ok_or(LowerError::UnsupportedNode)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
+    let method_slot = resolved.method_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
     let params = resolved.method_params.clone();
     let args = call_arg_list(expr_arena, args_id);
     validate_class_call_args(ctx, &params, &args, expr_arena)?;
@@ -431,7 +431,7 @@ fn resolve_class_call(
             Some(VbaType::Long) | Some(VbaType::String) | Some(VbaType::Object) | Some(VbaType::Double)
         )
     {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     Ok(ClassCallPlan { obj_offset, class_sym, method_slot, params, args, ret_type })
 }
@@ -449,17 +449,17 @@ fn validate_class_call_args(
     params: &[(VbaType, bool)],
     args: &[NodeId],
     expr_arena: &ExprArena,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     // TODO(not implemented): same Optional gap as `lower_call` — an omitted
     // argument needs the parameter's default-value expression, which does
     // not exist on `BoundParam` yet (a sema-layer prerequisite, not
     // something this function can add on its own). Reject any arg-count
     // mismatch rather than guess a short/padded argument list.
     if args.len() != params.len() {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     if params.iter().any(|(ty, by_val)| !class_method_param_is_supported(ty, *by_val)) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     // TODO(not implemented): a Variant parameter is supported only for a
     // plain same-type variable source (see `class_method_param_is_supported`'s
@@ -467,7 +467,7 @@ fn validate_class_call_args(
     // sequence is not implemented.
     for (&arg, (ty, _)) in args.iter().zip(params) {
         if matches!(ty, VbaType::Variant) && !is_plain_var_arg(ctx, expr_arena, arg, ty) {
-            return Err(LowerError::UnsupportedNode);
+            return Err(LowerErrorKind::UnsupportedNode);
         }
     }
     Ok(())
@@ -475,12 +475,12 @@ fn validate_class_call_args(
 
 /// The type context of the result temp for a value-position call (`None` for
 /// a statement call).
-fn class_call_result_ctx(plan: &ClassCallPlan, is_value: bool) -> Result<Option<usize>, LowerError> {
+fn class_call_result_ctx(plan: &ClassCallPlan, is_value: bool) -> Result<Option<usize>, LowerErrorKind> {
     if !is_value {
         return Ok(None);
     }
     let ty = plan.ret_type.as_ref().expect("is_value implies a return type (checked above)");
-    Ok(Some(crate::bridge::type_ctx(ty).ok_or(LowerError::UnsupportedType)?))
+    Ok(Some(crate::bridge::type_ctx(ty).ok_or(LowerErrorKind::UnsupportedType)?))
 }
 
 /// Push one class-member call argument. Several distinct shapes: a plain-
@@ -496,7 +496,7 @@ fn push_class_arg(
     arg: &ClassArg,
     releases: &mut ClassArgReleases,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let is_plain_var = is_plain_var_arg(ctx, expr_arena, arg.node, arg.ty);
     if is_plain_var && !arg.needs_staging {
         return push_plain_var_arg(ctx, arg, out);
@@ -527,8 +527,8 @@ fn push_plain_var_arg(
     ctx: &LowerCtx,
     arg: &ClassArg,
     out: &mut Code,
-) -> Result<(), LowerError> {
-    let off = arg_var_offset(ctx, arg.node).ok_or(LowerError::UnsupportedNode)?;
+) -> Result<(), LowerErrorKind> {
+    let off = arg_var_offset(ctx, arg.node).ok_or(LowerErrorKind::UnsupportedNode)?;
     if arg.by_val {
         push_plain_var_byval(arg, off, out);
     } else {
@@ -555,8 +555,8 @@ fn push_plain_var_byref(off: i16, out: &mut Code) {
 /// the generic scalar store (`0x59`, not a dedicated array opcode) — no
 /// further push follows. ByVal is impossible to write (VB6 has no array
 /// literals) and is rejected via `class_method_param_is_supported`.
-fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Code) -> Result<(), LowerError> {
-    let src_off = arg_var_offset(ctx, arg.node).ok_or(LowerError::UnsupportedNode)?;
+fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Code) -> Result<(), LowerErrorKind> {
+    let src_off = arg_var_offset(ctx, arg.node).ok_or(LowerErrorKind::UnsupportedNode)?;
     out.push(0x04);
     out.extend_from_slice(&src_off.to_le_bytes());
     let temp_off = arg.temp.expect("Array args always need staging");
@@ -679,12 +679,12 @@ fn emit_object_byref_writebacks(
     writebacks: &[(i16, u32, i16)],
     is_value: bool,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if writebacks.is_empty() {
         return Ok(());
     }
     if is_value || writebacks.len() > 1 {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let (temp_off, class_sym, dest_off) = writebacks[0];
     out.push(0x6c);
@@ -711,20 +711,20 @@ fn emit_class_result_load(
     object_raw_load: bool,
     off: i16,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let load_op = match ret_type {
         Some(VbaType::String) => 0x3e,
         Some(VbaType::Object) if object_raw_load => 0x6c,
         Some(VbaType::Object) => 0x51,
         Some(ty) => {
-            let load_ctx = crate::bridge::load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
-            let op = *crate::tables::RT_LOAD_BY_CTX.get(load_ctx).ok_or(LowerError::UnsupportedType)?;
+            let load_ctx = crate::bridge::load_store_ctx(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+            let op = *crate::tables::RT_LOAD_BY_CTX.get(load_ctx).ok_or(LowerErrorKind::UnsupportedType)?;
             if op == 0 {
-                return Err(LowerError::UnsupportedType);
+                return Err(LowerErrorKind::UnsupportedType);
             }
             op
         }
-        None => return Err(LowerError::UnsupportedNode),
+        None => return Err(LowerErrorKind::UnsupportedNode),
     };
     out.push(load_op);
     out.extend_from_slice(&off.to_le_bytes());
@@ -775,7 +775,7 @@ pub(super) fn emit_rtc_string_call(
     call_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(i16, Vec<i16>), LowerError> {
+) -> Result<(i16, Vec<i16>), LowerErrorKind> {
     emit_rtc_string_call_at(ctx, call_id, None, expr_arena, out)
 }
 
@@ -790,25 +790,25 @@ pub(super) fn emit_rtc_string_call_at(
     reserved: Option<&[i16]>,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(i16, Vec<i16>), LowerError> {
+) -> Result<(i16, Vec<i16>), LowerErrorKind> {
     let sig = match ctx.module.builtins.get(&call_id.0) {
         Some(BuiltinCall::RtcString { args }) => args.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let args_id = match expr_arena.get(call_id) {
         ExprNode::Call { args, .. } => *args,
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let arg_ids: Vec<NodeId> = match expr_arena.get(args_id) {
         ExprNode::ArgList { args } => args.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let supplied = sig
         .iter()
         .filter(|a| !matches!(a, RtcArg::MissingVariant))
         .count();
     if arg_ids.len() != supplied {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     // Every argument is evaluated before any of them is converted for the call.
     let mut arg_values: Vec<Code> = Vec::with_capacity(arg_ids.len());
@@ -830,7 +830,7 @@ pub(super) fn emit_rtc_string_call_at(
         Some(temps) => temps.to_vec(),
         None => reserve_rtc_temps(ctx, &sig),
     };
-    let result_temp = *temps.last().ok_or(LowerError::UnsupportedNode)?;
+    let result_temp = *temps.last().ok_or(LowerErrorKind::UnsupportedNode)?;
 
     let mut pushes: Vec<Code> = Vec::with_capacity(sig.len());
     let mut arg_bytes: u16 = 0;
@@ -850,9 +850,9 @@ pub(super) fn emit_rtc_string_call_at(
                 arg_cursor += 1;
                 let temp = temps[slot_k];
                 slot_k += 1;
-                let src = arg_var_offset(ctx, arg).ok_or(LowerError::UnsupportedNode)?;
-                let arg_ty = ctx.module.types.get(&arg.0).ok_or(LowerError::UnsupportedNode)?;
-                let vt = vba_type_to_vartype(arg_ty).ok_or(LowerError::UnsupportedType)?;
+                let src = arg_var_offset(ctx, arg).ok_or(LowerErrorKind::UnsupportedNode)?;
+                let arg_ty = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::UnsupportedNode)?;
+                let vt = vba_type_to_vartype(arg_ty).ok_or(LowerErrorKind::UnsupportedType)?;
                 p.push(0x04);
                 p.extend_from_slice(&src.to_le_bytes());
                 p.push(0x4d);
@@ -879,7 +879,7 @@ pub(super) fn emit_rtc_string_call_at(
     out.extend_from_slice(&result_temp.to_le_bytes());
     let func = match expr_arena.get(call_id) {
         ExprNode::Call { func, .. } => *func,
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     out.push(0x0a);
     out.push_constant(runtime_callee(expr_arena, func)?);
@@ -902,7 +902,7 @@ pub(super) fn materialize_owned_concat_operand(
     expr_arena: &ExprArena,
     out: &mut Code,
     runtime_owned: &mut Vec<i16>,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if let Some(temps) = reserved {
         let (result_temp, free) = emit_rtc_string_call_at(ctx, op, Some(temps), expr_arena, out)?;
         runtime_owned.extend(free);
@@ -921,7 +921,7 @@ pub(super) fn materialize_owned_concat_operand(
         ExprNode::NameRef { .. }
             if matches!(ctx.module.types.get(&op.0), Some(VbaType::String)) =>
         {
-            let off = arg_var_offset(ctx, op).ok_or(LowerError::UnsupportedNode)?;
+            let off = arg_var_offset(ctx, op).ok_or(LowerErrorKind::UnsupportedNode)?;
             let temp = ctx.take_temp(10, false);
             out.push(0x6c);
             out.extend_from_slice(&off.to_le_bytes());
@@ -929,7 +929,7 @@ pub(super) fn materialize_owned_concat_operand(
             out.extend_from_slice(&temp.to_le_bytes());
             Ok(())
         }
-        _ => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
@@ -946,11 +946,11 @@ pub(super) fn lower_owned_concat(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let mut ops = Vec::new();
     flatten_concat(value_id, expr_arena, &mut ops);
     if ops.len() < 2 {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     // Reserve each rtc operand's temps up front, in source order.
     let runtime_temps: Vec<Option<Vec<i16>>> = ops
@@ -990,12 +990,12 @@ pub(super) fn lower_owned_len(
     len_node: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let args_id = match expr_arena.get(len_node) {
         ExprNode::Call { args, .. } => *args,
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
-    let arg = single_index(args_id, expr_arena).ok_or(LowerError::UnsupportedNode)?;
+    let arg = single_index(args_id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
     let (result_temp, free) = emit_rtc_string_call(ctx, arg, expr_arena, out)?;
     out.push(0x04);
     out.extend_from_slice(&result_temp.to_le_bytes());
@@ -1019,12 +1019,12 @@ pub(super) fn lower_owned_compare(
     node: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (op, lhs, rhs) = match expr_arena.get(node) {
         ExprNode::BinOp { op, lhs, rhs } => (*op, *lhs, *rhs),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
-    let cmp = owned_string_compare_op(op).ok_or(LowerError::UnsupportedNode)?;
+    let cmp = owned_string_compare_op(op).ok_or(LowerErrorKind::UnsupportedNode)?;
     let ops = [lhs, rhs];
     let runtime_temps: Vec<Option<Vec<i16>>> = ops
         .iter()

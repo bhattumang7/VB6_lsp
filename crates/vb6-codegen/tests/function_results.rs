@@ -4,7 +4,7 @@
 mod common;
 
 use common::{bytes, lower};
-use vb6_codegen::{FrameInfo, FrameVariable, LowerError, ProcedureFrame};
+use vb6_codegen::{FrameInfo, FrameVariable, LowerErrorKind, ProcedureFrame};
 use vb6_sema::sema::VbaType;
 
 fn result_variable(sym_id: u32, offset: i16, vba_type: VbaType) -> FrameVariable {
@@ -231,6 +231,6 @@ fn results_needing_a_temporary_are_refused() {
     ];
     for (name, body) in refused {
         let lowered = caller(name, body);
-        assert_eq!(lowered.result, Err(LowerError::UnsupportedType), "{name} {body}");
+        assert_eq!(lowered.result, Err(LowerErrorKind::UnsupportedType), "{name} {body}");
     }
 }

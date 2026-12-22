@@ -6,13 +6,13 @@
 
 use std::collections::HashMap;
 
-use vb6_codegen::{lower_module_with_classes, LowerError};
+use vb6_codegen::{lower_module_with_classes, LowerErrorKind};
 use vb6_sema::frontend::ast::ExprArena;
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{bind_with_classes, ExternalClass};
 
-fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
+fn compile(source: &str) -> Result<Vec<u8>, LowerErrorKind> {
     let mut ctx = ScannerContext::new(1, 1, 0x0409);
     ctx.intern_keywords();
     let mut arena = ExprArena::new();
@@ -28,6 +28,7 @@ fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
         .collect();
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &classes);
     lower_module_with_classes(&module, &arena, 0x0008, &classes).map(|mut lowered| lowered.procs.remove(0).code)
+        .map_err(|error| error.kind)
 }
 
 fn hex(text: &str) -> Vec<u8> {
@@ -46,7 +47,7 @@ fn check_module(source: &str, expected: &str) {
 }
 
 #[track_caller]
-fn rejects(statements: &str, error: LowerError) {
+fn rejects(statements: &str, error: LowerErrorKind) {
     let source = format!("Sub S()\n{statements}\nEnd Sub\n");
     assert_eq!(compile(&source), Err(error), "{source}");
 }
@@ -159,23 +160,23 @@ fn operands_without_a_lowering() {
     // a function result is an owned reference held in a temporary
     let source = "Sub S()\nDim r As Boolean\nr = F() Is Nothing\nEnd Sub\n\
                   Function F() As Object\nEnd Function\n";
-    assert_eq!(compile(source), Err(LowerError::UnsupportedNode));
-    rejects("Dim a(3) As Object\nDim r As Boolean\nr = a(1) Is Nothing", LowerError::UnsupportedNode);
-    rejects("Dim a As Object\nDim r As Boolean\nr = (a) Is Nothing", LowerError::UnsupportedNode);
-    rejects("Static v As Variant\nDim r As Boolean\nr = v Is Nothing", LowerError::UnsupportedNode);
-    rejects("Dim n As Long\nDim r As Boolean\nr = n Is Nothing", LowerError::UnsupportedType);
+    assert_eq!(compile(source), Err(LowerErrorKind::UnsupportedNode));
+    rejects("Dim a(3) As Object\nDim r As Boolean\nr = a(1) Is Nothing", LowerErrorKind::UnsupportedNode);
+    rejects("Dim a As Object\nDim r As Boolean\nr = (a) Is Nothing", LowerErrorKind::UnsupportedNode);
+    rejects("Static v As Variant\nDim r As Boolean\nr = v Is Nothing", LowerErrorKind::UnsupportedNode);
+    rejects("Dim n As Long\nDim r As Boolean\nr = n Is Nothing", LowerErrorKind::UnsupportedType);
 }
 
 #[test]
 fn operands_and_types_that_are_rejected() {
-    rejects("Static a As Class1\nDim r As Boolean\nr = a Is Nothing", LowerError::UnsupportedType);
+    rejects("Static a As Class1\nDim r As Boolean\nr = a Is Nothing", LowerErrorKind::UnsupportedType);
     rejects(
         "Dim a As Object\nDim r As Boolean\nr = TypeOf a Is Lib.Class1",
-        LowerError::UnsupportedNode,
+        LowerErrorKind::UnsupportedNode,
     );
     let source = "Type T\nx As Long\nEnd Type\n\
                   Sub S()\nDim a As Object\nDim r As Boolean\nr = TypeOf a Is T\nEnd Sub\n";
-    assert_eq!(compile(source), Err(LowerError::UnsupportedType));
+    assert_eq!(compile(source), Err(LowerErrorKind::UnsupportedType));
 }
 
 #[test]

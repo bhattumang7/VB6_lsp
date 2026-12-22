@@ -35,13 +35,13 @@ pub(super) fn coerce_assign_value(
     root: NodeRef,
     target: u16,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let source = ctx
         .module
         .types
         .get(&value_id.0)
         .and_then(conversion_tag)
-        .ok_or(LowerError::UnsupportedType)?;
+        .ok_or(LowerErrorKind::UnsupportedType)?;
     convert(source, root, target, arena)
 }
 
@@ -51,7 +51,7 @@ pub(super) fn convert(
     root: NodeRef,
     target: u16,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     if source == target {
         return Ok(root);
     }
@@ -60,10 +60,10 @@ pub(super) fn convert(
     let constant = matches!(raw.opcode(), 1..=3 | 0x79);
     match (source, target) {
         // There is no conversion from or to an object reference.
-        (OBJECT, _) | (_, OBJECT) => Err(LowerError::UnsupportedType),
+        (OBJECT, _) | (_, OBJECT) => Err(LowerErrorKind::UnsupportedType),
         // A value becomes a Variant in a temporary of its own, which this
         // conversion does not provide.
-        (_, VARIANT) => Err(LowerError::UnsupportedNode),
+        (_, VARIANT) => Err(LowerErrorKind::UnsupportedNode),
         // `Byte` and `Integer` take a `Boolean` as it is.
         (BOOLEAN, BYTE | INTEGER) => Ok(root),
         (INTEGER, LONG) if raw.opcode() == 1 => {
@@ -95,7 +95,7 @@ pub(super) fn convert(
             BOOLEAN | BYTE | INTEGER | LONG | SINGLE | DOUBLE | DATE | CURRENCY | VARIANT | STRING,
             BOOLEAN | BYTE | INTEGER | LONG | SINGLE | DOUBLE | CURRENCY | STRING,
         ) => Ok(conversion(source, root, target, arena)),
-        _ => Err(LowerError::UnsupportedType),
+        _ => Err(LowerErrorKind::UnsupportedType),
     }
 }
 

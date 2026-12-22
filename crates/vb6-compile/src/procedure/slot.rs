@@ -20,6 +20,9 @@ pub enum SlotKind {
     Plain,
     /// A number of `size` bytes held by a record, listed in a layout that has converted members.
     Number { size: u8 },
+    /// A value of an `Enum` type held by a record: listed like a number, but its entry names no
+    /// size.
+    Enumeration,
     /// A variable-length string.
     Text,
     Variant,

@@ -7,14 +7,14 @@
 
 use std::collections::HashMap;
 
-use vb6_codegen::{lower_module_with_classes, LowerError};
+use vb6_codegen::{lower_module_with_classes, LowerErrorKind};
 use vb6_sema::frontend::ast::ExprArena;
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{bind_with_classes, ExternalClass};
 
 /// The code of the module's first procedure.
-fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
+fn compile(source: &str) -> Result<Vec<u8>, LowerErrorKind> {
     let mut ctx = ScannerContext::new(1, 1, 0x0409);
     ctx.intern_keywords();
     let mut arena = ExprArena::new();
@@ -30,6 +30,7 @@ fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
         .collect();
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &classes);
     lower_module_with_classes(&module, &arena, 0x0008, &classes)
+        .map_err(|error| error.kind)
         .map(|mut lowered| lowered.procs.remove(0).code)
 }
 
@@ -152,6 +153,6 @@ fn a_conversion_that_needs_a_temporary_is_refused() {
         "Sub S()\nDim c As Class1\nSet c = New Class2\nEnd Sub\n",
         "Sub S()\nDim c As Class1\nSet c = F\nEnd Sub\nFunction F() As Object\nEnd Function\n",
     ] {
-        assert_eq!(compile(source), Err(LowerError::UnsupportedType), "{source}");
+        assert_eq!(compile(source), Err(LowerErrorKind::UnsupportedType), "{source}");
     }
 }

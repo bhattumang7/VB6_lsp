@@ -276,14 +276,9 @@ fn a_member_array_of_fixed_length_strings_numbers_the_record() {
 
 #[test]
 fn record_members_that_cannot_be_described_are_refused() {
-    for members in [
-        "a(1) As Object",
-        "a(1) As U",
-        "f As String * 1\n    e As E",
-    ] {
+    for members in ["a(1) As Object", "a(1) As U"] {
         let text = format!(
-            "Enum E\n    one\nEnd Enum\nType U\n    x As Long\nEnd Type\n\
-             Type T\n    {members}\nEnd Type\nDim v As T\n"
+            "Type U\n    x As Long\nEnd Type\nType T\n    {members}\nEnd Type\nDim v As T\n"
         );
         let source = parse("Module1", &text);
         let vba_type = source.bound().module_vars[0].vba_type.clone();
@@ -321,6 +316,92 @@ fn an_unused_record_that_cannot_be_described_is_refused() {
     };
     match compile(project(vec![source.module()])) {
         Err(CompileError::Unsupported(part)) => assert_eq!(part, expected),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn an_enumeration_member_of_a_numbered_layout_names_no_size() {
+    let section = text_section(
+        "Enum E\n    one\nEnd Enum\nType T\n    f As String * 1\n    e As E\nEnd Type\n\
+         Dim v As T\n",
+    );
+    let layout = table(
+        &section,
+        "1e 00 08 00 00 00 02 00 08 00 04 34 \
+         | 00 00 0a 24 01 00 00 00 01 00 \
+         | 04 00 0b 24 ff ff 04 00",
+        &[],
+    );
+    let variable = record_variable(&section, 0x0C, "49 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
+fn an_enumeration_member_before_the_numbering_one_is_not_listed() {
+    let section = text_section(
+        "Enum E\n    one\nEnd Enum\nType T\n    e As E\n    f As String * 1\nEnd Type\n",
+    );
+    table(
+        &section,
+        "16 00 08 00 00 00 01 00 08 00 04 34 | 04 00 0a 24 05 00 04 00 01 00",
+        &[],
+    );
+}
+
+/// The object file of two modules built from these texts.
+fn two_modules(first: &str, second: &str) -> Result<Vec<u8>, CompileError> {
+    let first = parse("Module1", first);
+    let second = parse("Module2", second);
+    compile(project(vec![first.module(), second.module()]))
+}
+
+fn text_of(object: Vec<u8>) -> Section {
+    let section = read(&object).sections.into_iter().find(|s| s.name == ".text");
+    section.expect("a text section")
+}
+
+#[test]
+fn members_take_record_and_enumeration_types_of_an_earlier_module() {
+    let types = "Public Enum E\n    one\nEnd Enum\nPublic Type Inner\n    s As String\nEnd Type\n";
+    for (record, enumeration) in
+        [("Inner", "E"), ("Module1.Inner", "Module1.E"), ("Project1.Inner", "Project1.E")]
+    {
+        let user = format!(
+            "Type Outer\n    i As {record}\nEnd Type\n\
+             Type Numbered\n    f As String * 1\n    e As {enumeration}\nEnd Type\n"
+        );
+        let section = text_of(two_modules(types, &user).unwrap());
+        let inner = table(&section, "12 00 04 00 00 00 01 00 04 00 04 2c | 00 00 01 04 01 00", &[]);
+        let outer = table(
+            &section,
+            "28 00 04 00 00 00 01 00 04 00 04 3c | 00 00 69 24 01 00 00 00 \
+             | 00 00 00 00 | 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+            &[0x14],
+        );
+        assert_eq!(pointee(&section, outer + 0x14), inner, "{record}");
+        table(
+            &section,
+            "1e 00 08 00 00 00 02 00 08 00 04 34 \
+             | 00 00 0a 24 01 00 00 00 01 00 \
+             | 04 00 0b 24 ff ff 04 00",
+            &[],
+        );
+    }
+}
+
+#[test]
+fn a_type_name_standing_for_two_types_in_one_module_is_refused() {
+    let result = two_modules(
+        "Public Type T\n    s As String\nEnd Type\n",
+        "Private Type T\n    n As Long\nEnd Type\nType U\n    a As T\n    b As Module1.T\n\
+         End Type\n",
+    );
+    match result {
+        Err(CompileError::Unsupported(part)) => assert_eq!(
+            part,
+            Unsupported::TypeName { module: "Module2".to_owned(), name: "t".to_owned() }
+        ),
         other => panic!("{other:?}"),
     }
 }

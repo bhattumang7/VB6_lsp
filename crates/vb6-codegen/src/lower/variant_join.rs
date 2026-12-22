@@ -41,14 +41,14 @@ fn is_variant_join(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
 }
 
 /// `s = <variant join>` with a `String` variable `s`.
-pub(super) fn assign_variant_join(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+pub(super) fn assign_variant_join(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let (ctx, expr_arena) = (site.ctx, site.expr_arena);
     if !is_variant_join(ctx, site.value_id, expr_arena) {
         return Ok(false);
     }
     let (target, ty) = site.variable()?;
     if *ty != VbaType::String {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let mut arena = NodeArena::new();
     let mut releases = Vec::new();
@@ -80,15 +80,15 @@ fn lower_join(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
     releases: &mut Vec<i16>,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let ExprNode::BinOp { lhs, rhs, .. } = expr_arena.get(id) else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     let (lhs, rhs) = (*lhs, *rhs);
     // Two constants are joined at compile time, which is not implemented.
     let literal = |id: NodeId| matches!(expr_arena.get(id), ExprNode::Literal { .. });
     if literal(lhs) && literal(rhs) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let left = lower_operand(ctx, lhs, expr_arena, arena, releases)?;
     let right = lower_operand(ctx, rhs, expr_arena, arena, releases)?;
@@ -104,7 +104,7 @@ fn lower_operand(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
     releases: &mut Vec<i16>,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     if is_variant_join(ctx, id, expr_arena) {
         return lower_join(ctx, id, expr_arena, arena, releases);
     }
@@ -113,9 +113,9 @@ fn lower_operand(
     }
     // Besides constants and nested joins, only scalar variables are taken.
     if !ctx.is_variable_name(expr_arena, id) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
-    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerError::Unresolved)?;
+    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
     let (_, ty) = variable_slot(ctx, resolution)?;
     let source = match ty {
         VbaType::Boolean
@@ -126,8 +126,8 @@ fn lower_operand(
         | VbaType::Double
         | VbaType::Currency
         | VbaType::Date
-        | VbaType::String => conversion_tag(ty).ok_or(LowerError::UnsupportedType)?,
-        _ => return Err(LowerError::UnsupportedType),
+        | VbaType::String => conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?,
+        _ => return Err(LowerErrorKind::UnsupportedType),
     };
     let value = lower_expr(ctx, id, expr_arena, arena)?;
     let temp = temporary(ctx.take_temp(10, false), arena);
@@ -138,7 +138,7 @@ fn lower_constant(
     ctx: &LowerCtx,
     lit: &AstLit,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let (vt, value): (u32, u64) = match lit {
         AstLit::Int(v) => (2, u64::from(*v as u16)),
         AstLit::Long(v) => (3, u64::from(*v as u32)),
@@ -148,7 +148,7 @@ fn lower_constant(
         AstLit::Date(v) => (7, v.to_bits()),
         AstLit::Str(s) => (8, u64::from(arena.alloc_constant(Constant::Str(s.to_string())))),
         AstLit::Bool(v) => (11, u64::from(*v)),
-        AstLit::Empty | AstLit::Null => return Err(LowerError::UnsupportedNode),
+        AstLit::Empty | AstLit::Null => return Err(LowerErrorKind::UnsupportedNode),
     };
     let temp = temporary(ctx.take_temp(10, false), arena);
     let (low, high) = (value as u32, (value >> 32) as u32);

@@ -4,13 +4,13 @@
 //! type (`7a ff`) and at -136 when it is a 4-byte one (`78 ff`); parameters start
 //! at +12; module variables start at offset 0 of module descriptor 0x0008.
 
-use vb6_codegen::{lower_module, LowerError};
+use vb6_codegen::{lower_module, LowerErrorKind};
 use vb6_sema::frontend::ast::ExprArena;
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::bind;
 
-fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
+fn compile(source: &str) -> Result<Vec<u8>, LowerErrorKind> {
     let mut ctx = ScannerContext::new(1, 1, 0x0409);
     ctx.intern_keywords();
     let mut arena = ExprArena::new();
@@ -22,10 +22,11 @@ fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
     drop(parser);
     let module = bind(&ctx, &arena, &top, &spans, &visibility);
     lower_module(&module, &arena, 0x0008).map(|mut lowered| lowered.procs.remove(0).code)
+        .map_err(|error| error.kind)
 }
 
 /// The p-code of a `Sub` with the given declarations and statements.
-fn body(statements: &str) -> Result<Vec<u8>, LowerError> {
+fn body(statements: &str) -> Result<Vec<u8>, LowerErrorKind> {
     compile(&format!("Sub S()\n{statements}\nEnd Sub\n"))
 }
 
@@ -44,7 +45,7 @@ fn check_module(source: &str, expected: &str) {
 }
 
 #[track_caller]
-fn rejects(statements: &str, error: LowerError) {
+fn rejects(statements: &str, error: LowerErrorKind) {
     assert_eq!(body(statements), Err(error), "{statements}");
 }
 
@@ -231,7 +232,7 @@ not_implemented!(line_input_fixed_length, "Line Input into a fixed-length string
 fn line_input_into_a_string_or_variant() {
     check("Dim s As String\nLine Input #1, s", "f4 01 04 78 ff fc c0 14");
     check("Dim v\nLine Input #2, v", "f4 02 04 6c ff fc bf 14");
-    rejects("Dim n As Long\nLine Input #1, n", LowerError::UnsupportedType);
+    rejects("Dim n As Long\nLine Input #1, n", LowerErrorKind::UnsupportedType);
 }
 
 // ── Get / Put ────────────────────────────────────────────────────────────────
@@ -268,8 +269,8 @@ fn fixed_length_strings_have_their_own_operations() {
 
 #[test]
 fn objects_cannot_be_read_or_written() {
-    rejects("Dim o As Object\nGet #1, , o", LowerError::UnsupportedType);
-    rejects("Dim o As Object\nPut #1, , o", LowerError::UnsupportedType);
+    rejects("Dim o As Object\nGet #1, , o", LowerErrorKind::UnsupportedType);
+    rejects("Dim o As Object\nPut #1, , o", LowerErrorKind::UnsupportedType);
 }
 
 not_implemented!(put_literal, "temporary copy of an expression", "Put #1, , 5");
@@ -337,7 +338,7 @@ fn get_into_parameters() {
 
 #[test]
 fn an_item_list_statement_rejects_a_whole_array() {
-    rejects("Dim a(3) As Long\nPrint #1, a", LowerError::UnsupportedType);
+    rejects("Dim a(3) As Long\nPrint #1, a", LowerErrorKind::UnsupportedType);
 }
 
 not_implemented!(number_from_a_call, "call's string or Variant result", "Close #Len(Chr$(65))");

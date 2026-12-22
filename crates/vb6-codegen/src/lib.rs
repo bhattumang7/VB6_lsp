@@ -49,7 +49,7 @@ pub use heap::{HeapContext, NIL};
 pub use lower::{
     lower_module_in_project,
     lower_proc, lower_proc_with_classes, lower_module, lower_module_with_classes,
-    FrameInfo, FrameVariable, LineLabel, LowerError, ModuleCode, ProcCode, TemporaryKind, TemporaryList,
+    FrameInfo, FrameVariable, LineLabel, LowerError, LowerErrorKind, ModuleCode, ProcCode, TemporaryKind, TemporaryList,
     ProcedureFrame, ModuleData, ModuleVariable, StaticData, StaticVariable,
 };
 pub use node::{NodeArena, NodeRef, RawNode};

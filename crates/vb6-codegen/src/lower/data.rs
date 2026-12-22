@@ -4,13 +4,14 @@ use vb6_sema::sema::{ArrayBound, BoundModule, BoundTypeDecl, BoundVar, VbaType};
 
 use crate::module_data::{layout_module_data, DataItem, DataKind, LayoutError};
 
-use super::LowerError;
+use super::project::{named_type, NamedType};
+use super::{LowerError, LowerErrorKind};
 
-impl From<LayoutError> for LowerError {
+impl From<LayoutError> for LowerErrorKind {
     fn from(error: LayoutError) -> Self {
         match error {
-            LayoutError::TooLarge => LowerError::DataTooLarge,
-            LayoutError::Empty => LowerError::UnsupportedType,
+            LayoutError::TooLarge => LowerErrorKind::DataTooLarge,
+            LayoutError::Empty => LowerErrorKind::UnsupportedType,
         }
     }
 }
@@ -52,21 +53,29 @@ pub struct StaticData {
 }
 
 /// Lay out the module-level variables.
-pub(super) fn module_data(module: &BoundModule) -> Result<ModuleData, LowerError> {
+pub(super) fn module_data<'m>(
+    module: &'m BoundModule,
+    project: &[Option<&'m BoundModule>],
+) -> Result<ModuleData, LowerError> {
     let mut indices = Vec::new();
     let mut items = Vec::new();
     for (var_idx, var) in module.module_vars.iter().enumerate() {
         if !var.is_const {
             // A standard module cannot declare `WithEvents`.
             if var.with_events {
-                return Err(LowerError::UnsupportedNode);
+                return Err(LowerErrorKind::UnsupportedNode.at(var.name_span));
             }
             indices.push(var_idx);
-            let kind = variable_kind(module, var)?;
+            let kind = variable_kind(module, project, var).map_err(|e| e.at(var.name_span))?;
             items.push(DataItem { kind, is_public: var.is_public });
         }
     }
-    let layout = layout_module_data(&items)?;
+    let layout = layout_module_data(&items).map_err(|error| {
+        // The variable at fault is the first whose addition cannot be laid out.
+        let at_fault = (1..=items.len()).find(|&n| layout_module_data(&items[..n]).is_err());
+        let kind = LowerErrorKind::from(error);
+        at_fault.map_or(kind.into(), |n| kind.at(module.module_vars[indices[n - 1]].name_span))
+    })?;
     let variables = layout
         .placements
         .iter()
@@ -84,18 +93,20 @@ pub(super) fn module_data(module: &BoundModule) -> Result<ModuleData, LowerError
 }
 
 /// The storage kind of a `Dim`/`Static` declaration.
-pub(super) fn variable_kind(
-    module: &BoundModule,
+pub(super) fn variable_kind<'m>(
+    module: &'m BoundModule,
+    project: &[Option<&'m BoundModule>],
     var: &BoundVar,
-) -> Result<DataKind, LowerError> {
+) -> Result<DataKind, LowerErrorKind> {
     if var.unevaluated {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
-    Kinds { module }.of_declared(&var.vba_type, var.fixed_string_len, var.array_dims)
+    Kinds { module, project }.of_declared(&var.vba_type, var.fixed_string_len, var.array_dims)
 }
 
 struct Kinds<'a> {
     module: &'a BoundModule,
+    project: &'a [Option<&'a BoundModule>],
 }
 
 impl Kinds<'_> {
@@ -106,7 +117,7 @@ impl Kinds<'_> {
         ty: &VbaType,
         fixed_len: Option<u16>,
         dimensions: Option<u16>,
-    ) -> Result<DataKind, LowerError> {
+    ) -> Result<DataKind, LowerErrorKind> {
         match ty {
             VbaType::Array(element) => Ok(match dimensions {
                 Some(dimensions) => DataKind::FixedArray {
@@ -124,8 +135,8 @@ impl Kinds<'_> {
         &self,
         ty: &VbaType,
         fixed_len: Option<u16>,
-        open: &mut Vec<u32>,
-    ) -> Result<DataKind, LowerError> {
+        open: &mut Vec<*const BoundTypeDecl>,
+    ) -> Result<DataKind, LowerErrorKind> {
         Ok(match ty {
             VbaType::Byte => DataKind::Byte,
             VbaType::Boolean => DataKind::Boolean,
@@ -140,25 +151,28 @@ impl Kinds<'_> {
             VbaType::Variant => DataKind::Variant,
             VbaType::Object => DataKind::Object,
             VbaType::Array(_) => DataKind::DynamicArray,
-            VbaType::Any => return Err(LowerError::UnsupportedType),
+            VbaType::Any => return Err(LowerErrorKind::UnsupportedType),
             VbaType::UserDefined(sym) => return self.of_named(*sym, open),
         })
     }
 
-    fn of_named(&self, sym: u32, open: &mut Vec<u32>) -> Result<DataKind, LowerError> {
+    fn of_named(
+        &self,
+        sym: u32,
+        open: &mut Vec<*const BoundTypeDecl>,
+    ) -> Result<DataKind, LowerErrorKind> {
         if self.module.class_field_info.contains_key(&sym) {
             return Ok(DataKind::Object);
         }
-        if self.module.enum_decls.iter().any(|decl| decl.sym_id == sym) {
+        let NamedType::Record { home, decl } = named_type(self.module, self.project, sym)? else {
             return Ok(DataKind::Long);
+        };
+        if open.contains(&std::ptr::from_ref(decl)) {
+            return Err(LowerErrorKind::UnsupportedType);
         }
-        let decl = self.module.type_decls.iter().find(|decl| decl.sym_id == sym);
-        let decl = decl.ok_or(LowerError::Unresolved)?;
-        if open.contains(&sym) {
-            return Err(LowerError::UnsupportedType);
-        }
-        open.push(sym);
-        let record = self.of_record(decl, open);
+        open.push(decl);
+        // The members' type names are those of the declaring module.
+        let record = Kinds { module: home, project: self.project }.of_record(decl, open);
         open.pop();
         record
     }
@@ -166,12 +180,12 @@ impl Kinds<'_> {
     fn of_record(
         &self,
         decl: &BoundTypeDecl,
-        open: &mut Vec<u32>,
-    ) -> Result<DataKind, LowerError> {
+        open: &mut Vec<*const BoundTypeDecl>,
+    ) -> Result<DataKind, LowerErrorKind> {
         let mut members = Vec::with_capacity(decl.members.len());
         for member in &decl.members {
             if member.unevaluated {
-                return Err(LowerError::UnsupportedNode);
+                return Err(LowerErrorKind::UnsupportedNode);
             }
             let kind = match &member.vba_type {
                 VbaType::Array(element) => match &member.array_bounds {
@@ -190,7 +204,7 @@ impl Kinds<'_> {
 }
 
 /// Elements of a fixed-size array.
-fn element_count(bounds: &[ArrayBound]) -> Result<u32, LowerError> {
+fn element_count(bounds: &[ArrayBound]) -> Result<u32, LowerErrorKind> {
     bounds.iter().try_fold(1u32, |count, bound| {
         bound
             .upper
@@ -198,6 +212,6 @@ fn element_count(bounds: &[ArrayBound]) -> Result<u32, LowerError> {
             .and_then(|extent| extent.checked_add(1))
             .and_then(|extent| u32::try_from(extent).ok())
             .and_then(|extent| count.checked_mul(extent))
-            .ok_or(LowerError::DataTooLarge)
+            .ok_or(LowerErrorKind::DataTooLarge)
     })
 }

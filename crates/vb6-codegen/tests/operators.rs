@@ -4,7 +4,7 @@
 mod common;
 
 use common::{bytes, lower};
-use vb6_codegen::LowerError;
+use vb6_codegen::LowerErrorKind;
 
 #[track_caller]
 fn check(body: &str, code: &str) {
@@ -13,7 +13,7 @@ fn check(body: &str, code: &str) {
 }
 
 #[track_caller]
-fn refused(body: &str, error: LowerError) {
+fn refused(body: &str, error: LowerErrorKind) {
     let result = lower(&format!("Sub S()\n{body}\nEnd Sub\n")).result;
     assert_eq!(result.expect_err("refused"), error, "{body}");
 }
@@ -86,18 +86,18 @@ fn a_string_divided_whole_by_a_boolean_is_computed_in_long() {
 
 #[test]
 fn operators_that_need_a_temporary_or_an_object_are_refused() {
-    refused("Dim a, b, c\nc = a + b", LowerError::UnsupportedNode);
-    refused("Dim a, c\nc = a & \"x\"", LowerError::UnsupportedNode);
-    refused("Dim a, b\nDim r As Boolean\nr = a = b", LowerError::UnsupportedNode);
-    refused("Dim o As Object\nDim l As Long\nl = o + 1", LowerError::UnsupportedType);
+    refused("Dim a, b, c\nc = a + b", LowerErrorKind::UnsupportedNode);
+    refused("Dim a, c\nc = a & \"x\"", LowerErrorKind::UnsupportedNode);
+    refused("Dim a, b\nDim r As Boolean\nr = a = b", LowerErrorKind::UnsupportedNode);
+    refused("Dim o As Object\nDim l As Long\nl = o + 1", LowerErrorKind::UnsupportedType);
 }
 
 #[test]
 fn negations_that_convert_or_fold_are_refused() {
-    refused("Dim x As Double\nx = -1.5", LowerError::UnsupportedType);
-    refused("Dim s As String\ns = -s", LowerError::UnsupportedType);
-    refused("Dim y As Byte\ny = -y", LowerError::UnsupportedType);
-    refused("Dim x As Double\nx = Not x", LowerError::UnsupportedType);
+    refused("Dim x As Double\nx = -1.5", LowerErrorKind::UnsupportedType);
+    refused("Dim s As String\ns = -s", LowerErrorKind::UnsupportedType);
+    refused("Dim y As Byte\ny = -y", LowerErrorKind::UnsupportedType);
+    refused("Dim x As Double\nx = Not x", LowerErrorKind::UnsupportedType);
 }
 
 // A `Boolean` or a date joined with a `String` is a `Variant`: the operands are
@@ -175,20 +175,20 @@ fn every_type_of_variable_is_made_a_variant_in_its_own_way() {
 #[test]
 fn variant_joins_without_an_implemented_form_are_refused() {
     // Another destination than a `String` variable.
-    refused("Dim v, b As Boolean\nv = b & \"x\"", LowerError::UnsupportedNode);
-    refused("Dim l As Long, b As Boolean\nl = b & \"x\"", LowerError::UnsupportedNode);
+    refused("Dim v, b As Boolean\nv = b & \"x\"", LowerErrorKind::UnsupportedNode);
+    refused("Dim l As Long, b As Boolean\nl = b & \"x\"", LowerErrorKind::UnsupportedNode);
     // Two constants.
-    refused("Dim s As String\ns = True & \"x\"", LowerError::UnsupportedNode);
+    refused("Dim s As String\ns = True & \"x\"", LowerErrorKind::UnsupportedNode);
     // An operand that is neither a constant, a variable nor a join.
     refused(
         "Dim s As String, b As Boolean\ns = s & s & b",
-        LowerError::UnsupportedNode,
+        LowerErrorKind::UnsupportedNode,
     );
-    refused("Dim b As Boolean\nCall T(b & \"x\")", LowerError::UnsupportedNode);
+    refused("Dim b As Boolean\nCall T(b & \"x\")", LowerErrorKind::UnsupportedNode);
 }
 
 #[test]
 fn an_array_of_fixed_length_strings_is_not_laid_out_as_one_string() {
-    refused("Dim a(1) As String * 5", LowerError::UnsupportedType);
-    refused("Dim a() As String * 5", LowerError::UnsupportedType);
+    refused("Dim a(1) As String * 5", LowerErrorKind::UnsupportedType);
+    refused("Dim a() As String * 5", LowerErrorKind::UnsupportedType);
 }

@@ -4,7 +4,7 @@
 mod common;
 
 use common::{bytes, lower};
-use vb6_codegen::{LowerError, ProcedureFrame, TemporaryKind, TemporaryList};
+use vb6_codegen::{LowerErrorKind, ProcedureFrame, TemporaryKind, TemporaryList};
 
 fn list(kind: TemporaryKind, held: bool, offsets: &[i16]) -> TemporaryList {
     TemporaryList { kind, held, offsets: offsets.to_vec() }
@@ -20,7 +20,7 @@ fn compiled(body: &str) -> (Vec<u8>, i16, Vec<TemporaryList>) {
     (module.procs[0].code.to_vec(), info.frame_low, info.temporaries.clone())
 }
 
-fn refused(source: &str) -> LowerError {
+fn refused(source: &str) -> LowerErrorKind {
     lower(source).result.expect_err("refused")
 }
 
@@ -139,7 +139,7 @@ fn a_by_reference_counter_pushes_the_address_it_holds() {
 fn a_string_or_boolean_cannot_count() {
     for ty in ["String", "Boolean", "Object"] {
         let source = format!("Sub S()\nDim i As {ty}\nFor i = 1 To 2\nNext\nEnd Sub\n");
-        assert_eq!(refused(&source), LowerError::UnsupportedType, "{ty}");
+        assert_eq!(refused(&source), LowerErrorKind::UnsupportedType, "{ty}");
     }
 }
 
@@ -174,6 +174,6 @@ fn a_module_level_variant_as_start_and_limit() {
 fn a_byref_variant_as_a_for_value_is_refused() {
     assert_eq!(
         refused("Sub S(a)\nDim i\nFor i = a To 2\nNext\nEnd Sub\n"),
-        LowerError::UnsupportedNode
+        LowerErrorKind::UnsupportedNode
     );
 }

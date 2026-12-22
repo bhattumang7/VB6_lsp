@@ -258,6 +258,8 @@ struct Binder<'a> {
     /// mutability for the same reason as `class_field_info`). See
     /// `BoundModule::class_member_slots`.
     class_member_slots: std::cell::RefCell<HashMap<u32, ResolvedClassMember>>,
+    /// See `BoundModule::project_types`.
+    project_types: HashMap<u32, Option<(usize, ExternalDecl)>>,
 
     procs:       Vec<BoundProc>,
     /// Parameter `ArgList` node per proc (aligned with `procs`), kept so the
@@ -345,6 +347,7 @@ impl<'a> Binder<'a> {
             known_classes,
             class_field_info: std::cell::RefCell::new(HashMap::new()),
             class_member_slots: std::cell::RefCell::new(HashMap::new()),
+            project_types: HashMap::new(),
             procs:       Vec::new(),
             proc_param_nodes: Vec::new(),
             proc_ret_nodes: Vec::new(),
@@ -396,9 +399,11 @@ impl<'a> Binder<'a> {
             builtins:    self.builtins,
             diagnostics:     self.diagnostics,
             option_explicit: self.option_explicit,
+            node_spans:      self.spans.clone(),
             option_compare: self.option_compare,
             class_field_info: self.class_field_info.into_inner(),
             class_member_slots: self.class_member_slots.into_inner(),
+            project_types: self.project_types,
             decl_types: self.decl_types,
             vb_name: self.vb_name,
             predeclared_id: self.predeclared_id,
@@ -2200,8 +2205,13 @@ impl<'a> Binder<'a> {
             self.resolutions.get(&base_id.0),
             Some(NameResolution::Module(_) | NameResolution::Project)
         );
+        // A field of another module's record is known only to the project.
+        let field = matches!(
+            self.resolutions.get(&id.0),
+            Some(NameResolution::External { decl: ExternalDecl::TypeMember { .. }, .. })
+        );
         let ty = match self.sem_types.get(&id.0) {
-            Some(SemType::Value(ty)) if qualified => ty.clone(),
+            Some(SemType::Value(ty)) if qualified || field => ty.clone(),
             _ => self.resolve_member_type(id, base_id, member_sym),
         };
         self.types.insert(id.0, ty);
@@ -2513,6 +2523,9 @@ impl<'a> Binder<'a> {
                 if !last.is_empty() {
                     let tn = TypeName { qualifier: Some(first), name: last };
                     let r = project.resolve_type_decl(module, &tn);
+                    if let Some(ExprNode::NameRef { sym, .. }) = child.map(|c| self.arena.get(c)) {
+                        self.record_project_type(*sym, &r);
+                    }
                     if r != NameResolution::Unresolved {
                         self.resolutions.insert(tail_id.0, r);
                     }
@@ -2520,10 +2533,21 @@ impl<'a> Binder<'a> {
             }
             None => {
                 let r = project.resolve_type_decl(module, &TypeName { qualifier: None, name: first });
+                self.record_project_type(name_sym, &r);
                 if r != NameResolution::Unresolved {
                     self.resolutions.insert(id.0, r);
                 }
             }
+        }
+    }
+
+    /// Note which declaration the type name `sym` stands for. A name written
+    /// for two different declarations (`A.T` and `B.T`) stands for neither.
+    fn record_project_type(&mut self, sym: u32, resolution: &NameResolution) {
+        let NameResolution::External { module, decl } = *resolution else { return };
+        let entry = self.project_types.entry(sym).or_insert(Some((module, decl)));
+        if *entry != Some((module, decl)) {
+            *entry = None;
         }
     }
 

@@ -1,8 +1,10 @@
 //! Calls to procedures of other standard modules and access to their variables.
 
 use vb6_codegen::{
-    lower_module, lower_module_in_project, Constant, ConstantUse, LowerError, ModuleCode, ProcCode,
+    lower_module, lower_module_in_project, Constant, ConstantUse, LowerErrorKind,
+    ModuleCode, ProcCode, ProcedureFrame,
 };
+use vb6_codegen::module_data::DataKind;
 use vb6_sema::frontend::ast::{ExprArena, NodeId, NodeSpans, ProcKind};
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
@@ -78,15 +80,53 @@ impl Scope<'_> {
     }
 }
 
+impl Scope<'_> {
+    /// The `Type` or `Enum` a name stands for: the module's own before the
+    /// public ones of the others.
+    fn type_decl(&self, from: usize, ty: &TypeName) -> Option<(usize, ExternalDecl)> {
+        let found = |module: usize| {
+            let source = &self.0[module];
+            let visible = |public: bool| public || module == from;
+            let record = source
+                .bound
+                .type_decls
+                .iter()
+                .position(|t| visible(t.is_public) && source.named(t.sym_id, &ty.name))
+                .map(ExternalDecl::Type);
+            record
+                .or_else(|| {
+                    let enums = &source.bound.enum_decls;
+                    enums
+                        .iter()
+                        .position(|e| visible(e.is_public) && source.named(e.sym_id, &ty.name))
+                        .map(ExternalDecl::Enum)
+                })
+                .map(|decl| (module, decl))
+        };
+        match &ty.qualifier {
+            Some(name) => found(self.0.iter().position(|s| s.name.eq_ignore_ascii_case(name))?),
+            None => found(from).or_else(|| (0..self.0.len()).find_map(found)),
+        }
+    }
+}
+
 impl ProjectScope for Scope<'_> {
-    fn sem_of_type_name(&self, _: usize, ty: &TypeName) -> SemType {
-        SemType::Unknown(ty.name.clone())
+    fn sem_of_type_name(&self, from: usize, ty: &TypeName) -> SemType {
+        match self.type_decl(from, ty) {
+            Some((module, ExternalDecl::Type(idx))) => SemType::Udt { module, idx },
+            _ => SemType::Unknown(ty.name.clone()),
+        }
     }
-    fn resolve_type_decl(&self, _: usize, _: &TypeName) -> NameResolution {
-        NameResolution::Unresolved
+    fn resolve_type_decl(&self, from: usize, ty: &TypeName) -> NameResolution {
+        self.type_decl(from, ty).map_or(NameResolution::Unresolved, |(module, decl)| {
+            NameResolution::External { module, decl }
+        })
     }
-    fn resolve_qualifier(&self, _: usize, _: &str) -> NameResolution {
-        NameResolution::Unresolved
+    fn resolve_qualifier(&self, _: usize, qualifier: &str) -> NameResolution {
+        self.0
+            .iter()
+            .position(|s| s.name.eq_ignore_ascii_case(qualifier))
+            .map_or(NameResolution::Unresolved, NameResolution::Module)
     }
     fn type_name(&self, _: &SemType) -> String {
         String::new()
@@ -131,6 +171,22 @@ impl ProjectScope for Scope<'_> {
                 };
                 found.map_or(MemberLookup::NoSuchMember, MemberLookup::Found)
             }
+            SemType::Udt { module, idx } => {
+                let source = &self.0[*module];
+                let members = &source.bound.type_decls[*idx].members;
+                let Some(member_idx) = members.iter().position(|m| source.named(m.sym_id, name))
+                else {
+                    return MemberLookup::NoSuchMember;
+                };
+                MemberLookup::Found(MemberHit {
+                    resolution: NameResolution::External {
+                        module: *module,
+                        decl: ExternalDecl::TypeMember { type_idx: *idx, member_idx },
+                    },
+                    sem: sem(&members[member_idx].vba_type),
+                    callable: None,
+                })
+            }
             _ => MemberLookup::NoSuchMember,
         }
     }
@@ -140,7 +196,7 @@ impl ProjectScope for Scope<'_> {
 }
 
 /// Bind the modules against one another and lower module `index`.
-fn lower_in(sources: &[(&'static str, bool, &str)], index: usize) -> Result<ModuleCode, LowerError> {
+fn lower_in(sources: &[(&'static str, bool, &str)], index: usize) -> Result<ModuleCode, LowerErrorKind> {
     let modules: Vec<Source> =
         sources.iter().map(|&(name, standard, text)| Source::parse(name, standard, text)).collect();
     let scope = Scope(&modules);
@@ -152,10 +208,11 @@ fn lower_in(sources: &[(&'static str, bool, &str)], index: usize) -> Result<Modu
     let standard: Vec<Option<&BoundModule>> =
         modules.iter().zip(&bound).map(|(m, b)| m.standard.then_some(b)).collect();
     lower_module_in_project(&standard, index, &modules[index].arena, 0x0008)
+        .map_err(|error| error.kind)
 }
 
 /// The first of two standard modules is the one lowered.
-fn lower(main: &str, other: &str) -> Result<ModuleCode, LowerError> {
+fn lower(main: &str, other: &str) -> Result<ModuleCode, LowerErrorKind> {
     lower_in(&[("Main", true, main), ("Other", true, other)], 0)
 }
 
@@ -361,7 +418,7 @@ fn a_procedure_of_a_module_that_is_not_standard_is_not_called_directly() {
         ],
         0,
     );
-    assert_eq!(result, Err(LowerError::UnsupportedNode));
+    assert_eq!(result, Err(LowerErrorKind::UnsupportedNode));
 }
 
 #[test]
@@ -370,7 +427,7 @@ fn a_declare_of_another_module_is_not_lowered() {
         "Sub S()\nBeep\nEnd Sub\n",
         "Public Declare Sub Beep Lib \"kernel32\" ()\n",
     );
-    assert_eq!(result, Err(LowerError::UnsupportedNode));
+    assert_eq!(result, Err(LowerErrorKind::UnsupportedNode));
 }
 
 #[test]
@@ -380,7 +437,8 @@ fn a_module_lowered_alone_cannot_reach_another() {
     let m = &modules[0];
     let bound =
         bind_in_project(&m.ctx, &m.arena, &m.top, &m.spans, &m.visibility, 0, &Scope(&modules));
-    assert_eq!(lower_module(&bound, &m.arena, 0x0008), Err(LowerError::UnsupportedNode));
+    let kind = lower_module(&bound, &m.arena, 0x0008).map_err(|error| error.kind);
+    assert_eq!(kind, Err(LowerErrorKind::UnsupportedNode));
 }
 
 #[test]
@@ -398,4 +456,120 @@ fn an_object_variable_of_another_module_is_set_and_loaded() {
             &[(4, 0), (7, 0)],
         )]
     );
+}
+
+/// The record every test below uses, its members named after nothing in the
+/// module lowered.
+const RECORD: &str = "Public Type Rec\nCount As Integer\nTotal As Long\nEnd Type\n";
+
+const USE_LOCAL_RECORD: &str = concat!(
+    "Sub S()\n",
+    "Dim r As Rec\n",
+    "Dim n As Long\n",
+    "r.Total = 7\n",
+    "n = r.Total\n",
+    "r.Count = 2\n",
+    "End Sub\n",
+);
+
+#[test]
+fn a_local_of_another_modules_record_type_lowers_as_one_of_its_own() {
+    let own = lower_module_alone(&format!("{RECORD}{USE_LOCAL_RECORD}"));
+    let other = lower(USE_LOCAL_RECORD, RECORD).expect("lowers");
+    let qualified = lower(&USE_LOCAL_RECORD.replace("As Rec", "As Other.Rec"), RECORD)
+        .expect("lowers");
+    // `r.Total = 7`, `n = r.Total`, `r.Count = 2`.
+    let code = [
+        0xf5, 7, 0, 0, 0, 0x71, 0x78, 0xff, //
+        0x6c, 0x78, 0xff, 0x71, 0x70, 0xff, //
+        0xf4, 2, 0x70, 0x74, 0xff, //
+        0x14,
+    ];
+    let placed = |m: &ModuleCode| {
+        let ProcedureFrame::Laid(frame) = &m.frames[0] else { panic!("no frame") };
+        (frame.frame_low, frame.locals.iter().map(|l| l.offset).collect::<Vec<_>>())
+    };
+    for module in [&own, &other, &qualified] {
+        assert_eq!(module.procs, [proc(&code, &[])]);
+        assert_eq!(placed(module), (-144, vec![-140, -144]));
+    }
+}
+
+#[test]
+fn every_type_of_field_of_another_modules_record_lowers_as_one_of_its_own() {
+    // The code reading the field into a variable of its type; `None` where a
+    // record with such a field is refused, its own module's included.
+    let cases: [(&str, Option<&[u8]>); 11] = [
+        ("Byte", Some(&[0xfc, 0xe0, 0x78, 0xff, 0xfc, 0xf0, 0x76, 0xff, 0x14])),
+        ("Boolean", Some(&[0x6b, 0x78, 0xff, 0x70, 0x76, 0xff, 0x14])),
+        ("Integer", Some(&[0x6b, 0x78, 0xff, 0x70, 0x76, 0xff, 0x14])),
+        ("Long", Some(&[0x6c, 0x78, 0xff, 0x71, 0x74, 0xff, 0x14])),
+        ("Single", Some(&[0x6e, 0x78, 0xff, 0x73, 0x74, 0xff, 0x14])),
+        ("Double", Some(&[0x6f, 0x74, 0xff, 0x74, 0x6c, 0xff, 0x14])),
+        ("Currency", Some(&[0x6d, 0x74, 0xff, 0x72, 0x6c, 0xff, 0x14])),
+        ("Date", Some(&[0x6f, 0x74, 0xff, 0x74, 0x6c, 0xff, 0x14])),
+        ("String", Some(&[0x6c, 0x78, 0xff, 0x43, 0x74, 0xff, 0x14])),
+        ("Object", None),
+        ("Variant", None),
+    ];
+    for (ty, code) in cases {
+        let declared = format!("Public Type Rec\nF As {ty}\nEnd Type\n");
+        let used = format!("Sub S()\nDim r As Rec\nDim v As {ty}\nv = r.F\nEnd Sub\n");
+        let source = Source::parse("Main", true, &format!("{declared}{used}"));
+        let own = lower_module(&source.bound, &source.arena, 0x0008).map_err(|e| e.kind);
+        let other = lower(&used, &declared);
+        match code {
+            Some(code) => {
+                assert_eq!(own.expect(ty).procs, [proc(code, &[])], "{ty}");
+                assert_eq!(other.expect(ty).procs, [proc(code, &[])], "{ty}");
+            }
+            None => assert_eq!(other.err(), own.err(), "{ty}"),
+        }
+    }
+}
+
+#[test]
+fn a_module_variable_of_another_modules_record_or_enumeration_type_is_laid_out() {
+    let declared = concat!(
+        "Public Type Inner\nB As Byte\nD As Double\nEnd Type\n",
+        "Public Enum Colour\nRed\nEnd Enum\n",
+        "Public Type Outer\nI As Inner\nC As Colour\nEnd Type\n",
+    );
+    let used = "Dim o As Outer\nDim c As Colour\n";
+    let other = lower(used, declared).expect("lowers");
+    let own = lower_module_alone(&format!("{declared}{used}"));
+    let kinds: Vec<DataKind> = other.data.variables.iter().map(|v| v.kind.clone()).collect();
+    assert_eq!(
+        kinds,
+        [
+            DataKind::Record(vec![
+                DataKind::Record(vec![DataKind::Byte, DataKind::Double]),
+                DataKind::Long,
+            ]),
+            DataKind::Long,
+        ]
+    );
+    let placed = |m: &ModuleCode| -> Vec<(u16, DataKind)> {
+        m.data.variables.iter().map(|v| (v.offset, v.kind.clone())).collect()
+    };
+    assert_eq!(placed(&other), placed(&own));
+    assert_eq!(other.data.size, 24);
+}
+
+#[test]
+fn one_name_written_for_two_record_types_is_refused() {
+    let result = lower_in(
+        &[
+            ("Main", true, "Dim a As Other.Rec\nDim b As Third.Rec\n"),
+            ("Other", true, RECORD),
+            ("Third", true, RECORD),
+        ],
+        0,
+    );
+    assert_eq!(result.err(), Some(LowerErrorKind::UnsupportedNode));
+}
+
+fn lower_module_alone(text: &str) -> ModuleCode {
+    let source = Source::parse("Main", true, text);
+    lower_module(&source.bound, &source.arena, 0x0008).expect("lowers")
 }

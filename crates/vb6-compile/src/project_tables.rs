@@ -30,7 +30,9 @@ pub struct ProjectFacts {
     pub id: [u8; 16],
     /// The project option recorded in the table's flag word.
     pub table_option: bool,
+    /// The language of the project.
     pub lcid: u32,
+    /// The locale of the user building it, which the project's names are hashed with.
     pub second_lcid: u32,
 }
 

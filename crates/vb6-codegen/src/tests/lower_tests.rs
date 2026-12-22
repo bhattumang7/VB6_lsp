@@ -8,7 +8,7 @@ use vb6_syntax::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, ProcKind
 use vb6_syntax::frontend::token::{Span, TypeSuffix};
 use vb6_syntax::support::arena::NodeId;
 
-use super::{lower_proc, lower_proc_with_classes, LowerError};
+use super::{lower_proc, lower_proc_with_classes, LowerErrorKind};
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -184,9 +184,9 @@ fn lower_ok(module: &BoundModule, ea: &ExprArena) -> Vec<u8> {
 fn lower_with_known_classes(
     module: &BoundModule,
     ea: &ExprArena,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Vec<u8>, LowerErrorKind> {
     let known_classes: HashMap<String, ExternalClass> = HashMap::new();
-    lower_proc_with_classes(module, 0, ea, 0x0008, &known_classes)
+    lower_proc_with_classes(module, 0, ea, 0x0008, &known_classes).map_err(|error| error.kind)
 }
 
 fn lower_classes_ok(module: &BoundModule, ea: &ExprArena) -> Vec<u8> {
@@ -283,7 +283,7 @@ fn lower_set_into_object(
     locals: Vec<BoundVar>,
     classes: &[u32],
     source: SetSource,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Vec<u8>, LowerErrorKind> {
     let mut ea = ExprArena::new();
     let o = name_ref(&mut ea, 0);
     let mut resolutions = vec![(o, local(0))];
@@ -724,7 +724,7 @@ fn set_new_class_exact_bytes() {
 fn set_new_of_mismatched_class_is_gated() {
     // `o` is declared As class 100, not 200.
     let err = lower_set_into_object(vec![udt_var(0, 100)], &[100, 200], SetSource::New(200));
-    assert!(matches!(err, Err(LowerError::UnsupportedType)));
+    assert!(matches!(err, Err(LowerErrorKind::UnsupportedType)));
 }
 
 #[test]
@@ -840,7 +840,7 @@ fn class_property_let_string_exact_bytes() {
 // ── Project-level resolutions are not lowered ─────────────────────────────────
 
 /// `r = a` and `a = 1` where `a` resolves to `res`, with `r` an ordinary Long.
-fn lower_with_project_level(res: NameResolution) -> (Result<Vec<u8>, LowerError>, Result<Vec<u8>, LowerError>) {
+fn lower_with_project_level(res: NameResolution) -> (Result<Vec<u8>, LowerErrorKind>, Result<Vec<u8>, LowerErrorKind>) {
     let mut results = Vec::new();
     for read in [true, false] {
         let mut ea = ExprArena::new();
@@ -857,7 +857,7 @@ fn lower_with_project_level(res: NameResolution) -> (Result<Vec<u8>, LowerError>
             resolutions,
             ..BoundModule::default()
         };
-        results.push(lower_proc(&module, 0, &ea, 0x0008));
+        results.push(lower_proc(&module, 0, &ea, 0x0008).map_err(|error| error.kind));
     }
     let write = results.pop().unwrap();
     let read = results.pop().unwrap();
@@ -878,8 +878,8 @@ fn project_level_resolutions_are_unsupported_nodes() {
     ];
     for res in kinds {
         let (read, write) = lower_with_project_level(res.clone());
-        assert_eq!(read, Err(LowerError::UnsupportedNode), "read of {res:?}");
-        assert_eq!(write, Err(LowerError::UnsupportedNode), "write of {res:?}");
+        assert_eq!(read, Err(LowerErrorKind::UnsupportedNode), "read of {res:?}");
+        assert_eq!(write, Err(LowerErrorKind::UnsupportedNode), "write of {res:?}");
     }
 }
 
@@ -887,10 +887,10 @@ fn project_level_resolutions_are_unsupported_nodes() {
 fn unresolved_and_cross_module_variable_stay_unresolved() {
     use vb6_sema::sema::ExternalDecl;
     let (read, write) = lower_with_project_level(NameResolution::Unresolved);
-    assert_eq!(read, Err(LowerError::Unresolved));
-    assert_eq!(write, Err(LowerError::Unresolved));
+    assert_eq!(read, Err(LowerErrorKind::Unresolved));
+    assert_eq!(write, Err(LowerErrorKind::Unresolved));
     let (read, write) =
         lower_with_project_level(NameResolution::External { module: 1, decl: ExternalDecl::Var(0) });
-    assert_eq!(read, Err(LowerError::Unresolved));
-    assert_eq!(write, Err(LowerError::Unresolved));
+    assert_eq!(read, Err(LowerErrorKind::Unresolved));
+    assert_eq!(write, Err(LowerErrorKind::Unresolved));
 }

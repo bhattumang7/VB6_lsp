@@ -21,7 +21,7 @@ use vb6_sema::sema::{
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::scope::{Declarations, StandardModules};
-use crate::variable::{Declared, KindError, Kinds};
+use crate::variable::{Declared, KindError, Kinds, NamedTypes, TypedModule};
 use crate::{
     order_locals, procedure_stub, ConstantEntry, ConstantTable, LineNumber, ModuleDataRecords,
     ModuleEntry, ModuleOption, ModuleStatics, Procedure, ProcedureError, ProcedureKind, ProjectFacts,
@@ -82,6 +82,9 @@ pub enum Unsupported {
     VariableType { module: String, vba_type: VbaType },
     /// A fixed-size array whose elements take more than the language allows.
     ArrayTooLarge { module: String },
+    /// One name standing for different types in one module, by being written with and without a
+    /// qualifier: the declarations are not told apart.
+    TypeName { module: String, name: String },
     /// A module naming a `Type` or `Enum` of a module listed after it: the order the two then
     /// take in the program is not implemented.
     ModuleOrder { module: String },
@@ -183,14 +186,20 @@ pub fn compile_project(
 ) -> Result<Vec<u8>, CompileError> {
     let code_page = project.code_page;
     let code_page_id = project.code_page_id;
-    let locale = project.facts.lcid;
+    let locale = project.facts.second_lcid;
     let names = project
         .modules
         .iter()
         .map(|module| encode(module.name, code_page))
         .collect::<Result<Vec<_>, _>>()?;
     let (project_name, _) = code_page.decode_without_bom_handling(&project.facts.name);
-    let bound = bind_modules(&project_name, &project.modules)?;
+    let (bound, named) = bind_modules(&project_name, &project.modules)?;
+    let typed: Vec<TypedModule> = bound
+        .iter()
+        .zip(&project.modules)
+        .zip(&named)
+        .map(|((bound, module), named)| TypedModule { bound, context: module.context, named })
+        .collect();
 
     let mut builder = ObjectBuilder::new(RUNTIME_LIBRARY);
     builder.set_code_page(code_page);
@@ -234,9 +243,8 @@ pub fn compile_project(
             code_page_id,
             locale,
         };
-        let bound = &bound[usize::from(index)];
         let (entry, output) =
-            compile_module(&mut builder, &mut shared, module, bound, &lowered, &place)?;
+            compile_module(&mut builder, &mut shared, module, &typed, &lowered, &place)?;
         entries.push(entry);
         outputs.push(output);
     }
@@ -264,7 +272,7 @@ pub fn compile_project(
 fn bind_modules(
     project_name: &str,
     modules: &[ModuleSource],
-) -> Result<Vec<BoundModule>, CompileError> {
+) -> Result<(Vec<BoundModule>, Vec<NamedTypes>), CompileError> {
     let declarations = modules
         .iter()
         .map(|m| Declarations {
@@ -277,6 +285,8 @@ fn bind_modules(
         project_name,
         modules: declarations,
         forward_types: Default::default(),
+        named_types: std::cell::RefCell::new(vec![NamedTypes::new(); modules.len()]),
+        ambiguous_types: Default::default(),
     };
     let bound = modules
         .iter()
@@ -296,7 +306,11 @@ fn bind_modules(
         let module = modules[index].name.to_owned();
         return Err(Unsupported::ModuleOrder { module }.into());
     }
-    Ok(bound)
+    if let Some((index, name)) = scope.ambiguous_types.borrow().first() {
+        let (module, name) = (modules[*index].name.to_owned(), name.clone());
+        return Err(Unsupported::TypeName { module, name }.into());
+    }
+    Ok((bound, scope.named_types.into_inner()))
 }
 
 /// A module's code and the places it has in the object file.
@@ -334,11 +348,13 @@ fn compile_module(
     builder: &mut ObjectBuilder,
     shared: &mut Shared,
     source: &ModuleSource,
-    bound: &BoundModule,
+    typed: &[TypedModule],
     modules: &[Laid],
     place: &Place,
 ) -> Result<(ModuleEntry, ModuleOutput), CompileError> {
     let module = || source.name.to_owned();
+    let index = usize::from(place.index);
+    let bound = typed[index].bound;
     if bound.procs.iter().any(|proc| proc.body == u32::MAX) {
         return Err(Unsupported::Declare { module: module() }.into());
     }
@@ -356,7 +372,7 @@ fn compile_module(
         CompareMode::Text => (COMPARES_TEXT, ModuleOption::TextCompare),
         CompareMode::Database => (COMPARES_DATABASE, ModuleOption::DatabaseCompare),
     };
-    let mut kinds = Kinds { module: bound, arenas: &mut shared.arenas, tables: &mut shared.data };
+    let mut kinds = Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     kinds.declare_types().map_err(|(error, name)| {
         kind_error(source, error, &VbaType::UserDefined(name))
     })?;
@@ -368,13 +384,14 @@ fn compile_module(
         })
         .collect::<Result<Vec<_>, ProcedureError>>()?;
 
-    let mut kinds = Kinds { module: bound, arenas: &mut shared.arenas, tables: &mut shared.data };
+    let mut kinds =
+        Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let variables = variables(source, bound, code, &mut kinds)?;
     let data = shared.data.intern(&mut shared.arenas, code.data.size, &variables)?;
     let statics = match own.statics {
         Some(storage) => {
-            let mut kinds =
-                Kinds { module: bound, arenas: &mut shared.arenas, tables: &mut shared.data };
+            let (arenas, tables) = (&mut shared.arenas, &mut shared.data);
+            let mut kinds = Kinds { modules: typed, index, arenas, tables };
             let variables = static_variables(source, bound, code, &mut kinds)?;
             let data = shared.data.intern(&mut shared.arenas, code.statics.size, &variables)?;
             Some(ModuleStatics { data, storage })

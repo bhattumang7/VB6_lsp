@@ -1,7 +1,12 @@
 //! What releasing a variable takes, from how it is declared.
 
+use std::collections::HashMap;
+
 use vb6_image::Arenas;
-use vb6_sema::sema::{ArrayBound, BoundModule, BoundTypeDecl, BoundTypeMember, VbaType};
+use vb6_sema::frontend::scanner::ScannerContext;
+use vb6_sema::sema::{
+    ArrayBound, BoundModule, BoundTypeDecl, BoundTypeMember, ExternalDecl, VbaType,
+};
 
 use crate::procedure::ReleaseTable;
 use crate::{ArrayType, ModuleDataRecords, RecordType, Slot, SlotKind};
@@ -53,9 +58,23 @@ impl Extent {
     }
 }
 
+/// The `Type` and `Enum` declarations a module's type names stand for, by lower-case name: the
+/// declaring module and the declaration.
+pub(crate) type NamedTypes = HashMap<String, (usize, ExternalDecl)>;
+
+/// One module as the types of its declarations are found.
+pub(crate) struct TypedModule<'a> {
+    pub bound: &'a BoundModule,
+    /// The symbols of `bound` are those of this scanner.
+    pub context: &'a ScannerContext,
+    pub named: &'a NamedTypes,
+}
+
 /// Describes the variables of one module; record layouts go into the project's descriptions.
 pub(crate) struct Kinds<'a> {
-    pub module: &'a BoundModule,
+    pub modules: &'a [TypedModule<'a>],
+    /// The module whose variables are described.
+    pub index: usize,
     pub arenas: &'a mut Arenas,
     pub tables: &'a mut ModuleDataRecords,
 }
@@ -65,30 +84,33 @@ impl Kinds<'_> {
         match declared.vba_type {
             VbaType::Array(element) => match declared.dimensions {
                 None => {
-                    let element = self.scalar(element, declared.fixed_length, &mut Vec::new())?.0;
-                    Ok(dynamic_array(element))
+                    let element =
+                        self.scalar(self.index, element, declared.fixed_length, &mut Vec::new())?;
+                    Ok(dynamic_array(element.0))
                 }
                 Some(_) => Ok(fixed_array(element, declared.fixed_length, declared.bounds)?.0),
             },
             other => match declared.fixed_length {
                 Some(length) if length > LONGEST_PLAIN_FIXED_STRING => Err(KindError::Unsupported),
                 Some(_) => Ok(SlotKind::Plain),
-                None => Ok(match self.scalar(other, None, &mut Vec::new())?.0 {
+                None => Ok(match self.scalar(self.index, other, None, &mut Vec::new())?.0 {
                     // Outside a record a number needs nothing.
-                    SlotKind::Number { .. } => SlotKind::Plain,
+                    SlotKind::Number { .. } | SlotKind::Enumeration => SlotKind::Plain,
                     kind => kind,
                 }),
             },
         }
     }
 
-    /// The kind and extent of a value that is not an array, as a record member or array element.
-    /// `open` holds the records being described: one cannot contain itself.
+    /// The kind and extent of a value that is not an array, as a record member or array element,
+    /// its type written in module `from`. `open` holds the records being described: one cannot
+    /// contain itself.
     fn scalar(
         &mut self,
+        from: usize,
         vba_type: &VbaType,
         fixed_length: Option<u16>,
-        open: &mut Vec<u32>,
+        open: &mut Vec<(usize, usize)>,
     ) -> Result<(SlotKind, Extent), KindError> {
         if let Some(length) = fixed_length {
             // Two bytes a character in memory, one once converted.
@@ -107,16 +129,22 @@ impl Kinds<'_> {
             VbaType::Object => pointer(SlotKind::Object),
             VbaType::Variant => (SlotKind::Variant, Extent::same(16)),
             VbaType::UserDefined(name) => {
-                let module = self.module;
-                if module.class_field_info.contains_key(name) {
+                let modules = self.modules;
+                let written = &modules[from];
+                if written.bound.class_field_info.contains_key(name) {
                     pointer(SlotKind::Object)
-                } else if module.enum_decls.iter().any(|e| e.sym_id == *name) {
-                    number(4)
                 } else {
-                    let record = module.type_decls.iter().find(|t| t.sym_id == *name);
-                    let record = record.ok_or(KindError::Unsupported)?;
-                    let (record, extent) = self.record(record, open)?;
-                    (SlotKind::Record(record), extent)
+                    let name = written.context.sym_name(*name as usize).to_lowercase();
+                    match written.named.get(&name) {
+                        Some((_, ExternalDecl::Enum(_))) => {
+                            (SlotKind::Enumeration, Extent::same(4))
+                        }
+                        Some(&(module, ExternalDecl::Type(record))) => {
+                            let (record, extent) = self.record(module, record, open)?;
+                            (SlotKind::Record(record), extent)
+                        }
+                        _ => return Err(KindError::Unsupported),
+                    }
                 }
             }
             VbaType::Decimal | VbaType::Any | VbaType::Array(_) => {
@@ -128,18 +156,19 @@ impl Kinds<'_> {
     /// The kind and extent of a record member.
     fn member(
         &mut self,
+        from: usize,
         member: &BoundTypeMember,
-        open: &mut Vec<u32>,
+        open: &mut Vec<(usize, usize)>,
     ) -> Result<(SlotKind, Extent), KindError> {
         if member.unevaluated {
             return Err(KindError::Unsupported);
         }
         let VbaType::Array(element) = &member.vba_type else {
-            return self.scalar(&member.vba_type, member.fixed_string_len, open);
+            return self.scalar(from, &member.vba_type, member.fixed_string_len, open);
         };
         match member.array_dims {
             None => {
-                let element = self.scalar(element, member.fixed_string_len, open)?.0;
+                let element = self.scalar(from, element, member.fixed_string_len, open)?.0;
                 Ok((dynamic_array(element), Extent::same(4)))
             }
             Some(_) => {
@@ -160,29 +189,31 @@ impl Kinds<'_> {
     /// Describes every record type the module declares, in order. Each has a layout, used or
     /// not. A failure names the type.
     pub(crate) fn declare_types(&mut self) -> Result<(), (KindError, u32)> {
-        let module = self.module;
-        for record in &module.type_decls {
-            self.record(record, &mut Vec::new()).map_err(|error| (error, record.sym_id))?;
+        let module = self.modules[self.index].bound;
+        for (index, record) in module.type_decls.iter().enumerate() {
+            self.record(self.index, index, &mut Vec::new())
+                .map_err(|error| (error, record.sym_id))?;
         }
         Ok(())
     }
 
-    /// Describes a record type. Its layout is referred to only if it releases or converts
-    /// something.
+    /// Describes record type `index` of module `module`. Its layout is referred to only if it
+    /// releases or converts something.
     fn record(
         &mut self,
-        record: &BoundTypeDecl,
-        open: &mut Vec<u32>,
+        module: usize,
+        index: usize,
+        open: &mut Vec<(usize, usize)>,
     ) -> Result<(RecordType, Extent), KindError> {
-        if open.contains(&record.sym_id) {
+        if open.contains(&(module, index)) {
             return Err(KindError::Unsupported);
         }
-        open.push(record.sym_id);
+        open.push((module, index));
+        let record: &BoundTypeDecl = &self.modules[module].bound.type_decls[index];
         let mut table = ReleaseTable::record_layout();
         let (mut end, mut converted_end, mut alignment) = (0_u64, 0_u64, 1_u64);
-        let mut numbered_enum = false;
         for member in &record.members {
-            let (kind, extent) = self.member(member, open)?;
+            let (kind, extent) = self.member(module, member, open)?;
             let at = end.next_multiple_of(extent.alignment);
             let converted_at = converted_end.next_multiple_of(extent.alignment);
             end = at + extent.size;
@@ -199,15 +230,8 @@ impl Kinds<'_> {
                 kind,
             };
             table.push(&slot).map_err(|_| KindError::Unsupported)?;
-            let enumeration = matches!(&member.vba_type, VbaType::UserDefined(name)
-                if self.module.enum_decls.iter().any(|e| e.sym_id == *name));
-            numbered_enum |= enumeration && table.is_numbered();
         }
         open.pop();
-        // What the entry of an enumeration member holds in a numbered layout is not implemented.
-        if numbered_enum {
-            return Err(KindError::Unsupported);
-        }
         let size = end.next_multiple_of(alignment);
         let converted = converted_end.next_multiple_of(alignment);
         let extent = Extent { size, converted, alignment };

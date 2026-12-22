@@ -13,7 +13,7 @@ pub(super) fn lower_assign(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     // Array element store: `a(i) = v` (target is a subscript `Call`).
     if let ExprNode::Call { func, args } = expr_arena.get(target_id) {
         return lower_array_store(ctx, *func, *args, value_id, expr_arena, out);
@@ -28,14 +28,14 @@ pub(super) fn lower_assign(
         ExprNode::MemberAccess { .. } => !ctx.names_module_variable(target_id),
         _ => false,
     };
-    if let (true, ExprNode::MemberAccess { base, member, bang, .. }) =
+    if let (true, ExprNode::MemberAccess { base, bang, .. }) =
         (member_target, expr_arena.get(target_id))
     {
-        let (base, member, bang) = (*base, *member, *bang);
+        let (base, bang) = (*base, *bang);
         if member_access_base_is_class(ctx.module, base) {
             return lower_class_field_store(ctx, base, target_id, bang, value_id, expr_arena, out);
         }
-        return lower_udt_field_store(ctx, base, member, bang, value_id, expr_arena, out);
+        return lower_udt_field_store(ctx, target_id, value_id, expr_arena, out);
     }
     // Resolve the target first so its type can be used to coerce integer literals
     // in the value expression (e.g. `r = 1` where r is Long → Long literal).
@@ -43,7 +43,7 @@ pub(super) fn lower_assign(
         .module
         .resolutions
         .get(&target_id.0)
-        .ok_or(LowerError::Unresolved)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
     refuse_fixed_string_target(ctx, target_id)?;
     let site = AssignSite { ctx, target_id, value_id, resolution, expr_arena };
 
@@ -68,13 +68,13 @@ pub(super) struct AssignSite<'a> {
 
 /// A special-case lowering: `Ok(true)` when it recognized the statement and
 /// emitted it, `Ok(false)` when the statement is not of its shape.
-type AssignHandler = fn(&AssignSite<'_>, &mut Code) -> Result<bool, LowerError>;
+type AssignHandler = fn(&AssignSite<'_>, &mut Code) -> Result<bool, LowerErrorKind>;
 
 /// A store into a fixed-length string copies into its buffer, which is not
 /// implemented.
-fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), LowerError> {
+fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), LowerErrorKind> {
     match fixed_length(ctx, target_id) {
-        Some(_) => Err(LowerError::UnsupportedType),
+        Some(_) => Err(LowerErrorKind::UnsupportedType),
         None => Ok(()),
     }
 }
@@ -105,7 +105,7 @@ impl AssignSite<'_> {
     }
 
     /// The variable the assignment names: where it lives and its type.
-    pub(super) fn variable(&self) -> Result<(Slot, &VbaType), LowerError> {
+    pub(super) fn variable(&self) -> Result<(Slot, &VbaType), LowerErrorKind> {
         variable_slot(self.ctx, self.resolution)
     }
 }
@@ -188,14 +188,14 @@ impl Slot {
 pub(super) fn variable_slot<'a>(
     ctx: &'a LowerCtx,
     resolution: &NameResolution,
-) -> Result<(Slot, &'a VbaType), LowerError> {
+) -> Result<(Slot, &'a VbaType), LowerErrorKind> {
     if ctx.is_constant(resolution) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     match resolution {
         NameResolution::Local { local_idx, .. } => {
             if ctx.proc.locals[*local_idx].is_static {
-                return Err(LowerError::UnsupportedType);
+                return Err(LowerErrorKind::UnsupportedType);
             }
             let offset = ctx.local_slot(*local_idx)?.frame_offset;
             Ok((Slot::Frame(offset), ctx.local_type(*local_idx)))
@@ -216,21 +216,21 @@ pub(super) fn variable_slot<'a>(
             Some((var, Home::Imported { module, var: var_idx })) => {
                 Ok((Slot::Imported { module, var: var_idx }, &var.vba_type))
             }
-            None if super::expr::is_project_level(other) => Err(LowerError::UnsupportedNode),
-            None => Err(LowerError::Unresolved),
+            None if super::expr::is_project_level(other) => Err(LowerErrorKind::UnsupportedNode),
+            None => Err(LowerErrorKind::Unresolved),
         },
     }
 }
 
 /// The store context of a plain `=` into a variable of type `ty`.
-fn store_ctx_of(ty: &VbaType, value_is_fresh_string: bool) -> Result<usize, LowerError> {
+fn store_ctx_of(ty: &VbaType, value_is_fresh_string: bool) -> Result<usize, LowerErrorKind> {
     match ty {
         // A freshly produced string is moved in, not copied.
         VbaType::String if value_is_fresh_string => Ok(9),
         // Assigning to an object variable without `Set` goes through its
         // default member.
-        VbaType::Object => Err(LowerError::UnsupportedType),
-        _ => load_store_ctx(ty).ok_or(LowerError::UnsupportedType),
+        VbaType::Object => Err(LowerErrorKind::UnsupportedType),
+        _ => load_store_ctx(ty).ok_or(LowerErrorKind::UnsupportedType),
     }
 }
 
@@ -241,9 +241,9 @@ fn emit_pending_temp_releases(
     string_temps: &[i16],
     object_temps: &[i16],
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if !string_temps.is_empty() && !object_temps.is_empty() {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     emit_temp_release_list(string_temps, out);
     emit_object_temp_release_list(object_temps, out);
@@ -257,7 +257,7 @@ fn emit_pending_temp_releases(
 /// the result is loaded (0x60), moved into the target (0x31), and the result temp
 /// freed (0x35). The runtime call's constant-table index and total argument-byte
 /// count follow the same convention as user calls.
-fn assign_rtc_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_rtc_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     if !matches!(ctx.module.builtins.get(&site.value_id.0), Some(BuiltinCall::RtcString { .. })) {
         return Ok(false);
@@ -277,7 +277,7 @@ fn assign_rtc_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErr
 
 /// An owned-temp string concatenation (a `&` chain with a runtime-string operand)
 /// is lowered with the cleanup-aware concat opcode family.
-fn assign_owned_concat(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_owned_concat(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     if !is_owned_concat(ctx.module, site.value_id, site.expr_arena) {
         return Ok(false);
@@ -291,7 +291,7 @@ fn assign_owned_concat(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
 }
 
 /// `Len` of a runtime-string result (the release-aware Len form) into a Long.
-fn assign_owned_len(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_owned_len(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     if !is_owned_len(ctx.module, site.value_id, site.expr_arena) {
         return Ok(false);
@@ -305,7 +305,7 @@ fn assign_owned_len(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErro
 }
 
 /// A String comparison with a runtime-string operand into an Integer/Boolean.
-fn assign_owned_compare(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_owned_compare(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     let cmp_value = unwrap_parens(site.value_id, site.expr_arena);
     if !is_owned_compare(ctx.module, cmp_value, site.expr_arena) {
@@ -321,7 +321,7 @@ fn assign_owned_compare(site: &AssignSite, out: &mut Code) -> Result<bool, Lower
 
 /// Static local target: the value is pushed, then stored into the procedure's
 /// static block (0x5f-addressed) rather than the frame.
-fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     let Some(local_idx) = site.local_idx() else {
         return Ok(false);
@@ -330,9 +330,9 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
         return Ok(false);
     }
     let ty = ctx.local_type(local_idx).clone();
-    let store_op = static_store_op(&ty).ok_or(LowerError::UnsupportedType)?;
+    let store_op = static_store_op(&ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let off = ctx.static_offsets[local_idx];
-    let coerce_tag = conversion_tag(&ty).ok_or(LowerError::UnsupportedType)?;
+    let coerce_tag = conversion_tag(&ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, site.value_id, site.expr_arena, &mut arena)?;
     let root = coerce_assign_value(ctx, site.value_id, root, coerce_tag, &mut arena)?;
@@ -347,7 +347,7 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
 /// fixed buffer length-aware (its address, then 0x33<len>) and moves the
 /// resulting BSTR temp into the target. The source isn't a plain BSTR-pointer
 /// load.
-fn assign_fixed_string_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_fixed_string_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     if !ctx.is_variable_name(site.expr_arena, site.value_id) {
         return Ok(false);
@@ -355,11 +355,11 @@ fn assign_fixed_string_source(site: &AssignSite, out: &mut Code) -> Result<bool,
     let Some(len) = fixed_length(ctx, site.value_id) else {
         return Ok(false);
     };
-    let source = ctx.module.resolutions.get(&site.value_id.0).ok_or(LowerError::Unresolved)?;
+    let source = ctx.module.resolutions.get(&site.value_id.0).ok_or(LowerErrorKind::Unresolved)?;
     let (source, _) = variable_slot(ctx, source)?;
     let (target, ty) = site.variable()?;
     if !matches!(ty, VbaType::String) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     source.emit_address(ctx, out);
     out.push(0x33);
@@ -371,7 +371,7 @@ fn assign_fixed_string_source(site: &AssignSite, out: &mut Code) -> Result<bool,
 /// Variant target: the RHS is converted into a hidden 16-byte Variant temp,
 /// then variant-stored into the target (0xfc 0xf6 for a local, 0xfd 0xe6 for a
 /// module variable).
-fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     if !matches!(ctx.module.types.get(&site.target_id.0), Some(VbaType::Variant)) {
         return Ok(false);
@@ -395,7 +395,7 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
             em.emit_import_variant_move(Constant::ModuleVariable { module, var_idx: var });
             out.append(&em.into_code());
         }
-        Slot::ByRef(_) => return Err(LowerError::UnsupportedNode),
+        Slot::ByRef(_) => return Err(LowerErrorKind::UnsupportedNode),
     }
     Ok(true)
 }
@@ -407,7 +407,7 @@ pub(super) fn emit_variant_temp_init(
     temp_off: i16,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     match expr_arena.get(value_id) {
         // Integer literal: init the temp from the inline literal (0x28 index
         // 0x3c0): 0x28 <temp> <2-byte int>.
@@ -421,7 +421,7 @@ pub(super) fn emit_variant_temp_init(
             if matches!(expr_arena.get(*operand), ExprNode::Literal { lit: AstLit::Int(_) }) =>
         {
             let ExprNode::Literal { lit: AstLit::Int(n) } = expr_arena.get(*operand) else {
-                return Err(LowerError::UnsupportedNode);
+                return Err(LowerErrorKind::UnsupportedNode);
             };
             out.push(0x28);
             out.extend_from_slice(&temp_off.to_le_bytes());
@@ -446,14 +446,14 @@ pub(super) fn emit_variant_temp_init(
             out.extend_from_slice(&[0xfc, 0x64]);
             out.extend_from_slice(&temp_off.to_le_bytes());
         }
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     }
     Ok(())
 }
 
 /// Variant source into a non-Variant scalar target: a Variant is read by
 /// address (0x04), converted to the target type, then stored.
-fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     let value_id = site.value_id;
     if !ctx.is_variable_name(site.expr_arena, value_id)
@@ -461,14 +461,14 @@ fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     {
         return Ok(false);
     }
-    let source = ctx.module.resolutions.get(&value_id.0).ok_or(LowerError::Unresolved)?;
+    let source = ctx.module.resolutions.get(&value_id.0).ok_or(LowerErrorKind::Unresolved)?;
     let (source, _) = variable_slot(ctx, source)?;
     // A ByRef Variant parameter is not read by this path.
     if matches!(source, Slot::ByRef(_)) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let (target, ty) = site.variable()?;
-    let target_tag = conversion_tag(ty).ok_or(LowerError::UnsupportedType)?;
+    let target_tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let store_ctx = store_ctx_of(ty, false)?;
     source.emit_address(ctx, out);
     let arena = NodeArena::new();
@@ -487,7 +487,7 @@ fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
 /// requires `Set r = o.Method(...)` for an Object result) — that shape is
 /// handled by `lower_set_assign`/`lower_set_from_class_method_call`
 /// instead, so it's excluded here rather than guessed.
-fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     let expr_arena = site.expr_arena;
     let ExprNode::Call { func, args } = expr_arena.get(site.value_id) else {
@@ -511,7 +511,7 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool,
     let (target, target_ty) = site.variable()?;
     let target_ty = target_ty.clone();
     if matches!(target_ty, VbaType::Object) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let (pending_releases, pending_object_releases, _) =
         lower_class_method_call(ctx, base, func, args, ClassCallMode::VALUE, expr_arena, out)?;
@@ -532,7 +532,7 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool,
 /// Function call as the RHS: `r = F(args)` with `r` of the result's type:
 /// emit the call, then store the result into the target. A string result is
 /// moved in, not copied. A result needing conversion takes the general path.
-fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     // A name without parentheses is a call with no arguments.
     let (func, args) = match site.expr_arena.get(site.value_id) {
@@ -560,7 +560,7 @@ fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
 /// Array element load as the RHS: `r = a(i)` — push the Long index, LdAddr the
 /// array descriptor, the element-load opcode (0x9e for Long), then store to the
 /// target.
-fn assign_array_element(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_array_element(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     let ExprNode::Call { func, args } = site.expr_arena.get(site.value_id) else {
         return Ok(false);
@@ -568,11 +568,11 @@ fn assign_array_element(site: &AssignSite, out: &mut Code) -> Result<bool, Lower
     let Some((arr_off, elem, _dims)) = array_local_info(ctx, *func) else {
         return Ok(false);
     };
-    let idx = single_index(*args, site.expr_arena).ok_or(LowerError::UnsupportedNode)?;
+    let idx = single_index(*args, site.expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
     let load_op: u8 = match elem {
         VbaType::Long => 0x9e,
         VbaType::Integer => 0x9d,
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     out.append(&lower_expr_to_bytes_coerced(ctx, idx, site.expr_arena, Some(8))?);
     out.push(0x04);
@@ -588,7 +588,7 @@ fn assign_array_element(site: &AssignSite, out: &mut Code) -> Result<bool, Lower
 /// each further operand materialize the running result to a hidden temp
 /// (store-keep 0x23) and concat. The final result is moved into the target
 /// (0x31); the intermediate temps are then freed (0x2f) for BSTR cleanup.
-fn assign_concat_chain(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
+fn assign_concat_chain(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     let is_string_cat = matches!(ctx.module.types.get(&site.target_id.0), Some(VbaType::String))
         && matches!(
@@ -617,17 +617,17 @@ pub(super) fn emit_concat_operands(
     ops: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<Vec<i16>, LowerError> {
+) -> Result<Vec<i16>, LowerErrorKind> {
     // A join that makes a `Variant` (a `Boolean` or a date with a `String`,
     // among others) is made in temporaries of its own.
     let mut joined: Option<VbaType> = None;
     for op in ops {
-        let ty = ctx.module.types.get(&op.0).ok_or(LowerError::Unresolved)?;
+        let ty = ctx.module.types.get(&op.0).ok_or(LowerErrorKind::Unresolved)?;
         joined = Some(match joined {
             None => ty.clone(),
             Some(left) => match operator_types(BinOpKind::Cat, &left, ty) {
                 Some(types) if types.result == VbaType::String => types.result,
-                _ => return Err(LowerError::UnsupportedType),
+                _ => return Err(LowerErrorKind::UnsupportedType),
             },
         });
     }
@@ -649,7 +649,7 @@ pub(super) fn emit_concat_operands(
 
 /// The generic scalar assignment: the value is lowered coerced to the target's
 /// type and stored into the target's local, parameter or module-variable slot.
-fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerError> {
+fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerErrorKind> {
     let ctx = site.ctx;
     let (value_id, expr_arena) = (site.value_id, site.expr_arena);
     let coerce_tag = match site.resolution {
@@ -715,7 +715,7 @@ fn emit_target_store(
     site: &AssignSite,
     emitter: &mut Emitter,
     value_is_fresh_string: bool,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (slot, ty) = site.variable()?;
     let sctx = store_ctx_of(ty, value_is_fresh_string)?;
     slot.store_with(site.ctx, sctx, emitter);
@@ -732,7 +732,7 @@ pub(super) fn lower_set_assign(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if let ExprNode::MemberAccess { base, bang, .. } = expr_arena.get(target_id) {
         let (base, bang) = (*base, *bang);
         if member_access_base_is_class(ctx.module, base) {
@@ -755,7 +755,7 @@ pub(super) fn lower_set_assign(
     if let Some(dest_off) = object_typed_local(ctx, target_id, expr_arena) {
         return lower_set_from_class_get(ctx, dest_off, value_id, expr_arena, out);
     }
-    Err(LowerError::UnsupportedNode)
+    Err(LowerErrorKind::UnsupportedNode)
 }
 
 /// A plain `Object`-typed local (`Dim x As Object`) — distinct from
@@ -818,7 +818,7 @@ fn lower_set_class_get_to_specific_class_target(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     // `Set x = o.Method()` (a Call, not a bare Get) against the same
     // specific-class-typed target kind — byte-identical to the bare-Get case
     // below (same `0x6c`/`0x3d`/`0x19`/`0x1a` tail after the call), so this
@@ -837,18 +837,18 @@ fn lower_set_class_get_to_specific_class_target(
         return emit_pending_temp_releases(&pending_releases, &pending_object_releases, out);
     }
     let ExprNode::MemberAccess { base, bang, .. } = expr_arena.get(value_id) else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     let (base, bang) = (*base, *bang);
     if bang || !member_access_base_is_class(ctx.module, base) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let field = resolve_class_field(ctx, base, value_id)?;
     if !field.is_object {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
-    let get_slot = field.get_slot.ok_or(LowerError::UnsupportedNode)?;
-    let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
+    let get_slot = field.get_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
+    let frame_ctx = field.frame_ctx.ok_or(LowerErrorKind::UnsupportedType)?;
     let temp_off = ctx.take_temp(frame_ctx, true);
 
     out.push(0x04);
@@ -887,7 +887,7 @@ fn lower_set_from_class_get(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     // `module.types` has no entry for a `Call` node (the binder never
     // records one) — the method's return type comes from the resolved
     // class-member slot instead.
@@ -899,14 +899,14 @@ fn lower_set_from_class_get(
         return emit_pending_temp_releases(&pending_releases, &pending_object_releases, out);
     }
     let ExprNode::MemberAccess { base, bang, .. } = expr_arena.get(value_id) else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     let (base, bang) = (*base, *bang);
     if bang || !member_access_base_is_class(ctx.module, base) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     if !matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Object)) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     let mut arena = NodeArena::new();
     let value_root = lower_class_field_get(ctx, base, value_id, bang, &mut arena)?;
@@ -925,17 +925,19 @@ fn lower_set_from_class_get(
 /// path a plain scalar assignment bypasses via the direct-store opcodes.
 fn lower_udt_field_store(
     ctx: &LowerCtx,
-    base: NodeId,
-    member: u32,
-    bang: bool,
+    access_id: NodeId,
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
-    if bang {
-        return Err(LowerError::UnsupportedNode);
+) -> Result<(), LowerErrorKind> {
+    let ExprNode::MemberAccess { base, member, bang, .. } = expr_arena.get(access_id) else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    let (base, member) = (*base, *member);
+    if *bang {
+        return Err(LowerErrorKind::UnsupportedNode);
     }
-    let field = resolve_udt_field(ctx, base, member)?;
+    let field = resolve_udt_field(ctx, access_id, base, member)?;
 
     let mut arena = NodeArena::new();
     // LHS: the 0x60 member-reference node (offset in word[7]).

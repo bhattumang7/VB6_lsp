@@ -4,7 +4,7 @@
 mod common;
 
 use common::{bytes, lower};
-use vb6_codegen::{LowerError, ProcedureFrame, TemporaryKind, TemporaryList};
+use vb6_codegen::{LowerErrorKind, ProcedureFrame, TemporaryKind, TemporaryList};
 
 fn held(offsets: &[i16]) -> TemporaryList {
     TemporaryList { kind: TemporaryKind::Short, held: true, offsets: offsets.to_vec() }
@@ -54,11 +54,11 @@ fn a_dim_inside_a_loop_body_follows_the_loops_temporaries() {
 #[test]
 fn an_array_declared_by_its_redim_is_refused() {
     let lowered = lower("Sub S()\nReDim a(3) As Long\nEnd Sub\n");
-    assert_eq!(lowered.result.expect_err("refused"), LowerError::UnsupportedNode);
+    assert_eq!(lowered.result.expect_err("refused"), LowerErrorKind::UnsupportedNode);
 }
 
 #[test]
 fn a_variable_read_before_its_declaration_is_refused() {
     let lowered = lower("Sub S()\nDim j As Long\nj = k\nDim k As Long\nEnd Sub\n");
-    assert_eq!(lowered.result.expect_err("refused"), LowerError::UnsupportedNode);
+    assert_eq!(lowered.result.expect_err("refused"), LowerErrorKind::UnsupportedNode);
 }

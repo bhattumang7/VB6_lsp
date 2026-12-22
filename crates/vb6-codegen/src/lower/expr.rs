@@ -1,6 +1,8 @@
 use crate::constants::{Code, Constant};
 use vb6_sema::sema::operator_types;
 
+use super::project::{named_type, NamedType};
+use vb6_sema::sema::ExternalDecl;
 use super::*;
 use super::coerce::{conversion_tag, convert};
 use super::decl::*;
@@ -15,7 +17,7 @@ pub(super) fn lower_expr(
     node_id: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     lower_expr_coerced(ctx, node_id, expr_arena, arena, None)
 }
 
@@ -28,7 +30,23 @@ pub(super) fn lower_expr_coerced(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
     coerce_tag: Option<u16>,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
+    let result = lower_expr_node(ctx, node_id, expr_arena, arena, coerce_tag);
+    if result.is_err() && ctx.error_position.get().is_none() {
+        if let Some(position) = position::first_token(node_id, expr_arena, &ctx.module.node_spans) {
+            ctx.error_position.set(Some(Some(position)));
+        }
+    }
+    result
+}
+
+fn lower_expr_node(
+    ctx: &LowerCtx,
+    node_id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+    coerce_tag: Option<u16>,
+) -> Result<NodeRef, LowerErrorKind> {
     // A function's name without parentheses, on its own or after a module
     // name, calls it with no arguments.
     if matches!(expr_arena.get(node_id), ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. })
@@ -54,7 +72,7 @@ pub(super) fn lower_expr_coerced(
             } else if member_access_base_is_class(ctx.module, base) {
                 lower_class_field_get(ctx, base, node_id, bang, arena)
             } else {
-                lower_udt_field_access(ctx, base, member, bang, arena)
+                lower_udt_field_access(ctx, node_id, base, member, bang, arena)
             }
         }
         ExprNode::BinOp { op, lhs, rhs } => {
@@ -83,7 +101,7 @@ pub(super) fn lower_expr_coerced(
         ExprNode::TypeOf { expr, type_spec } => {
             super::objects::lower_type_of(ctx, *expr, *type_spec, expr_arena, arena)
         }
-        _ => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
@@ -94,10 +112,10 @@ fn alloc_string_literal(s: &str, arena: &mut NodeArena) -> NodeRef {
 }
 
 /// The constant-table entry of the runtime function a call names.
-pub(super) fn runtime_callee(expr_arena: &ExprArena, func: NodeId) -> Result<Constant, LowerError> {
+pub(super) fn runtime_callee(expr_arena: &ExprArena, func: NodeId) -> Result<Constant, LowerErrorKind> {
     match expr_arena.get(func) {
         ExprNode::NameRef { sym, suffix } => Ok(Constant::Runtime { name: *sym, suffix: *suffix }),
-        _ => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
@@ -111,7 +129,7 @@ fn lower_call_expr(
     args_id: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     // A user Function call used as an expression operand: emit the call
     // (0x5e, result left on the stack) into a byte blob wrapped in a 0x7e
     // node, so it composes with the enclosing operator.
@@ -123,7 +141,7 @@ fn lower_call_expr(
     if let Some(BuiltinCall::Instr { three_arg }) = ctx.module.builtins.get(&node_id.0) {
         return lower_instr_operand(ctx, *three_arg, args_id, expr_arena, arena);
     }
-    let arg = single_index(args_id, expr_arena).ok_or(LowerError::UnsupportedNode)?;
+    let arg = single_index(args_id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
     match ctx.module.builtins.get(&node_id.0) {
         Some(BuiltinCall::Convert(t)) => lower_convert_operand(ctx, t, arg, expr_arena, arena),
         Some(BuiltinCall::Unary(k)) => lower_unary_operand(ctx, node_id, *k, arg, expr_arena, arena),
@@ -133,7 +151,7 @@ fn lower_call_expr(
         // not yet supported. `InStr` is handled by the dedicated-opcode path
         // above (early return).
         Some(BuiltinCall::RtcString { .. }) | Some(BuiltinCall::Instr { .. }) | None => {
-            Err(LowerError::UnsupportedNode)
+            Err(LowerErrorKind::UnsupportedNode)
         }
     }
 }
@@ -147,7 +165,7 @@ fn lower_user_function_operand(
     args_id: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     // A string, object or array result used inside an expression is a
     // temporary to be released afterwards, which is not implemented.
     let result = ctx
@@ -159,7 +177,7 @@ fn lower_user_function_operand(
         .transpose()?
         .flatten();
     if matches!(result, Some(ResultKind::String | ResultKind::Object | ResultKind::Array)) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     let mut bytes = Code::new();
     lower_call(ctx, func, args_id, true, expr_arena, &mut bytes)?;
@@ -184,13 +202,13 @@ fn lower_instr_operand(
     args_id: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let arg_ids: Vec<NodeId> = match expr_arena.get(args_id) {
         ExprNode::ArgList { args } => args.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     if arg_ids.len() != if three_arg { 3 } else { 2 } {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let (start, s1, s2) = if three_arg {
         (Some(arg_ids[0]), arg_ids[1], arg_ids[2])
@@ -200,7 +218,7 @@ fn lower_instr_operand(
     // The two searched operands must be Strings.
     for s in [s1, s2] {
         if !matches!(ctx.module.types.get(&s.0), Some(VbaType::String)) {
-            return Err(LowerError::UnsupportedNode);
+            return Err(LowerErrorKind::UnsupportedNode);
         }
     }
     let mut bytes = Code::new();
@@ -233,16 +251,16 @@ fn lower_convert_operand(
     arg: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
-    let dest = vba_type_to_node_tag(target).ok_or(LowerError::UnsupportedType)?;
-    let src = recorded_type_tag(ctx, arg).ok_or(LowerError::UnsupportedType)?;
+) -> Result<NodeRef, LowerErrorKind> {
+    let dest = vba_type_to_node_tag(target).ok_or(LowerErrorKind::UnsupportedType)?;
+    let src = recorded_type_tag(ctx, arg).ok_or(LowerErrorKind::UnsupportedType)?;
     // A `Boolean` becomes "True" or "False", which this node does not produce.
     if dest == 0x10 && matches!(ctx.module.types.get(&arg.0), Some(VbaType::Boolean)) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     const OK: &[u16] = &[6, 8, 0xa, 0xb, 0xd, 0x10];
     if !OK.contains(&dest) || !matches!(src, 6 | 8 | 0xa | 0xb | 0xd) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let arg_root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
     Ok(arena.alloc(NodeArena::node(0x7c, dest, arg_root.0, 0, 0, 0)))
@@ -258,9 +276,9 @@ fn lower_unary_operand(
     arg: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
-    let result = recorded_type_tag(ctx, node_id).ok_or(LowerError::UnsupportedType)?;
-    let arg_tag = recorded_type_tag(ctx, arg).ok_or(LowerError::UnsupportedType)?;
+) -> Result<NodeRef, LowerErrorKind> {
+    let result = recorded_type_tag(ctx, node_id).ok_or(LowerErrorKind::UnsupportedType)?;
+    let arg_tag = recorded_type_tag(ctx, arg).ok_or(LowerErrorKind::UnsupportedType)?;
     // Supported argument types: Len takes a String; the numeric
     // intrinsics take Integer/Long/Single/Double/Currency.
     let supported = match k {
@@ -268,7 +286,7 @@ fn lower_unary_operand(
         _ => matches!(arg_tag, 6 | 8 | 0xa | 0xb | 0xd),
     };
     if !supported {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let arg_root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
     Ok(arena.alloc(NodeArena::node(0x7d, result, arg_root.0, k as u32, 0, 0)))
@@ -285,21 +303,21 @@ fn lower_rtc_numeric_operand(
     arg: NodeId,
     callee: Constant,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
-    let ret_tag = vba_type_to_node_tag(ret).ok_or(LowerError::UnsupportedType)?;
+) -> Result<NodeRef, LowerErrorKind> {
+    let ret_tag = vba_type_to_node_tag(ret).ok_or(LowerErrorKind::UnsupportedType)?;
     let opcode: u8 = match ret_tag {
         6 => 0x0b,
         0xb => 0x0a,
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
-    let off = arg_var_offset(ctx, arg).ok_or(LowerError::UnsupportedNode)?;
-    let arg_ty = ctx.module.types.get(&arg.0).ok_or(LowerError::UnsupportedType)?;
+    let off = arg_var_offset(ctx, arg).ok_or(LowerErrorKind::UnsupportedNode)?;
+    let arg_ty = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::UnsupportedType)?;
     // TODO(not implemented): `static_var_size` silently returns `4`
     // for UDT/Array (its fallback arm), which is wrong for both —
     // gate explicitly rather than let a malformed/edge-case argument
     // (e.g. `Asc(someUdt)`) silently emit a wrong-sized load.
     if matches!(arg_ty, VbaType::UserDefined(_) | VbaType::Array(_)) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let mut bytes = Code::new();
     emit_sized_value_load(static_var_size(arg_ty), off, &mut bytes);
@@ -310,7 +328,7 @@ fn lower_rtc_numeric_operand(
     Ok(arena.alloc(NodeArena::node(0x7e, ret_tag, blob, bytes.len() as u32, 0, 0)))
 }
 
-pub(super) fn lower_lit(lit: &AstLit, arena: &mut NodeArena) -> Result<NodeRef, LowerError> {
+pub(super) fn lower_lit(lit: &AstLit, arena: &mut NodeArena) -> Result<NodeRef, LowerErrorKind> {
     match lit {
         AstLit::Int(v) => Ok(arena.alloc(NodeArena::node(1, 6, *v as u32, 0, 0, 0))),
         AstLit::Long(v) => Ok(arena.alloc(NodeArena::node(1, 8, *v as u32, 0, 0, 0))),
@@ -333,7 +351,7 @@ pub(super) fn lower_lit(lit: &AstLit, arena: &mut NodeArena) -> Result<NodeRef, 
             let bits = v.to_bits();
             Ok(arena.alloc(NodeArena::node(2, 0xc, bits as u32, (bits >> 32) as u32, 0, 0)))
         }
-        _ => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
@@ -347,7 +365,7 @@ pub(super) fn lower_lit_coerced(
     lit: &AstLit,
     coerce_tag: Option<u16>,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     match coerce_tag {
         // Integer tags: Byte=5, Integer=6, Long=8.
         Some(tag @ (5 | 6 | 8)) => match lit {
@@ -362,12 +380,12 @@ pub(super) fn lower_name_ref(
     ctx: &LowerCtx,
     node_id: NodeId,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let resolution = ctx
         .module
         .resolutions
         .get(&node_id.0)
-        .ok_or(LowerError::Unresolved)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
 
     match resolution {
         NameResolution::Local { local_idx, .. } => lower_local_ref(ctx, *local_idx, arena),
@@ -376,8 +394,8 @@ pub(super) fn lower_name_ref(
         // A name that resolves to a project-level entity (a module, the
         // project, a library or a library member, a control or a type field)
         // has no lowering here.
-        res if is_project_level(res) => Err(LowerError::UnsupportedNode),
-        _ => Err(LowerError::Unresolved),
+        res if is_project_level(res) => Err(LowerErrorKind::UnsupportedNode),
+        _ => Err(LowerErrorKind::Unresolved),
     }
 }
 
@@ -388,12 +406,12 @@ pub(super) fn lower_name_ref(
 fn fold_const_ref(
     var: &BoundVar,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     if let Some(v) = var.const_value {
-        let tag = vba_type_to_node_tag(&var.vba_type).ok_or(LowerError::UnsupportedType)?;
+        let tag = vba_type_to_node_tag(&var.vba_type).ok_or(LowerErrorKind::UnsupportedType)?;
         return Ok(arena.alloc(NodeArena::node(1, tag, v as u32, 0, 0, 0)));
     }
-    let lit = var.const_lit.as_ref().ok_or(LowerError::UnsupportedType)?;
+    let lit = var.const_lit.as_ref().ok_or(LowerErrorKind::UnsupportedType)?;
     if let AstLit::Str(s) = lit {
         return Ok(alloc_string_literal(s, arena));
     }
@@ -404,7 +422,7 @@ fn lower_local_ref(
     ctx: &LowerCtx,
     local_idx: usize,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let local = &ctx.proc.locals[local_idx];
     // A `Const` is folded to its literal value at the use site (it has no
     // frame slot).
@@ -415,24 +433,24 @@ fn lower_local_ref(
     // sequence (address + 0x33<len> + move), not the plain BSTR load; reading
     // one as a plain value is not implemented.
     if local.fixed_string_len.is_some() {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     // A Static local is read from the procedure's static block: synthetic
     // node 0x7b carries the module descriptor (low 16 of w[4]) and the
     // static offset (high 16); the load opcode follows from the type tag.
     if local.is_static {
         if static_load_op(&local.vba_type).is_none() {
-            return Err(LowerError::UnsupportedType);
+            return Err(LowerErrorKind::UnsupportedType);
         }
-        let tag = vba_type_to_node_tag(&local.vba_type).ok_or(LowerError::UnsupportedType)?;
+        let tag = vba_type_to_node_tag(&local.vba_type).ok_or(LowerErrorKind::UnsupportedType)?;
         let off = ctx.static_offsets[local_idx] as u32;
         let packed = (ctx.module_desc as u32) | (off << 16);
         return Ok(arena.alloc(NodeArena::node(0x7b, tag, packed, 0, 0, 0)));
     }
     let ty = &local.vba_type;
     let slot = ctx.local_slot(local_idx)?;
-    let tag = vba_type_to_node_tag(ty).ok_or(LowerError::UnsupportedType)?;
-    let lctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
+    let tag = vba_type_to_node_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+    let lctx = load_store_ctx(ty).ok_or(LowerErrorKind::UnsupportedType)?;
     Ok(build_frame_load_node(arena, 0x74, tag, lctx, slot.frame_offset))
 }
 
@@ -440,11 +458,11 @@ fn lower_param_ref(
     ctx: &LowerCtx,
     param_idx: usize,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let ty = ctx.param_type(param_idx);
     let slot = &ctx.param_slots[param_idx];
-    let tag = vba_type_to_node_tag(ty).ok_or(LowerError::UnsupportedType)?;
-    let lctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
+    let tag = vba_type_to_node_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+    let lctx = load_store_ctx(ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let opcode = if slot.byref { 0x75u16 } else { 0x74u16 };
     Ok(build_frame_load_node(arena, opcode, tag, lctx, slot.frame_offset))
 }
@@ -453,18 +471,18 @@ fn lower_module_var_ref(
     ctx: &LowerCtx,
     resolution: &NameResolution,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     // A module-level `Const` is folded to its literal value at the use
     // site, exactly like a procedure-level `Const` — it has no storage.
-    let (mv, home) = ctx.module_variable(resolution).ok_or(LowerError::Unresolved)?;
+    let (mv, home) = ctx.module_variable(resolution).ok_or(LowerErrorKind::Unresolved)?;
     if mv.is_const {
         return fold_const_ref(mv, arena);
     }
     // A fixed-length string is not read by the plain String load.
     if mv.fixed_string_len.is_some() {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
-    let lctx = load_store_ctx(&mv.vba_type).ok_or(LowerError::UnsupportedType)?;
+    let lctx = load_store_ctx(&mv.vba_type).ok_or(LowerErrorKind::UnsupportedType)?;
     Ok(match home {
         Home::Own(idx) => {
             build_global_load_node(arena, lctx, ctx.module_desc, ctx.global_offset(idx)?)
@@ -524,37 +542,49 @@ pub(super) struct UdtFieldRef {
 ///
 /// Only a directly-resolved local UDT base is supported (module-level /
 /// nested / object-typed bases are out of scope for this milestone); anything
-/// else is `LowerError::UnsupportedNode`.
+/// else is `LowerErrorKind::UnsupportedNode`.
 pub(super) fn resolve_udt_field(
     ctx: &LowerCtx,
+    access_id: NodeId,
     base: NodeId,
     member: u32,
-) -> Result<UdtFieldRef, LowerError> {
+) -> Result<UdtFieldRef, LowerErrorKind> {
     let local_idx = match ctx.module.resolutions.get(&base.0) {
         Some(NameResolution::Local { local_idx, .. }) => *local_idx,
-        Some(_) => return Err(LowerError::UnsupportedNode),
-        None => return Err(LowerError::Unresolved),
+        Some(_) => return Err(LowerErrorKind::UnsupportedNode),
+        None => return Err(LowerErrorKind::Unresolved),
     };
     let VbaType::UserDefined(type_sym) = ctx.local_type(local_idx) else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
-    let decl = ctx
-        .module
-        .type_decls
-        .iter()
-        .find(|d| d.sym_id == *type_sym)
-        .ok_or(LowerError::Unresolved)?;
-    let field_index = decl
-        .members
-        .iter()
-        .position(|m| m.sym_id == member)
-        .ok_or(LowerError::Unresolved)?;
+    let NamedType::Record { home, decl } = named_type(ctx.module, ctx.project, *type_sym)? else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    // Another module's member names are not this module's, so the binding of
+    // the access says which member it is.
+    let field_index = match ctx.module.resolutions.get(&access_id.0) {
+        Some(&NameResolution::External {
+            decl: ExternalDecl::TypeMember { member_idx, .. },
+            ..
+        }) => Some(member_idx),
+        _ if std::ptr::eq(home, ctx.module) => {
+            decl.members.iter().position(|m| m.sym_id == member)
+        }
+        _ => None,
+    }
+    .filter(|&index| index < decl.members.len())
+    .ok_or(LowerErrorKind::Unresolved)?;
+    // The binding does not tell an `Object` field of another module's record
+    // from a `Variant` one, which the code around the access needs to know.
+    if ctx.module.types.get(&access_id.0) != Some(&decl.members[field_index].vba_type) {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
     let type_tag = vba_type_to_node_tag(&decl.members[field_index].vba_type)
-        .ok_or(LowerError::UnsupportedType)?;
+        .ok_or(LowerErrorKind::UnsupportedType)?;
     let conv_tag = conversion_tag(&decl.members[field_index].vba_type)
-        .ok_or(LowerError::UnsupportedType)?;
+        .ok_or(LowerErrorKind::UnsupportedType)?;
 
-    let udt = ctx.local_udt(local_idx).ok_or(LowerError::UnsupportedNode)?;
+    let udt = ctx.local_udt(local_idx).ok_or(LowerErrorKind::UnsupportedNode)?;
     let offset = udt.field_offset(field_index);
     let field_size = udt.field_size(field_index);
 
@@ -566,11 +596,11 @@ pub(super) fn resolve_udt_field(
     let mut heap = crate::heap::HeapContext::new(true, false);
     let parent = heap
         .allocate_method_bag()
-        .map_err(|_| LowerError::UnsupportedNode)?;
+        .map_err(|_| LowerErrorKind::UnsupportedNode)?;
     let mut tail = crate::heap::NIL;
     let field_rec =
         crate::decl::build_property_slot_scalar(&mut heap, type_tag, 0, parent, &mut tail)
-            .map_err(|_| LowerError::UnsupportedNode)?;
+            .map_err(|_| LowerErrorKind::UnsupportedNode)?;
 
     // The binder-supplied (kind, byref) fixed to the plain-scalar convention
     // already proven (unit-tested in resolver_tests/emit_tests) to resolve a
@@ -595,17 +625,18 @@ pub(super) fn resolve_udt_field(
 /// resolved `SymbolContext` to its `Emitter` before calling `emit_expr`.
 pub(super) fn lower_udt_field_access(
     ctx: &LowerCtx,
+    access_id: NodeId,
     base: NodeId,
     member: u32,
     bang: bool,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     if bang {
         // `!` (bang/default-member) access is a late-bound Object/Recordset
         // path, not applicable to a plain UDT — out of scope.
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
-    let field = resolve_udt_field(ctx, base, member)?;
+    let field = resolve_udt_field(ctx, access_id, base, member)?;
     ctx.member_symbol.replace(Some(field.sym));
 
     let size_desc = arena.alloc(NodeArena::node(4, 0, field.field_size as u32, 0, 0, 0));
@@ -681,17 +712,17 @@ pub(super) struct ClassFieldRef {
 pub(super) fn class_instance_local(
     ctx: &LowerCtx,
     base: NodeId,
-) -> Result<(i16, u32), LowerError> {
+) -> Result<(i16, u32), LowerErrorKind> {
     let local_idx = match ctx.module.resolutions.get(&base.0) {
         Some(NameResolution::Local { local_idx, .. }) => *local_idx,
-        Some(_) => return Err(LowerError::UnsupportedNode),
-        None => return Err(LowerError::Unresolved),
+        Some(_) => return Err(LowerErrorKind::UnsupportedNode),
+        None => return Err(LowerErrorKind::Unresolved),
     };
-    ctx.local_class(local_idx).ok_or(LowerError::UnsupportedNode)?;
+    ctx.local_class(local_idx).ok_or(LowerErrorKind::UnsupportedNode)?;
     let obj_offset = ctx.local_slot(local_idx)?.frame_offset;
     let class_sym = match ctx.local_type(local_idx) {
         VbaType::UserDefined(sym) => *sym,
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     Ok((obj_offset, class_sym))
 }
@@ -713,18 +744,18 @@ pub(super) fn resolve_class_field(
     ctx: &LowerCtx,
     base: NodeId,
     access_id: NodeId,
-) -> Result<ClassFieldRef, LowerError> {
+) -> Result<ClassFieldRef, LowerErrorKind> {
     let (obj_offset, class_sym) = class_instance_local(ctx, base)?;
     let resolved = ctx
         .module
         .class_member_slots
         .get(&access_id.0)
-        .ok_or(LowerError::Unresolved)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
     let member_ty = ctx
         .module
         .types
         .get(&access_id.0)
-        .ok_or(LowerError::Unresolved)?;
+        .ok_or(LowerErrorKind::Unresolved)?;
     let type_tag = vba_type_to_node_tag(member_ty);
     let load_ctx = crate::bridge::load_store_ctx(member_ty);
     let frame_ctx = crate::bridge::type_ctx(member_ty);
@@ -761,13 +792,13 @@ pub(super) fn lower_class_field_get(
     access_id: NodeId,
     bang: bool,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     if bang {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let field = resolve_class_field(ctx, base, access_id)?;
-    let get_slot = field.get_slot.ok_or(LowerError::UnsupportedNode)?;
-    let type_tag = field.type_tag.ok_or(LowerError::UnsupportedType)?;
+    let get_slot = field.get_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
+    let type_tag = field.type_tag.ok_or(LowerErrorKind::UnsupportedType)?;
     // `0x3e` (String steal-load) and `0x51` (Object plain-pointer read) have
     // no `RT_LOAD_BY_CTX` entry — each is a structurally distinct opcode from
     // the type's ordinary variable load (see `ClassFieldRef::is_string`/
@@ -777,14 +808,14 @@ pub(super) fn lower_class_field_get(
     } else if field.is_object {
         0x51
     } else {
-        let load_ctx = field.load_ctx.ok_or(LowerError::UnsupportedType)?;
-        let op = *crate::tables::RT_LOAD_BY_CTX.get(load_ctx).ok_or(LowerError::UnsupportedType)?;
+        let load_ctx = field.load_ctx.ok_or(LowerErrorKind::UnsupportedType)?;
+        let op = *crate::tables::RT_LOAD_BY_CTX.get(load_ctx).ok_or(LowerErrorKind::UnsupportedType)?;
         if op == 0 {
-            return Err(LowerError::UnsupportedType);
+            return Err(LowerErrorKind::UnsupportedType);
         }
         op
     };
-    let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
+    let frame_ctx = field.frame_ctx.ok_or(LowerErrorKind::UnsupportedType)?;
     let temp_offset = ctx.take_temp(frame_ctx, true);
 
     let mut bytes = Code::new();
@@ -819,13 +850,13 @@ pub(super) fn lower_class_field_store(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if bang {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let field = resolve_class_field(ctx, base, access_id)?;
-    let let_slot = field.let_slot.ok_or(LowerError::UnsupportedNode)?;
-    let conv_tag = field.conv_tag.ok_or(LowerError::UnsupportedType)?;
+    let let_slot = field.let_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
+    let conv_tag = field.conv_tag.ok_or(LowerErrorKind::UnsupportedType)?;
 
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
@@ -835,7 +866,7 @@ pub(super) fn lower_class_field_store(
     out.append(&emitter.into_code());
 
     let staged_temp_offset = if field.is_property {
-        let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
+        let frame_ctx = field.frame_ctx.ok_or(LowerErrorKind::UnsupportedType)?;
         let temp_offset = ctx.take_temp(frame_ctx, true);
         if field.is_string {
             // A String Let argument is staged differently from every other supported
@@ -900,12 +931,12 @@ pub(super) fn lower_class_field_set(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if bang {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let field = resolve_class_field(ctx, base, access_id)?;
-    let set_slot = field.set_slot.ok_or(LowerError::UnsupportedNode)?;
+    let set_slot = field.set_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
     // A plain Public `Object`-typed FIELD's `Set` uses this SAME mechanism,
     // byte-identical apart from its own vtable slot (already correctly
     // resolved via `set_slot` — a field's Get/Let/Set trio is laid out the
@@ -918,7 +949,7 @@ pub(super) fn lower_class_field_set(
     // `fd 63`), so a specific-class-typed or Variant-typed Set parameter is
     // rejected here instead of sharing Object's path.
     if field.type_tag != Some(0x16) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
 
     // A specific-class-typed `As New` source (`Dim y As New Class1`, not plain
@@ -941,7 +972,7 @@ pub(super) fn lower_class_field_set(
 
     // A Property Set argument is unconditionally `Object`-typed (checked
     // above), so its scratch region is always the `Object` frame context.
-    let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
+    let frame_ctx = field.frame_ctx.ok_or(LowerErrorKind::UnsupportedType)?;
     let temp_offset = ctx.take_temp(frame_ctx, true);
     out.push(0xfd);
     out.push(0x9c);
@@ -1042,21 +1073,21 @@ pub(super) fn lower_binop(
     rhs_id: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     if op == BinOpKind::Is {
         return super::objects::lower_is(ctx, lhs_id, rhs_id, expr_arena, arena);
     }
     // Each operand is converted to the type the operator takes it in.
-    let lhs_ty = ctx.module.types.get(&lhs_id.0).ok_or(LowerError::Unresolved)?;
-    let rhs_ty = ctx.module.types.get(&rhs_id.0).ok_or(LowerError::Unresolved)?;
-    let types = operator_types(op, lhs_ty, rhs_ty).ok_or(LowerError::UnsupportedType)?;
+    let lhs_ty = ctx.module.types.get(&lhs_id.0).ok_or(LowerErrorKind::Unresolved)?;
+    let rhs_ty = ctx.module.types.get(&rhs_id.0).ok_or(LowerErrorKind::Unresolved)?;
+    let types = operator_types(op, lhs_ty, rhs_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     // A `Variant` result is made in a temporary of its own.
     if types.result == VbaType::Variant {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
 
-    let operand = |id: NodeId, to: &VbaType, arena: &mut NodeArena| -> Result<NodeRef, LowerError> {
-        let tag = conversion_tag(to).ok_or(LowerError::UnsupportedType)?;
+    let operand = |id: NodeId, to: &VbaType, arena: &mut NodeArena| -> Result<NodeRef, LowerErrorKind> {
+        let tag = conversion_tag(to).ok_or(LowerErrorKind::UnsupportedType)?;
         let root = lower_expr_coerced(ctx, id, expr_arena, arena, Some(tag))?;
         coerce_assign_value(ctx, id, root, tag, arena)
     };
@@ -1074,7 +1105,7 @@ pub(super) fn lower_binop(
         };
     }
 
-    let result_tag = vba_type_to_node_tag(&types.result).ok_or(LowerError::UnsupportedType)?;
+    let result_tag = vba_type_to_node_tag(&types.result).ok_or(LowerErrorKind::UnsupportedType)?;
     if let Some(folded) = fold_constants(op, lhs_ref, rhs_ref, Some(result_tag), arena) {
         return Ok(folded);
     }
@@ -1084,14 +1115,14 @@ pub(super) fn lower_binop(
         return Ok(arena.alloc(NodeArena::node(0x1a, result_tag, lhs_ref.0, rhs_ref.0, 0, 0)));
     }
 
-    let opcode = binop_node_opcode(op).ok_or(LowerError::UnsupportedNode)?;
+    let opcode = binop_node_opcode(op).ok_or(LowerErrorKind::UnsupportedNode)?;
 
     if is_comparison_op(op) {
         return Ok(ctx.alloc_comparison(arena, opcode, 0, lhs_ref, rhs_ref));
     }
     if types.date_from_double {
-        let double = conversion_tag(&VbaType::Double).ok_or(LowerError::UnsupportedType)?;
-        let date = conversion_tag(&VbaType::Date).ok_or(LowerError::UnsupportedType)?;
+        let double = conversion_tag(&VbaType::Double).ok_or(LowerErrorKind::UnsupportedType)?;
+        let date = conversion_tag(&VbaType::Date).ok_or(LowerErrorKind::UnsupportedType)?;
         let node = arena.alloc(NodeArena::node(opcode, double, lhs_ref.0, rhs_ref.0, 0, 0));
         return convert(double, node, date, arena);
     }
@@ -1114,7 +1145,7 @@ pub(super) fn lower_unop(
     operand_id: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
-) -> Result<NodeRef, LowerError> {
+) -> Result<NodeRef, LowerErrorKind> {
     let operand_ref = lower_expr(ctx, operand_id, expr_arena, arena)?;
     match op {
         // Unary plus is a no-op: the operand is emitted unchanged.
@@ -1128,7 +1159,7 @@ pub(super) fn lower_unop(
         // the offset comes from the node's own (result) type tag.
         UnOpKind::Neg | UnOpKind::Not => {
             use VbaType as T;
-            let operand_type = ctx.module.types.get(&operand_id.0).ok_or(LowerError::Unresolved)?;
+            let operand_type = ctx.module.types.get(&operand_id.0).ok_or(LowerErrorKind::Unresolved)?;
             // Other operand types are converted first, and a negated constant
             // is a constant of its own.
             let as_it_is = match op {
@@ -1139,14 +1170,14 @@ pub(super) fn lower_unop(
                 _ => matches!(operand_type, T::Boolean | T::Byte | T::Integer | T::Long),
             };
             if !as_it_is {
-                return Err(LowerError::UnsupportedType);
+                return Err(LowerErrorKind::UnsupportedType);
             }
             let result_type = ctx
                 .module
                 .types
                 .get(&node_id.0)
-                .ok_or(LowerError::Unresolved)?;
-            let type_tag = vba_type_to_node_tag(result_type).ok_or(LowerError::UnsupportedType)?;
+                .ok_or(LowerErrorKind::Unresolved)?;
+            let type_tag = vba_type_to_node_tag(result_type).ok_or(LowerErrorKind::UnsupportedType)?;
             let opcode: u16 = if matches!(op, UnOpKind::Neg) { 7 } else { 6 };
             Ok(arena.alloc(NodeArena::node(opcode, type_tag, operand_ref.0, 0, 0, 0)))
         }

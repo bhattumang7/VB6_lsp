@@ -21,12 +21,17 @@ pub struct Source {
 }
 
 pub fn parse(name: &'static str, text: &str) -> Source {
+    parse_bytes(name, text.as_bytes())
+}
+
+/// [`parse`] of text already in the project's code page.
+pub fn parse_bytes(name: &'static str, text: &[u8]) -> Source {
     let mut context = ScannerContext::new(1, 1, 0x0409);
     context.intern_keywords();
     let mut arena = ExprArena::new();
-    let mut parser = Parser::new(&mut context, text.as_bytes());
+    let mut parser = Parser::new(&mut context, text);
     let top = parser.parse_module(&mut arena);
-    assert!(parser.diagnostics.is_empty(), "source has diagnostics: {text}");
+    assert!(parser.diagnostics.is_empty(), "source has diagnostics: {}", String::from_utf8_lossy(text));
     let spans = std::mem::take(&mut parser.node_spans);
     let visibility = std::mem::take(&mut parser.decl_public);
     drop(parser);

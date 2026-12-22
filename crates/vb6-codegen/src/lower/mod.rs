@@ -7,8 +7,8 @@
 //! builds a [`NodeArena`] sub-tree and calls [`Emitter::emit_expr`] followed
 //! by the appropriate typed store.
 //!
-//! Unhandled constructs return [`LowerError::UnsupportedNode`] or
-//! [`LowerError::UnsupportedType`] — never a silently wrong byte.
+//! Unhandled constructs return [`LowerErrorKind::UnsupportedNode`] or
+//! [`LowerErrorKind::UnsupportedType`] — never a silently wrong byte.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -17,7 +17,7 @@ use vb6_sema::sema::{
     BoundModule, BoundProc, BoundVar, BuiltinCall, ExternalClass, RtcArg, UnaryIntrinsic, VbaType,
     NameResolution, CompareMode,
 };
-use vb6_syntax::frontend::ast::{ExprArena, ExprNode, AstLit, BinOpKind, UnOpKind, DoKind, ExitKind, FileIoKind, LabelRef, OnErrorKind, ResumeTarget};
+use vb6_syntax::frontend::ast::{ExprArena, ExprNode, AstLit, BinOpKind, UnOpKind, DoKind, ExitKind, FileIoKind, LabelRef, OnErrorKind, ResumeTarget, Span};
 use vb6_syntax::support::arena::NodeId;
 
 use crate::bind::{LocalVar, ParamVar, ProcFrame, UdtLocal};
@@ -37,6 +37,7 @@ mod for_each;
 mod frame;
 mod intrinsics;
 mod objects;
+mod position;
 mod project;
 mod result;
 mod temps;
@@ -55,8 +56,8 @@ use project::{names_procedure, Home};
 pub use frame::{FrameInfo, FrameVariable, LineLabel, ProcedureFrame};
 
 /// Errors that can arise while lowering a proc.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LowerError {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LowerErrorKind {
     /// A variable or literal has a type whose P-code emission is not
     /// implemented (e.g. a user-defined type in an unsupported position).
     UnsupportedType,
@@ -75,11 +76,46 @@ pub enum LowerError {
     LineNumberOutOfRange,
 }
 
-impl From<UnsupportedType> for LowerError {
+impl From<UnsupportedType> for LowerErrorKind {
     fn from(_: UnsupportedType) -> Self {
-        LowerError::UnsupportedType
+        LowerErrorKind::UnsupportedType
     }
 }
+
+/// Why a module could not be lowered, and where in the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowerError {
+    pub kind: LowerErrorKind,
+    /// A token on the line of the error. `None` when the parser records no
+    /// position for any token of the construct at fault.
+    pub span: Option<Span>,
+}
+
+impl From<LowerErrorKind> for LowerError {
+    /// An error that no source position belongs to.
+    fn from(kind: LowerErrorKind) -> Self {
+        LowerError { kind, span: None }
+    }
+}
+
+impl LowerErrorKind {
+    fn at(self, span: Span) -> LowerError {
+        self.reported_at(position::recorded(span))
+    }
+
+    /// The error at `span`. No position is given for a limit that is found
+    /// only after the construct that passes it.
+    fn reported_at(self, span: Option<Span>) -> LowerError {
+        let span = match self {
+            Self::DataTooLarge | Self::ProcedureTooLarge | Self::LineNumberOutOfRange => None,
+            _ => span,
+        };
+        LowerError { kind: self, span }
+    }
+}
+
+/// The most bytes the code of one procedure can occupy.
+const PROCEDURE_CODE_LIMIT: usize = 0xffe8;
 
 /// The statements an `Exit` can leave.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -244,7 +280,7 @@ pub fn lower_module_in_project(
         .get(index)
         .copied()
         .flatten()
-        .ok_or(LowerError::ProcIndexOutOfRange)?;
+        .ok_or(LowerErrorKind::ProcIndexOutOfRange)?;
     let place = Place { project: standard_modules, module_index: Some(index), module_desc };
     lower_all(module, expr_arena, place)
 }
@@ -283,7 +319,7 @@ fn lower_all(
     place: Place,
 ) -> Result<ModuleCode, LowerError> {
     let mut table = ConstantTable::default();
-    let data = data::module_data(module)?;
+    let data = data::module_data(module, place.project)?;
     let mut static_block = DataBlock::default();
     let mut statics = Vec::new();
     let mut procs = Vec::with_capacity(module.procs.len());
@@ -358,7 +394,7 @@ fn lower_body<'m>(
     place: Place<'m>,
     static_block: DataBlock,
 ) -> Result<LoweredBody, LowerError> {
-    let proc = module.procs.get(proc_idx).ok_or(LowerError::ProcIndexOutOfRange)?;
+    let proc = module.procs.get(proc_idx).ok_or(LowerErrorKind::ProcIndexOutOfRange)?;
 
     // Build the local frame directly so `Const` locals can be skipped: a const
     // occupies NO frame space (VB6 folds it to a literal at each use site), but
@@ -372,8 +408,8 @@ fn lower_body<'m>(
     // callee receives a packed array of the caller's trailing arguments); it
     // belongs to the procedure-call tier, which is out of scope. Gate it cleanly
     // rather than emit a wrong frame.
-    if proc.params.iter().any(|p| p.flags.param_array) {
-        return Err(LowerError::UnsupportedNode);
+    if let Some(param) = proc.params.iter().find(|p| p.flags.param_array) {
+        return Err(LowerErrorKind::UnsupportedNode.at(param.name_span));
     }
     // A class reference takes the place of an `Object`.
     let param_types: Vec<VbaType> = proc
@@ -388,14 +424,15 @@ fn lower_body<'m>(
         .collect();
     let param_byref: Vec<bool> = proc.params.iter().map(|p| !p.flags.by_val).collect();
 
-    let (mut param_slots, mut parameters_end) =
-        param_frame_from_types(&param_types, &param_byref)?;
+    let at_procedure = |kind: LowerErrorKind| kind.at(proc.name_span);
+    let (mut param_slots, mut parameters_end) = param_frame_from_types(&param_types, &param_byref)
+        .map_err(|e| at_procedure(e.into()))?;
     if result_kind.is_some_and(result::ResultKind::by_reference) {
         param_slots.iter_mut().for_each(|slot| slot.frame_offset += 4);
         parameters_end += 4;
     }
     let mut global_offsets = vec![None; module.module_vars.len()];
-    for variable in data::module_data(module)?.variables {
+    for variable in data::module_data(module, place.project)?.variables {
         global_offsets[variable.var_idx] = Some(variable.offset);
     }
 
@@ -422,6 +459,8 @@ fn lower_body<'m>(
         line_tracking: proc_needs_line_tracking(NodeId(proc.body), expr_arena),
         line_markers: RefCell::new(Vec::new()),
         member_symbol: RefCell::new(None),
+        error_position: Cell::new(None),
+        statement_position: Cell::new(None),
     };
 
     // What no statement declares, such as a function's result, comes first in
@@ -429,7 +468,7 @@ fn lower_body<'m>(
     let declared = declared_names(NodeId(proc.body), expr_arena);
     for (local_idx, local) in proc.locals.iter().enumerate() {
         if !declared.contains(&local.sym_id) {
-            ctx.place_local(local_idx)?;
+            ctx.place_local(local_idx).map_err(|e| e.at(local.name_span))?;
         }
     }
 
@@ -440,13 +479,19 @@ fn lower_body<'m>(
         ctx.line_markers.borrow_mut().push(out.len());
         out.extend_from_slice(&[0x00, 0x00]);
     }
-    lower_block(&ctx, NodeId(proc.body), expr_arena, &mut out)?;
-    // …and closes with a trailer marker (delta 0), then the whole marker set is
-    // backpatched into a forward-delta chain.
+    lower_block(&ctx, NodeId(proc.body), expr_arena, &mut out)
+        .map_err(|kind| ctx.locate(kind))?;
+    // …and closes with a trailer marker (delta 0).
     if ctx.line_tracking {
         ctx.line_markers.borrow_mut().push(out.len());
         out.extend_from_slice(&[0x00, 0x00]);
-        patch_line_markers(&ctx, &mut out)?;
+    }
+    if out.len() + result::exit_code(result_kind).len() > PROCEDURE_CODE_LIMIT {
+        return Err(LowerErrorKind::ProcedureTooLarge.into());
+    }
+    // The whole marker set is backpatched into a forward-delta chain.
+    if ctx.line_tracking {
+        patch_line_markers(&ctx, &mut out);
     }
 
     patch_goto_jumps(&ctx, &mut out)?;
@@ -457,9 +502,9 @@ fn lower_body<'m>(
 
     // A variable read before the statement that declares it has no slot.
     if ctx.used_before_placed.get() {
-        return Err(LowerError::UnsupportedNode);
+        return Err(ctx.locate(LowerErrorKind::UnsupportedNode));
     }
-    let mut locals = ctx.frame_variables()?;
+    let mut locals = ctx.frame_variables().map_err(at_procedure)?;
     let result = frame::take_result(&mut locals, result_kind.is_some());
     let (frame_low, temporaries) = {
         let temps = ctx.temps.borrow();
@@ -488,7 +533,7 @@ const WIDE_LINE_MARKER: u8 = 0x02;
 
 /// Backpatch the line-table markers into a forward-delta chain: each marker
 /// gives the byte distance to the next one.
-fn patch_line_markers(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
+fn patch_line_markers(ctx: &LowerCtx, out: &mut Code) {
     let markers = ctx.line_markers.borrow();
     for w in markers.windows(2) {
         debug_assert_eq!(out[w[0]], LINE_MARKER);
@@ -496,9 +541,7 @@ fn patch_line_markers(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> 
         out[w[0] + 1] = match u8::try_from(delta) {
             Ok(delta) => delta,
             Err(_) => {
-                // A distance beyond 16 bits means a procedure too large to
-                // be described at all.
-                let delta = u16::try_from(delta).map_err(|_| LowerError::ProcedureTooLarge)?;
+                let delta = u16::try_from(delta).expect("the code is within its limit");
                 let mut wide = ctx.wide_operands.borrow_mut();
                 let index = wide.len();
                 wide.push(delta);
@@ -508,20 +551,19 @@ fn patch_line_markers(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> 
             }
         };
     }
-    Ok(())
 }
 
 /// Resolve forward/backward `GoTo` jumps now that every label's byte offset
 /// is known.
 fn patch_goto_jumps(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
     let labels = ctx.labels.borrow();
-    for (target, patch) in ctx.goto_patches.borrow().iter() {
+    for &(target, patch, position) in ctx.goto_patches.borrow().iter() {
         let off = labels
             .iter()
-            .find(|(l, _)| l == target)
+            .find(|(l, _)| *l == target)
             .map(|(_, o)| *o)
-            .ok_or(LowerError::Unresolved)?;
-        out[*patch..*patch + 2].copy_from_slice(&off.to_le_bytes());
+            .ok_or(LowerError { kind: LowerErrorKind::Unresolved, span: position })?;
+        out[patch..patch + 2].copy_from_slice(&off.to_le_bytes());
     }
     Ok(())
 }
@@ -590,10 +632,14 @@ fn layout_user_locals(
             if matches!(v.vba_type, VbaType::UserDefined(_) | VbaType::Array(_))
                 || v.fixed_string_len.is_some()
             {
-                return Err(LowerError::UnsupportedType);
+                return Err(LowerErrorKind::UnsupportedType.at(v.name_span));
             }
-            let kind = data::variable_kind(module, v)?;
-            static_offset = layout.static_block.place(&kind)?;
+            // Static records are refused above, so no other module is needed.
+            let kind = data::variable_kind(module, &[], v).map_err(|e| e.at(v.name_span))?;
+            static_offset = layout
+                .static_block
+                .place(&kind)
+                .map_err(|e| LowerErrorKind::from(e).at(v.name_span))?;
             layout.statics.push(StaticVariable {
                 proc_idx,
                 local_idx,
@@ -611,15 +657,16 @@ fn layout_user_locals(
 }
 
 /// Bind one non-static local to its frame storage.
-fn layout_frame_local(
-    module: &BoundModule,
+fn layout_frame_local<'m>(
+    module: &'m BoundModule,
+    project: &[Option<&'m BoundModule>],
     v: &BoundVar,
     frame: &mut ProcFrame,
-) -> Result<LocalBinding, LowerError> {
+) -> Result<LocalBinding, LowerErrorKind> {
     if let Some(n) = v.fixed_string_len {
         // The layout of an array of fixed-length strings is not implemented.
         if matches!(v.vba_type, VbaType::Array(_)) {
-            return Err(LowerError::UnsupportedType);
+            return Err(LowerErrorKind::UnsupportedType);
         }
         // A fixed-length string (`As String * n`) holds an inline Unicode
         // buffer of `n` chars = 2*n bytes.
@@ -630,9 +677,9 @@ fn layout_frame_local(
         return Ok((layout_array_local(v, frame), None));
     }
     if let VbaType::UserDefined(type_sym) = &v.vba_type {
-        return layout_user_defined_local(module, *type_sym, frame);
+        return layout_user_defined_local(module, project, *type_sym, frame);
     }
-    let tctx = type_ctx(&v.vba_type).ok_or(LowerError::UnsupportedType)?;
+    let tctx = type_ctx(&v.vba_type).ok_or(LowerErrorKind::UnsupportedType)?;
     Ok((frame.declare_anon(tctx), None))
 }
 
@@ -655,11 +702,12 @@ fn layout_array_local(v: &BoundVar, frame: &mut ProcFrame) -> LocalVar {
 
 /// Bind a local of a user-defined type: either a class instance or a
 /// `Type...End Type` record.
-fn layout_user_defined_local(
-    module: &BoundModule,
+fn layout_user_defined_local<'m>(
+    module: &'m BoundModule,
+    project: &[Option<&'m BoundModule>],
     type_sym: u32,
     frame: &mut ProcFrame,
-) -> Result<LocalBinding, LowerError> {
+) -> Result<LocalBinding, LowerErrorKind> {
     if module.class_field_info.contains_key(&type_sym) {
         // A class-instance local (`Dim o As New ClassName`): a plain
         // 4-byte object reference (ctx 0 — the same "Object/untyped
@@ -675,15 +723,15 @@ fn layout_user_defined_local(
     // every declared field (uniform-size fields only — see
     // `ProcFrame::declare_udt_local`). The slot list keeps an
     // index-aligned placeholder; the real binding lives in the UDT list.
-    let decl = module
-        .type_decls
-        .iter()
-        .find(|d| d.sym_id == type_sym)
-        .ok_or(LowerError::Unresolved)?;
+    // A local of an enumeration type is not laid out here.
+    let project::NamedType::Record { decl, .. } = project::named_type(module, project, type_sym)?
+    else {
+        return Err(LowerErrorKind::Unresolved);
+    };
     let field_ctxs: Vec<usize> = decl
         .members
         .iter()
-        .map(|m| type_ctx(&m.vba_type).ok_or(LowerError::UnsupportedType))
+        .map(|m| type_ctx(&m.vba_type).ok_or(LowerErrorKind::UnsupportedType))
         .collect::<Result<_, _>>()?;
     let udt = frame.declare_anon_udt(&field_ctxs);
     Ok((RECORD_SLOT, Some(udt)))
@@ -722,9 +770,16 @@ struct LowerCtx<'m> {
     /// Label definitions: `(label, byte offset)`, filled as labels are emitted.
     labels: RefCell<Vec<(LabelRef, u16)>>,
     /// Pending `GoTo` jumps: `(target label, patch offset)`, patched at proc end.
-    goto_patches: RefCell<Vec<(LabelRef, usize)>>,
+    /// Label jumps to fill in: the target, the operand's offset and the
+    /// position of the jumping statement.
+    goto_patches: RefCell<Vec<(LabelRef, usize, Option<Span>)>>,
+    /// Where the error being returned is, once the innermost statement or
+    /// expression it passed through has said.
+    error_position: Cell<Option<Option<Span>>>,
+    /// Where the statement being lowered starts.
+    statement_position: Cell<Option<Span>>,
     /// Numeric labels in the order the code first mentions them.
-    numeric_labels: RefCell<Vec<LabelRef>>,
+    numeric_labels: RefCell<Vec<(LabelRef, Option<Span>)>>,
     /// Values of operands too wide for their instruction, by index.
     wide_operands: RefCell<Vec<u16>>,
     /// The loops around the statement being lowered, innermost last.
@@ -784,31 +839,35 @@ impl<'m> LowerCtx<'m> {
     /// Give a local its place in the frame. It is taken when the declaring
     /// statement is reached, after the temporaries of the statements before it.
     /// `Static` and `Const` locals take none.
-    fn place_local(&self, idx: usize) -> Result<(), LowerError> {
+    fn place_local(&self, idx: usize) -> Result<(), LowerErrorKind> {
         let local = &self.proc.locals[idx];
         if local.is_static || local.is_const || self.is_placed(idx) {
             return Ok(());
         }
         let (slot, udt) =
-            layout_frame_local(self.module, local, self.temps.borrow_mut().frame_mut())?;
+            layout_frame_local(self.module, self.project, local, self.temps.borrow_mut().frame_mut())?;
         self.local_slots.borrow_mut()[idx] = Some(slot);
         self.local_udts.borrow_mut()[idx] = udt;
         Ok(())
     }
+    /// The error with the position noted for it.
+    fn locate(&self, kind: LowerErrorKind) -> LowerError {
+        kind.reported_at(self.error_position.get().flatten())
+    }
     fn is_placed(&self, idx: usize) -> bool {
         self.local_slots.borrow()[idx].is_some()
     }
-    fn local_slot(&self, idx: usize) -> Result<LocalVar, LowerError> {
+    fn local_slot(&self, idx: usize) -> Result<LocalVar, LowerErrorKind> {
         self.local_slots.borrow()[idx].ok_or_else(|| {
             self.used_before_placed.set(true);
-            LowerError::UnsupportedNode
+            LowerErrorKind::UnsupportedNode
         })
     }
     /// The locals that own frame storage, once all are placed.
-    fn frame_variables(&self) -> Result<Vec<FrameVariable>, LowerError> {
+    fn frame_variables(&self) -> Result<Vec<FrameVariable>, LowerErrorKind> {
         let slots = self.local_slots.borrow();
         let udts = self.local_udts.borrow();
-        frame::frame_variables(self.proc, &slots, &udts).ok_or(LowerError::UnsupportedNode)
+        frame::frame_variables(self.proc, &slots, &udts).ok_or(LowerErrorKind::UnsupportedNode)
     }
     fn local_class(&self, idx: usize) -> Option<&ExternalClass> {
         self.local_classes[idx].as_ref()
@@ -817,8 +876,8 @@ impl<'m> LowerCtx<'m> {
         &self.proc.params[idx].vba_type
     }
     /// The data offset of a module variable.
-    fn global_offset(&self, idx: usize) -> Result<u16, LowerError> {
-        self.global_offsets[idx].ok_or(LowerError::Unresolved)
+    fn global_offset(&self, idx: usize) -> Result<u16, LowerErrorKind> {
+        self.global_offsets[idx].ok_or(LowerErrorKind::Unresolved)
     }
 
     /// A temporary for the current statement; see [`temps::TempPool::take`].

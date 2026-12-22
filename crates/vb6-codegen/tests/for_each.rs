@@ -4,7 +4,7 @@
 mod common;
 
 use common::{bytes, lower};
-use vb6_codegen::{LowerError, ProcedureFrame, TemporaryKind, TemporaryList};
+use vb6_codegen::{LowerErrorKind, ProcedureFrame, TemporaryKind, TemporaryList};
 
 fn held(kind: TemporaryKind, offsets: &[i16]) -> TemporaryList {
     TemporaryList { kind, held: true, offsets: offsets.to_vec() }
@@ -215,17 +215,17 @@ fn leaving_the_procedure_inside_a_loop_is_a_plain_exit() {
 fn unsupported_loops_are_refused() {
     for (source, error) in [
         // A `ByRef` `Variant` group.
-        ("Sub S(o As Variant)\nDim v\nFor Each v In o\nNext\nEnd Sub\n", LowerError::UnsupportedType),
+        ("Sub S(o As Variant)\nDim v\nFor Each v In o\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         // A group that is not a variable.
-        ("Sub S()\nDim v\nFor Each v In Array(1)\nNext\nEnd Sub\n", LowerError::UnsupportedNode),
-        ("Sub S()\nDim v As Long, c\nFor Each v In c\nNext\nEnd Sub\n", LowerError::UnsupportedType),
-        ("Sub S()\nDim v As Object, a() As Long\nFor Each v In a\nNext\nEnd Sub\n", LowerError::UnsupportedType),
-        ("Sub S()\nDim v, c As Long\nFor Each v In c\nNext\nEnd Sub\n", LowerError::UnsupportedType),
+        ("Sub S()\nDim v\nFor Each v In Array(1)\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
+        ("Sub S()\nDim v As Long, c\nFor Each v In c\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        ("Sub S()\nDim v As Object, a() As Long\nFor Each v In a\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        ("Sub S()\nDim v, c As Long\nFor Each v In c\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         (
             "Private Type T\nX As Long\nEnd Type\nSub S()\nDim v, a() As T\nFor Each v In a\nNext\nEnd Sub\n",
-            LowerError::UnsupportedType,
+            LowerErrorKind::UnsupportedType,
         ),
-        ("Sub S()\nStatic v\nDim c\nFor Each v In c\nNext\nEnd Sub\n", LowerError::UnsupportedType),
+        ("Sub S()\nStatic v\nDim c\nFor Each v In c\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
     ] {
         assert_eq!(lower(source).result.expect_err(source), error, "{source}");
     }

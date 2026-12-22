@@ -37,12 +37,12 @@ pub(super) fn emit_concat_operand(
     op_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     match ctx.module.types.get(&op_id.0) {
         Some(VbaType::String) => {
             if let Some(len) = fixed_length(ctx, op_id) {
                 let resolution =
-                    ctx.module.resolutions.get(&op_id.0).ok_or(LowerError::Unresolved)?;
+                    ctx.module.resolutions.get(&op_id.0).ok_or(LowerErrorKind::Unresolved)?;
                 variable_slot(ctx, resolution)?.0.emit_address(ctx, out);
                 out.push(0x33);
                 out.extend_from_slice(&len.to_le_bytes());
@@ -53,7 +53,7 @@ pub(super) fn emit_concat_operand(
         }
         Some(ty) => {
             // Numeric operand: load it, then convert to String (e.g. Long → 0xfb 0xfe).
-            let src_tag = i32::from(conversion_tag(ty).ok_or(LowerError::UnsupportedType)?);
+            let src_tag = i32::from(conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?);
             let mut arena = NodeArena::new();
             let root = lower_expr(ctx, op_id, expr_arena, &mut arena)?;
             let mut emitter = Emitter::new(&arena);
@@ -174,7 +174,7 @@ pub(super) fn bucket_method_call_slots(
     params: &[(VbaType, bool)],
     needs_staging: &[bool],
     result_ctx: Option<usize>,
-) -> Result<BucketedSlots, LowerError> {
+) -> Result<BucketedSlots, LowerErrorKind> {
     fn claim(ctx: usize, order: &mut Vec<usize>, counts: &mut Vec<usize>) -> usize {
         let bucket = match order.iter().position(|&c| c == ctx) {
             Some(i) => i,
@@ -196,7 +196,7 @@ pub(super) fn bucket_method_call_slots(
             assign.push(None);
             continue;
         }
-        let ctx = crate::bridge::type_ctx(ty).ok_or(LowerError::UnsupportedType)?;
+        let ctx = crate::bridge::type_ctx(ty).ok_or(LowerErrorKind::UnsupportedType)?;
         assign.push(Some((ctx, claim(ctx, &mut order, &mut counts))));
     }
     let result = result_ctx.map(|ctx| (ctx, claim(ctx, &mut order, &mut counts)));
@@ -256,7 +256,7 @@ pub(super) fn class_method_arg_needs_staging(
 ///
 /// A non-addressable `Variant` argument is not implemented in either mode, so the
 /// caller additionally requires a plain-variable source for `Variant`.
-/// `UDT` is not implemented (`LowerError::UnsupportedNode`); ByVal needs a
+/// `UDT` is not implemented (`LowerErrorKind::UnsupportedNode`); ByVal needs a
 /// per-shape size and copy convention, which `static_var_size`'s fixed sizes do
 /// not give.
 pub(super) fn class_method_param_is_supported(ty: &VbaType, by_val: bool) -> bool {

@@ -400,3 +400,29 @@ fn the_root_record_counts_the_storage_the_program_step_reserves() {
     let record = only(data, &hex("f4 01 00 00"));
     assert_eq!(data[record + 0x14..record + 0x18], [0xD4, 0x02, 0, 0]);
 }
+
+/// The frame table of a procedure with a `String` local and then a `Variant` one, named by one
+/// letter each, when the machine's locale is `locale`.
+fn two_local_table(locale: u32) -> Vec<u8> {
+    let source = parse_bytes(
+        "Module1",
+        b"Sub Main()\n    Dim \xE0 As String\n    Dim \xE6 As Variant\nEnd Sub\n",
+    );
+    let mut project = project(vec![source.module()]);
+    project.facts.second_lcid = locale;
+    let object = read(&compile(project).unwrap());
+    let text = &object.section(".text").data;
+    let header = hex("14 00 00 00 00 00 02 00 00 00 00 00");
+    let at = text.windows(header.len()).position(|window| window == header);
+    let at = at.expect("a table of two entries");
+    text[at..at + 0x14].to_vec()
+}
+
+/// The locals are listed by the chain their names fall in under the machine's locale, not the
+/// project's language.
+#[test]
+fn locals_are_listed_by_the_machines_locale() {
+    let header = "14 00 00 00 00 00 02 00 00 00 00 00";
+    assert_eq!(two_local_table(0x409), hex(&format!("{header} | 68 ff 02 00 | 78 ff 01 00")));
+    assert_eq!(two_local_table(0x41F), hex(&format!("{header} | 78 ff 01 00 | 68 ff 02 00")));
+}

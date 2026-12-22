@@ -2,7 +2,7 @@
 
 use vb6_codegen::module_data::DataKind;
 use vb6_codegen::{
-    lower_module, LowerError, ModuleCode, ModuleData, ModuleVariable, StaticData, StaticVariable,
+    lower_module, LowerErrorKind, ModuleCode, ModuleData, ModuleVariable, StaticData, StaticVariable,
 };
 use vb6_sema::frontend::ast::ExprArena;
 use vb6_sema::frontend::parser::Parser;
@@ -11,7 +11,7 @@ use vb6_sema::sema::bind_with_classes;
 
 struct Lowered {
     ctx: ScannerContext,
-    result: Result<ModuleCode, LowerError>,
+    result: Result<ModuleCode, LowerErrorKind>,
 }
 
 impl Lowered {
@@ -46,7 +46,7 @@ fn lower(source: &str) -> Lowered {
     drop(parser);
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &Default::default());
     let result = lower_module(&module, &arena, 0x0008);
-    Lowered { ctx, result }
+    Lowered { ctx, result: result.map_err(|error| error.kind) }
 }
 
 fn array(element: DataKind, dimensions: u16) -> DataKind {
@@ -168,7 +168,7 @@ fn a_member_bound_that_is_not_a_literal_is_refused() {
         "End Type\n",
         "Dim v As T\n",
     ));
-    assert_eq!(lowered.result.as_ref().err(), Some(&LowerError::UnsupportedNode));
+    assert_eq!(lowered.result.as_ref().err(), Some(&LowerErrorKind::UnsupportedNode));
 }
 
 #[test]
@@ -177,7 +177,7 @@ fn data_past_the_block_limit_is_refused() {
         "Dim a As String * 32000\n",
         "Dim b As String * 32000\n",
     ));
-    assert_eq!(lowered.result.as_ref().err(), Some(&LowerError::DataTooLarge));
+    assert_eq!(lowered.result.as_ref().err(), Some(&LowerErrorKind::DataTooLarge));
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn a_length_or_bound_that_is_not_a_literal_is_refused() {
         "Const n = 3\nDim a(n) As Long\n",
         "Const n = 3\nType R\n  a(n) As Long\nEnd Type\nDim r As R\n",
     ] {
-        assert_eq!(lower(source).result.unwrap_err(), LowerError::UnsupportedNode, "{source}");
+        assert_eq!(lower(source).result.unwrap_err(), LowerErrorKind::UnsupportedNode, "{source}");
     }
 }
 
@@ -319,7 +319,7 @@ fn stores_that_need_other_operations_are_refused() {
         "Dim o As Object\nSub S()\no = 1\nEnd Sub\n",
         "Sub S(o As Object)\no = 1\nEnd Sub\n",
     ] {
-        assert_eq!(lower(source).result.unwrap_err(), LowerError::UnsupportedType, "{source}");
+        assert_eq!(lower(source).result.unwrap_err(), LowerErrorKind::UnsupportedType, "{source}");
     }
 }
 

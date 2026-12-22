@@ -229,6 +229,7 @@ fn a_public_constant_of_another_module_is_its_value() {
         ("Limit", "Title"),
         ("Module2.Limit", "Module2.Title"),
         ("Project1.Module2.Limit", "Project1.Module2.Title"),
+        ("Project1.Limit", "Project1.Title"),
     ] {
         let named = two_modules(&users(number, text), constants).unwrap();
         assert_eq!(named, literal, "{number}, {text}");
@@ -241,7 +242,7 @@ fn a_private_constant_of_another_module_is_not_in_scope() {
     for constant in ["Private Const Limit As Integer = 7\n", "Const Limit As Integer = 7\n"] {
         match two_modules(user, constant) {
             Err(CompileError::Lower { module, error }) => {
-                assert_eq!((module.as_str(), format!("{error:?}")), ("Module1", "Unresolved".into()));
+                assert_eq!((module.as_str(), format!("{:?}", error.kind)), ("Module1", "Unresolved".into()));
             }
             Err(CompileError::Binding { module, diagnostics }) => {
                 panic!("{module}: {diagnostics:?}")

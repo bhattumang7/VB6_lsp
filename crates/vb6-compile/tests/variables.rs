@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use vb6_codegen::LowerError;
+use vb6_codegen::LowerErrorKind;
 use vb6_compile::*;
 use vb6_sema::sema::VbaType;
 
@@ -209,7 +209,7 @@ fn a_local_array_of_fixed_length_strings_is_refused() {
         let source = parse("Module1", &text);
         match compile(project(vec![source.module()])) {
             Err(CompileError::Lower { module: name, error }) => {
-                assert_eq!((name, error), (module(), LowerError::UnsupportedType), "{text}");
+                assert_eq!((name, error.kind), (module(), LowerErrorKind::UnsupportedType), "{text}");
             }
             other => panic!("{text}: {other:?}"),
         }

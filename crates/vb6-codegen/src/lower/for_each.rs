@@ -10,7 +10,7 @@ use vb6_syntax::support::arena::NodeId;
 
 use super::assign::{variable_slot, Slot};
 use super::stmt::lower_block;
-use super::{LoopKind, LoopScope, LowerCtx, LowerError};
+use super::{LoopKind, LoopScope, LowerCtx, LowerErrorKind};
 use crate::constants::Code;
 use crate::emit::Emitter;
 use crate::node::NodeArena;
@@ -67,11 +67,11 @@ fn named_variable<'a>(
     ctx: &'a LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<(Slot, &'a VbaType), LowerError> {
+) -> Result<(Slot, &'a VbaType), LowerErrorKind> {
     if !matches!(expr_arena.get(id), ExprNode::NameRef { .. }) {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     }
-    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerError::Unresolved)?;
+    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
     variable_slot(ctx, resolution)
 }
 
@@ -96,13 +96,13 @@ fn plan(
     parts: &ForEachParts,
     variable: &VbaType,
     expr_arena: &ExprArena,
-) -> Result<Plan, LowerError> {
+) -> Result<Plan, LowerErrorKind> {
     let (group, ty) = named_variable(ctx, parts.collection_id, expr_arena)?;
     if let VbaType::Array(element) = ty {
         if *variable != VbaType::Variant {
-            return Err(LowerError::UnsupportedType);
+            return Err(LowerErrorKind::UnsupportedType);
         }
-        let element = element_var_type(element).ok_or(LowerError::UnsupportedType)?;
+        let element = element_var_type(element).ok_or(LowerErrorKind::UnsupportedType)?;
         let mut code = Code::default();
         group.emit_address(ctx, &mut code);
         let mut temps = ctx.temps.borrow_mut();
@@ -113,7 +113,7 @@ fn plan(
 
     // A `ByRef` `Variant` is first copied through its reference.
     if *ty == VbaType::Variant && matches!(group, Slot::ByRef(_)) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     let mut code = Code::default();
     match ty {
@@ -125,7 +125,7 @@ fn plan(
         }
         // An object held by a variable is enumerated as it is, with no copy.
         VbaType::Object => group.emit_value(ctx, OBJECT, &mut code),
-        _ => return Err(LowerError::UnsupportedType),
+        _ => return Err(LowerErrorKind::UnsupportedType),
     }
 
     let mut temps = ctx.temps.borrow_mut();
@@ -148,10 +148,10 @@ pub(super) fn lower_for_each(
     parts: &ForEachParts,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (variable, variable_type) = named_variable(ctx, parts.var_id, expr_arena)?;
     if !matches!(variable_type, VbaType::Variant | VbaType::Object) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     let Plan { group, instructions, temporary, element } =
         plan(ctx, parts, variable_type, expr_arena)?;

@@ -45,7 +45,7 @@ pub(super) fn object_variable(
     ctx: &LowerCtx,
     node: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Option<ObjectVariable>, LowerError> {
+) -> Result<Option<ObjectVariable>, LowerErrorKind> {
     if !matches!(expr_arena.get(node), ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. }) {
         return Ok(None);
     }
@@ -76,10 +76,10 @@ pub(super) fn object_variable(
 
 impl ObjectVariable {
     /// Push the reference, without taking a new one.
-    pub(super) fn emit_load(&self, ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
+    pub(super) fn emit_load(&self, ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerErrorKind> {
         if self.is_new {
             let (Place::Slot(slot), Some(class)) = (&self.place, self.class) else {
-                return Err(LowerError::UnsupportedType);
+                return Err(LowerErrorKind::UnsupportedType);
             };
             slot.emit_address(ctx, out);
             out.push(0x56);
@@ -157,7 +157,7 @@ pub(super) fn lower_set_variable(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<bool, LowerError> {
+) -> Result<bool, LowerErrorKind> {
     let Some(target) = object_variable(ctx, target_id, expr_arena)? else {
         return Ok(false);
     };
@@ -171,12 +171,12 @@ pub(super) fn lower_set_variable(
         }
         ExprNode::New { type_spec } => {
             let ExprNode::UserType { name, child: None } = expr_arena.get(*type_spec) else {
-                return Err(LowerError::UnsupportedNode);
+                return Err(LowerErrorKind::UnsupportedNode);
             };
             // Converting a new instance leaves it to be released afterwards,
             // which is not implemented.
             if needs_cast(target.class, Some(*name)) {
-                return Err(LowerError::UnsupportedType);
+                return Err(LowerErrorKind::UnsupportedType);
             }
             out.extend_from_slice(&[0xfd, 0xf4]);
             out.push_constant(Constant::ClassDescriptor(*name));
@@ -210,7 +210,7 @@ fn lower_returned_object(
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<bool, LowerError> {
+) -> Result<bool, LowerErrorKind> {
     let (func, args) = match expr_arena.get(value_id) {
         ExprNode::Call { func, args } => (*func, *args),
         ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. } => (value_id, value_id),
@@ -222,12 +222,12 @@ fn lower_returned_object(
         return Ok(false);
     };
     let Some(source) = reference_class(ctx.module, &proc.ret_type) else {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     };
     // Converting the returned object leaves it to be released afterwards,
     // which is not implemented.
     if needs_cast(target, source) {
-        return Err(LowerError::UnsupportedType);
+        return Err(LowerErrorKind::UnsupportedType);
     }
     intrinsics::lower_call(ctx, func, args, true, expr_arena, out)?;
     Ok(true)

@@ -2,15 +2,17 @@
 
 #![allow(dead_code)]
 
-use vb6_codegen::{lower_module, LowerError, ModuleCode};
-use vb6_sema::frontend::ast::ExprArena;
+use vb6_codegen::{lower_module, LowerErrorKind, ModuleCode};
+use vb6_sema::frontend::ast::{ExprArena, Span};
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::bind_with_classes;
 
 pub struct Lowered {
     pub ctx: ScannerContext,
-    pub result: Result<ModuleCode, LowerError>,
+    pub result: Result<ModuleCode, LowerErrorKind>,
+    /// Where the error is, when lowering refused.
+    pub error_span: Option<Span>,
 }
 
 impl Lowered {
@@ -35,7 +37,8 @@ pub fn lower(source: &str) -> Lowered {
     drop(parser);
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &Default::default());
     let result = lower_module(&module, &arena, 0x0008);
-    Lowered { ctx, result }
+    let error_span = result.as_ref().err().and_then(|error| error.span);
+    Lowered { ctx, result: result.map_err(|error| error.kind), error_span }
 }
 
 pub fn bytes(text: &str) -> Vec<u8> {

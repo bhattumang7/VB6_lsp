@@ -3,7 +3,7 @@
 use vb6_sema::frontend::ast::ProcKind;
 use vb6_sema::sema::{BoundModule, BoundProc, VbaType};
 
-use super::LowerError;
+use super::LowerErrorKind;
 
 /// The kind of value a `Function` or `Property Get` returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub(super) enum ResultKind {
 
 impl ResultKind {
     /// The kind of `proc`'s result; `None` for a procedure without one.
-    pub(super) fn of(module: &BoundModule, proc: &BoundProc) -> Result<Option<Self>, LowerError> {
+    pub(super) fn of(module: &BoundModule, proc: &BoundProc) -> Result<Option<Self>, LowerErrorKind> {
         if !matches!(proc.kind, ProcKind::Function | ProcKind::PropGet) {
             return Ok(None);
         }
@@ -47,7 +47,7 @@ impl ResultKind {
             VbaType::UserDefined(sym) if module.class_field_info.contains_key(sym) => Self::Object,
             // A record result is not implemented.
             VbaType::UserDefined(_) | VbaType::Decimal | VbaType::Any => {
-                return Err(LowerError::UnsupportedType)
+                return Err(LowerErrorKind::UnsupportedType)
             }
         }))
     }

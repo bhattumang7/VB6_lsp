@@ -2,7 +2,7 @@
 
 use vb6_codegen::{
     TemporaryKind, TemporaryList, 
-    lower_module, FrameInfo, FrameVariable, LineLabel, LowerError, ModuleCode, ProcedureFrame,
+    lower_module, FrameInfo, FrameVariable, LineLabel, LowerErrorKind, ModuleCode, ProcedureFrame,
 };
 use vb6_sema::frontend::ast::ExprArena;
 use vb6_sema::frontend::parser::Parser;
@@ -11,7 +11,7 @@ use vb6_sema::sema::{bind_with_classes, VbaType};
 
 struct Lowered {
     ctx: ScannerContext,
-    result: Result<ModuleCode, LowerError>,
+    result: Result<ModuleCode, LowerErrorKind>,
 }
 
 impl Lowered {
@@ -36,7 +36,7 @@ fn lower(source: &str) -> Lowered {
     drop(parser);
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &Default::default());
     let result = lower_module(&module, &arena, 0x0008);
-    Lowered { ctx, result }
+    Lowered { ctx, result: result.map_err(|error| error.kind) }
 }
 
 fn bytes(text: &str) -> Vec<u8> {
@@ -132,7 +132,7 @@ fn numeric_labels_are_held_last_mentioned_first() {
 #[test]
 fn line_number_beyond_16_bits_is_refused() {
     let lowered = lower("Sub S()\n70000:\nEnd Sub\n");
-    assert_eq!(lowered.result, Err(LowerError::LineNumberOutOfRange));
+    assert_eq!(lowered.result, Err(LowerErrorKind::LineNumberOutOfRange));
 }
 
 /// `x = x + x + ...` with `terms` operands, after a numeric label, then `x = 1`.

@@ -386,6 +386,8 @@ pub enum CompareMode {
 /// The fully-bound representation of one VBA module.
 #[derive(Debug, Default, Clone)]
 pub struct BoundModule {
+    /// Source positions of the nodes that have one, as the parser recorded them.
+    pub node_spans: crate::frontend::ast::NodeSpans,
     /// All procedures in declaration order.
     pub procs: Vec<BoundProc>,
     /// Module-level variable declarations.
@@ -427,6 +429,10 @@ pub struct BoundModule {
     /// individually here (by walking the matched `ExternalClass::members` in
     /// declaration order and summing slot widths — see [`ResolvedClassMember`]).
     pub class_member_slots: std::collections::HashMap<u32, ResolvedClassMember>,
+    /// What each type name stands for in a project, by the sym
+    /// `VbaType::UserDefined` holds; `None` for a name that stands for more
+    /// than one declaration. Empty for a module bound alone.
+    pub project_types: std::collections::HashMap<u32, Option<(usize, ExternalDecl)>>,
     /// Named types behind the module's declarations (see [`DeclTypeNames`]).
     pub decl_types: DeclTypeNames,
     /// `Attribute VB_Name = "…"`, as written.

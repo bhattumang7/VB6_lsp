@@ -18,14 +18,14 @@ pub(super) fn lower_file_io(
     node_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let ExprNode::FileIoStmt { kind, channel, args, open_mode, open_flags, .. } = expr_arena.get(node_id) else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     // Only `Close` and `Name` come without a channel; a `Print` without one is
     // the drawing method of a form or printer, not a file statement.
     let channel = *channel;
-    let numbered = || channel.ok_or(LowerError::UnsupportedNode);
+    let numbered = || channel.ok_or(LowerErrorKind::UnsupportedNode);
     match kind {
         FileIoKind::Close => lower_close(ctx, args, expr_arena, out),
         FileIoKind::Name => lower_rename(ctx, args, expr_arena, out),
@@ -86,7 +86,7 @@ fn lower_plain_value(
     ctx: &LowerCtx,
     node: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let node = unwrap_parens(node, expr_arena);
     if creates_temp(ctx.module, node, expr_arena) {
         unimplemented!("file statement value: keep a call's string or Variant result in a temporary");
@@ -108,7 +108,7 @@ fn lower_numeric(
     node: NodeId,
     target: u16,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let node = unwrap_parens(node, expr_arena);
     if creates_temp(ctx.module, node, expr_arena) {
         unimplemented!("file statement number: keep a call's string or Variant result in a temporary");
@@ -158,7 +158,7 @@ fn lower_string(
     converts: bool,
     expr_arena: &ExprArena,
     temps: &mut Vec<i16>,
-) -> Result<Code, LowerError> {
+) -> Result<Code, LowerErrorKind> {
     let node = unwrap_parens(node, expr_arena);
     let mut out = Code::new();
     if matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. }) {
@@ -207,7 +207,7 @@ pub(super) fn fixed_length(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
 }
 
 /// The declared type of the plain variable `node` names.
-fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<&'a VbaType, LowerError> {
+fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<&'a VbaType, LowerErrorKind> {
     // Only a plain name is supported: an array element or a member needs its own
     // address computation, and any other expression a temporary copy.
     if ctx.module.resolutions.get(&node.0).is_some_and(|r| ctx.is_constant(r)) {
@@ -216,7 +216,7 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
     if !ctx.is_variable_name(expr_arena, node) {
         unimplemented!("address of an array element, member or temporary copy of an expression");
     }
-    match ctx.module.resolutions.get(&node.0).ok_or(LowerError::Unresolved)? {
+    match ctx.module.resolutions.get(&node.0).ok_or(LowerErrorKind::Unresolved)? {
         NameResolution::Local { local_idx, .. } => {
             let local = &ctx.proc.locals[*local_idx];
             if local.array_dims.is_some() {
@@ -232,7 +232,7 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
         }
         resolution => {
             let (var, _) =
-                ctx.module_variable(resolution).ok_or(LowerError::UnsupportedNode)?;
+                ctx.module_variable(resolution).ok_or(LowerErrorKind::UnsupportedNode)?;
             if var.array_dims.is_some() {
                 unimplemented!("file statement operand that is a constant copy or a whole array");
             }
@@ -242,10 +242,10 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
 }
 
 /// Push the address of the plain variable `node` names.
-fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<Code, LowerError> {
+fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<Code, LowerErrorKind> {
     variable_type(ctx, node, expr_arena)?;
     let mut out = Code::new();
-    match ctx.module.resolutions.get(&node.0).ok_or(LowerError::Unresolved)? {
+    match ctx.module.resolutions.get(&node.0).ok_or(LowerErrorKind::Unresolved)? {
         NameResolution::Local { local_idx, .. } => {
             if ctx.proc.locals[*local_idx].is_static {
                 emit_static_access(ctx, &mut out, &[0x06], ctx.static_offsets[*local_idx]);
@@ -285,8 +285,8 @@ fn lower_open(
     operands: [u8; 2],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
-    let &path = args.first().ok_or(LowerError::UnsupportedNode)?;
+) -> Result<(), LowerErrorKind> {
+    let &path = args.first().ok_or(LowerErrorKind::UnsupportedNode)?;
     let mut temps = Vec::new();
     out.append(&lower_string(ctx, path, true, expr_arena, &mut temps)?);
     out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
@@ -306,7 +306,7 @@ fn lower_close(
     channels: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     if channels.is_empty() {
         out.extend_from_slice(&[0xfd, 0x3e]);
         return Ok(());
@@ -323,9 +323,9 @@ fn lower_rename(
     paths: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let &[old, new] = paths else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     // Temporaries are taken for the old path before the new one.
     let mut temps = Vec::new();
@@ -342,9 +342,9 @@ fn lower_seek(
     args: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let &[position] = args else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
     out.append(&lower_numeric(ctx, position, LONG, expr_arena)?);
@@ -361,7 +361,7 @@ fn lower_lock(
     args: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let written = |index: usize| {
         args.get(index).copied().filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg))
     };
@@ -391,15 +391,15 @@ fn lower_line_input(
     args: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let &[target] = args else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     let read = match variable_type(ctx, target, expr_arena)? {
         VbaType::String if fixed_length(ctx, target).is_none() => 0xc0,
         VbaType::Variant => 0xbf,
         VbaType::String => unimplemented!("Line Input into a fixed-length string: read a temporary and copy it back"),
-        _ => return Err(LowerError::UnsupportedType),
+        _ => return Err(LowerErrorKind::UnsupportedType),
     };
     out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
     out.extend(variable_address(ctx, target, expr_arena)?);
@@ -408,7 +408,7 @@ fn lower_line_input(
 }
 
 /// The code of a type in an item list, and the bytes its value takes on the stack.
-fn item_type(ty: &VbaType) -> Result<(u8, u16), LowerError> {
+fn item_type(ty: &VbaType) -> Result<(u8, u16), LowerErrorKind> {
     Ok(match ty {
         VbaType::Byte => (0x11, 4),
         VbaType::Integer => (0x02, 4),
@@ -422,7 +422,7 @@ fn item_type(ty: &VbaType) -> Result<(u8, u16), LowerError> {
         // Passed by address.
         VbaType::Variant => (0x0c, 4),
         VbaType::Object => unimplemented!("object in an item list: go through its default member"),
-        _ => return Err(LowerError::UnsupportedType),
+        _ => return Err(LowerErrorKind::UnsupportedType),
     })
 }
 
@@ -451,9 +451,9 @@ struct OutputItem {
     position: bool,
 }
 
-fn output_item(ctx: &LowerCtx, index: usize, item: NodeId, expr_arena: &ExprArena) -> Result<OutputItem, LowerError> {
+fn output_item(ctx: &LowerCtx, index: usize, item: NodeId, expr_arena: &ExprArena) -> Result<OutputItem, LowerErrorKind> {
     let &ExprNode::PrintItem { kind, value, separator } = expr_arena.get(item) else {
-        return Err(LowerError::UnsupportedNode);
+        return Err(LowerErrorKind::UnsupportedNode);
     };
     let separator_bits = match separator {
         PrintSeparator::Comma => 0,
@@ -472,7 +472,7 @@ fn output_item(ctx: &LowerCtx, index: usize, item: NodeId, expr_arena: &ExprAren
     match (kind, value) {
         (PrintItemKind::Value, Some(value)) => {
             let value = unwrap_parens(value, expr_arena);
-            let ty = ctx.module.types.get(&value.0).ok_or(LowerError::UnsupportedType)?;
+            let ty = ctx.module.types.get(&value.0).ok_or(LowerErrorKind::UnsupportedType)?;
             let (code, bytes) = item_type(ty)?;
             codes.push(code | separator_bits);
             pushed = Some((value, bytes));
@@ -494,7 +494,7 @@ fn output_item(ctx: &LowerCtx, index: usize, item: NodeId, expr_arena: &ExprAren
             codes.push(0);
             codes.extend(empty_entry(true));
         }
-        (PrintItemKind::Spc, None) => return Err(LowerError::UnsupportedNode),
+        (PrintItemKind::Spc, None) => return Err(LowerErrorKind::UnsupportedNode),
     }
     Ok(OutputItem { codes, value: pushed, position: kind != PrintItemKind::Value })
 }
@@ -507,7 +507,7 @@ fn lower_output(
     args: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let items: Vec<OutputItem> = args
         .iter()
         .enumerate()
@@ -559,7 +559,7 @@ fn lower_input(
     targets: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let mut codes = Vec::with_capacity(targets.len());
     for &target in targets {
         let ty = variable_type(ctx, target, expr_arena)?;
@@ -585,11 +585,11 @@ fn lower_record_io(
     args: &[NodeId],
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<(), LowerError> {
+) -> Result<(), LowerErrorKind> {
     let (record, variable) = match *args {
         [variable] => (None, variable),
         [record, variable] => (Some(record), variable),
-        _ => return Err(LowerError::UnsupportedNode),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let ty = variable_type(ctx, variable, expr_arena)?;
     let fixed = fixed_length(ctx, variable);
@@ -602,7 +602,7 @@ fn lower_record_io(
         VbaType::Variant => -1,
         VbaType::UserDefined(_) => unimplemented!("Get/Put of a record: its size or layout description"),
         // Objects cannot be read or written.
-        _ => return Err(LowerError::UnsupportedType),
+        _ => return Err(LowerErrorKind::UnsupportedType),
     };
     out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
     if let Some(record) = record {

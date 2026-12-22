@@ -3,7 +3,7 @@
 mod common;
 
 use common::{bytes, lower};
-use vb6_codegen::LowerError;
+use vb6_codegen::LowerErrorKind;
 
 #[track_caller]
 fn check(body: &str, code: &str) {
@@ -12,7 +12,7 @@ fn check(body: &str, code: &str) {
 }
 
 #[track_caller]
-fn refused(body: &str, error: LowerError) {
+fn refused(body: &str, error: LowerErrorKind) {
     let result = lower(&format!("Sub S()\n{body}\nEnd Sub\n")).result;
     assert_eq!(result.expect_err("refused"), error, "{body}");
 }
@@ -120,7 +120,7 @@ fn an_array_index_is_converted_to_long() {
 
 #[test]
 fn conversions_that_are_not_implemented_are_refused() {
-    refused("Dim o As Object\nDim l As Long\nl = o", LowerError::UnsupportedType);
-    refused("Dim v\nv = v + 1.5", LowerError::UnsupportedNode);
-    refused("Dim b As Boolean\nDim s As String\ns = CStr(b)", LowerError::UnsupportedNode);
+    refused("Dim o As Object\nDim l As Long\nl = o", LowerErrorKind::UnsupportedType);
+    refused("Dim v\nv = v + 1.5", LowerErrorKind::UnsupportedNode);
+    refused("Dim b As Boolean\nDim s As String\ns = CStr(b)", LowerErrorKind::UnsupportedNode);
 }
