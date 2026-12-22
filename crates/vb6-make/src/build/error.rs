@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use vb6_build::ObjectNameError;
 use vb6_compile::CompileError;
-use vb6_link::LinkError;
+use vb6_link::{BindError, LinkError};
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::icon::IconError;
@@ -65,6 +65,9 @@ pub enum BuildError {
     Icon(IconError),
     Compile(CompileError),
     Link(LinkError),
+    /// The program was written, but what binding it to its imports gives is
+    /// not defined.
+    Bind(BindError),
     /// No object file can be named beside the output.
     ObjectName(ObjectNameError),
     /// A name with characters the project's code page does not have.
@@ -127,6 +130,7 @@ impl fmt::Display for BuildError {
             BuildError::Icon(error) => write!(f, "{error:?}"),
             BuildError::Compile(error) => error.fmt(f),
             BuildError::Link(error) => error.fmt(f),
+            BuildError::Bind(error) => error.fmt(f),
             BuildError::ObjectName(error) => write!(f, "cannot name an object file: {error:?}"),
             BuildError::Name(name) => write!(f, "{name} is not in the project's code page"),
             BuildError::Write { path, error } => write!(f, "cannot write {}: {error}", path.display()),

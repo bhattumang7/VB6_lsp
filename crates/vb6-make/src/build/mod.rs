@@ -3,6 +3,7 @@
 //! Projects of standard modules compiled to p-code and started by `Sub Main`
 //! are built. Every other part of a project is refused with an error naming it.
 
+mod binding;
 mod command_line;
 mod compatibility;
 mod error;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use encoding_rs::Encoding;
 use vb6_compile::CompileError;
 
+pub use binding::{bind_program, ImportSearch};
 pub use command_line::{parse_command_line, ArgumentError, CommandLine, CommandLineError, Mode};
 pub use error::{BuildError, Unsupported};
 
@@ -95,6 +97,7 @@ fn reached_compile(error: &BuildError) -> bool {
         | BuildError::Source { .. }
         | BuildError::Compile(_)
         | BuildError::Link(_)
+        | BuildError::Bind(_)
         | BuildError::ObjectName(_)
         | BuildError::Name(_)
         | BuildError::Write { .. } => true,
