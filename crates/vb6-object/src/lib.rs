@@ -20,3 +20,4 @@ mod writer;
 
 pub use builder::{Anchor, ObjectBuilder, ResourceId, SectionFlags, SectionId};
 pub use error::ObjectError;
+pub use sort::sort_by;

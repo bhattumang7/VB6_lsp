@@ -5,7 +5,8 @@ use std::cmp::Ordering;
 /// Partitions of this size or smaller are selection sorted.
 const SMALL: usize = 8;
 
-pub(crate) fn sort_by<T>(items: &mut [T], compare: impl Fn(&T, &T) -> Ordering) {
+/// Sorts in place; elements that compare equal end up where the partitioning leaves them.
+pub fn sort_by<T>(items: &mut [T], compare: impl Fn(&T, &T) -> Ordering) {
     if items.len() < 2 {
         return;
     }
