@@ -147,8 +147,9 @@ pub fn build_compatible_library(
         if let Some((_, coclass)) = matched.coclass {
             class.class_id = coclass;
         }
-        // The id is only held on to when the earlier class is continued as a whole.
-        let keep = matched.coclass.is_some() && !changed;
+        // The ids are only held on to when the earlier class is continued as a whole. A coclass
+        // continued without its interface passes on the class id alone.
+        let keep = matched.coclass.is_some() && interface.is_some() && !changed;
         let mut old_ids = Vec::new();
         if let Some((position, id, old)) = interface {
             let mut ids = recorded(old.interface_ids.as_ref(), id);
@@ -161,8 +162,6 @@ pub fn build_compatible_library(
             old_ids = ids;
             class.compatibility = Some(Compatibility { position, old_interface_ids: old_ids.clone() });
             class.version = (old.version.0, old.version.1.wrapping_add(u16::from(changed)));
-        } else if matched.coclass.is_some() {
-            unimplemented!("give an interface to a class whose coclass alone continues an earlier one");
         }
         records[index].interface_ids = old_ids;
         records[index].interface_ids.push(class.interface_id);

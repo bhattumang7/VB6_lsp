@@ -18,7 +18,7 @@ impl Number {
             Value::Integer(VT_I4, n) => Number::Whole(i64::from(n as i32)),
             Value::Integer(VT_UI1, n) => Number::Whole(i64::from(n as u8)),
             Value::Single(r) => Number::Real(f64::from(r)),
-            Value::Double(r) => Number::Real(r),
+            Value::Double(r) | Value::Date(r) => Number::Real(r),
             _ => return None,
         })
     }
@@ -109,6 +109,9 @@ pub(super) fn default_value(
     }
     let target = mix & !VT_BYREF;
     let source = match value {
+        Value::Empty => VT_EMPTY,
+        Value::Null => VT_NULL,
+        Value::Date(_) => VT_DATE,
         Value::Integer(vt, _) => *vt,
         Value::Single(_) => VT_R4,
         Value::Double(_) => VT_R8,
@@ -183,7 +186,7 @@ pub(super) fn default_value(
                     if !(r > DATE_AFTER && r < DATE_BEFORE) {
                         return Err(overflow());
                     }
-                    Ok(Stored::Date(r))
+                    Ok(Stored::Value(Value::Date(r)))
                 }
             }
         }

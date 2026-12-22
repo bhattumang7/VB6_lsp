@@ -97,9 +97,8 @@ fn values_are_packed_when_they_fit_and_shared_when_stored() {
 }
 
 #[test]
-fn a_date_constant_is_stored_as_the_double_its_number_carries() {
-    let bits = 1.5f64.to_bits() as i64;
-    let data = file(constants(&[Value::Integer(7, bits)]));
+fn a_date_constant_is_stored_as_its_double() {
+    let data = file(constants(&[Value::Date(1.5)]));
     assert_eq!(int(&data, members(&data, 0) + 4 + 16), 0);
     let mut stored = vec![7, 0];
     stored.extend(1.5f64.to_le_bytes());
@@ -113,6 +112,8 @@ fn constants_of_types_that_cannot_be_stored() {
         (Value::Integer(9, 1), MsftError::TypeMismatch(0)),
         (Value::Integer(13, -1), MsftError::TypeMismatch(0)),
         (Value::Integer(0, 0), MsftError::BadType(0)),
+        (Value::Empty, MsftError::BadType(0)),
+        (Value::Null, MsftError::BadType(1)),
         (Value::Integer(12, 0), MsftError::BadType(12)),
         (Value::Integer(25, 0), MsftError::BadType(25)),
     ];
@@ -293,7 +294,7 @@ fn kept(vt: u16, payload: &[u8]) -> (u32, Vec<u8>) {
 fn a_default_is_converted_to_the_type_of_its_parameter() {
     let real = Value::Double;
     let long = |n: i32| Value::Integer(3, n.into());
-    let date = |days: f64| Value::Integer(7, days.to_bits() as i64);
+    let date = Value::Date;
     let cases = [
         // `True` fills a byte.
         (17, Value::Integer(11, -1), packed(17, 255)),
@@ -387,6 +388,13 @@ fn defaults_that_do_not_fit_their_parameter() {
         fails(with_default(simple(25), long(0))),
         MsftError::BadType(25)
     );
+    // A `Variant` keeps `Empty` and `Null`, which cannot be stored.
+    for (value, vt) in [(Value::Empty, 0), (Value::Null, 1)] {
+        assert_eq!(
+            fails(with_default(simple(12), value)),
+            MsftError::BadType(vt)
+        );
+    }
 }
 
 #[test]

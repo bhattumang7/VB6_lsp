@@ -113,16 +113,17 @@ pub(super) fn variable_accessors(getter: &Member, list: VariableList) -> Option<
     let passed = if variant && !by_pointer { TypeDesc::Pointer(Box::new(value.clone())) } else { value.clone() };
     member.params[last].1 = Element { ty: passed, flags: PARAMFLAG_FIN, default: member.params[last].1.default.clone() };
 
-    let mut accessor = |invoke| {
+    // Assigning and `Set` have the second and third slot, also when nothing assigns.
+    let mut accessor = |invoke, offset| {
         member.invoke = invoke;
-        member.vtable_offset += 4;
+        member.vtable_offset = getter.vtable_offset + offset;
         out.push(member.clone());
     };
     if !no_let {
-        accessor(InvokeKind::PropertyLet);
+        accessor(InvokeKind::PropertyLet, 4);
     }
     if holds_objects(&value) {
-        accessor(InvokeKind::PropertySet);
+        accessor(InvokeKind::PropertySet, 8);
     }
     Some(out)
 }

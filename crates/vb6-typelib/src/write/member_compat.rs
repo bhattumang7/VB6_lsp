@@ -250,10 +250,9 @@ pub(super) fn same_type(a: &ProjectType, b: &ProjectType, same_named: &dyn Fn(&N
         }
         (TypeDesc::FixedArray(x, m), TypeDesc::FixedArray(y, n)) => m == n && same_type(x, y, same_named),
         (TypeDesc::Named(x), TypeDesc::Named(y)) => same_named(x, y),
-        (TypeDesc::Named(name), TypeDesc::Simple(VT_I4)) | (TypeDesc::Simple(VT_I4), TypeDesc::Named(name))
-            if is_enum(name) =>
-        {
-            unimplemented!("decide whether a value of enumeration {name:?} is compatible with a Long")
+        // An enumeration and a `Long` stand for each other.
+        (TypeDesc::Named(name), TypeDesc::Simple(VT_I4)) | (TypeDesc::Simple(VT_I4), TypeDesc::Named(name)) => {
+            is_enum(name)
         }
         _ => false,
     }
@@ -273,7 +272,10 @@ fn same_value(a: &Value, b: &Value) -> bool {
             t == u && x.to_le_bytes()[..bytes] == y.to_le_bytes()[..bytes]
         }
         (Value::Single(x), Value::Single(y)) => x.to_bits() == y.to_bits(),
-        (Value::Double(x), Value::Double(y)) => x.to_bits() == y.to_bits(),
+        (Value::Double(x), Value::Double(y)) | (Value::Date(x), Value::Date(y)) => {
+            x.to_bits() == y.to_bits()
+        }
+        (Value::Empty, Value::Empty) | (Value::Null, Value::Null) => true,
         (Value::String(x), Value::String(y)) => x == y,
         _ => false,
     }

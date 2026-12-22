@@ -541,7 +541,9 @@ impl Reader<'_, '_> {
     fn value(&self, value: ConstValue<'_>) -> Value {
         let whole = |n: i64| Value::Integer(value.vt(), n);
         match value {
-            ConstValue::Empty | ConstValue::Null | ConstValue::Void => whole(0),
+            ConstValue::Empty => Value::Empty,
+            ConstValue::Null => Value::Null,
+            ConstValue::Void => whole(0),
             ConstValue::I2(n) => whole(n.into()),
             ConstValue::I4(n) | ConstValue::Int(n) | ConstValue::Error(n) | ConstValue::Hresult(n) => whole(n.into()),
             ConstValue::I1(n) => whole(n.into()),
@@ -551,7 +553,7 @@ impl Reader<'_, '_> {
             ConstValue::I8(n) | ConstValue::Cy(n) => whole(n),
             ConstValue::UI8(n) => whole(n as i64),
             ConstValue::Bool(b) => whole(if b { -1 } else { 0 }),
-            ConstValue::Date(n) => whole(n.to_bits() as i64),
+            ConstValue::Date(days) => Value::Date(days),
             ConstValue::Raw { bits, .. } => whole(bits.into()),
             ConstValue::R4(n) => Value::Single(n),
             ConstValue::R8(n) => Value::Double(n),

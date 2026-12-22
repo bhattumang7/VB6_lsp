@@ -122,7 +122,6 @@ fn defaults_procedure() -> ProcedureDeclaration {
 }
 
 fn shape() -> Class {
-    let whole = |vt: u16, n: i64| Some(Value::Integer(vt, n));
     let variables = vec![
         declared("Count", simple(3), false),
         declared("Source", class_type("IShape"), true),
@@ -349,7 +348,7 @@ fn everything_reads_back() {
             "  func 0x40030002 Points kind=1 invoke=2 cc=4 flags=0 slot=60 (Points:*[]5/a) opt=0 -> 25 doc=- ctx=0",
             "  func 0x40030002 Points kind=1 invoke=4 cc=4 flags=0 slot=64 (-:[]5/1) opt=0 -> 25 doc=- ctx=0",
             "  func 0x40030003 Source kind=1 invoke=2 cc=4 flags=0 slot=36 (Source:**<_IShape>/a) opt=0 -> 25 doc=- ctx=0",
-            "  func 0x40030003 Source kind=1 invoke=8 cc=4 flags=0 slot=40 (-:*<_IShape>/1) opt=0 -> 25 doc=- ctx=0",
+            "  func 0x40030003 Source kind=1 invoke=8 cc=4 flags=0 slot=44 (-:*<_IShape>/1) opt=0 -> 25 doc=- ctx=0",
             "  func 0x60030001 Move kind=1 invoke=1 cc=4 flags=0 slot=68 (x:*3/3, y:2/1) opt=0 -> 25 doc=- ctx=0",
             "  func 0x0 Item kind=1 invoke=1 cc=4 flags=40 slot=72 (index:3/1, -:**<_IShape>/a) opt=0 -> 25 doc=\"The item\" ctx=44",
             "  func 0x60030002 Join kind=1 invoke=1 cc=4 flags=0 slot=76 (parts:*[]8/3, -:*8/a) opt=0 -> 25 doc=- ctx=0",

@@ -133,7 +133,8 @@ fn simple<R>(vt: u16) -> TypeDesc<R> {
     TypeDesc::Simple(vt)
 }
 
-/// The accessors published for a variable of type `ty`, without the getter.
+/// The accessors published for a variable of type `ty`, without the getter, which has the slot
+/// at 28.
 fn setters(ty: ProjectType, with_events: bool) -> Vec<(InvokeKind, u16, LibraryType)> {
     let mut c = class("Thing");
     let v = variable("X", ty);
@@ -170,9 +171,9 @@ fn public_variables_get_the_accessors_their_type_allows() {
     let record_ref = TypeDesc::Named(TypeRef::Local(3));
     for with_events in [false, true] {
         assert_eq!(setters(simple(3), with_events), [(Let, 32, long())]);
-        assert_eq!(setters(simple(9), with_events), [(Set, 32, simple(9))]);
+        assert_eq!(setters(simple(9), with_events), [(Set, 36, simple(9))]);
         assert_eq!(setters(simple(12), with_events), [(Let, 32, variant()), (Set, 36, variant())]);
-        assert_eq!(setters(thing(), with_events), [(Set, 32, class_ref())]);
+        assert_eq!(setters(thing(), with_events), [(Set, 36, class_ref())]);
     }
     assert_eq!(setters(color(), false), [(Let, 32, color_ref.clone())]);
     assert_eq!(setters(record(), false), [(Let, 32, record_ref)]);
@@ -191,7 +192,7 @@ fn imported_aliases_of_variant_and_imported_objects() {
         [(InvokeKind::PropertyLet, 32, pointer(out(alias))), (InvokeKind::PropertySet, 36, pointer(out(alias)))]
     );
     for kind in [ImportedKind::Interface, ImportedKind::DispatchInterface] {
-        assert_eq!(setters(imported(kind), false), [(InvokeKind::PropertySet, 32, out(kind))]);
+        assert_eq!(setters(imported(kind), false), [(InvokeKind::PropertySet, 36, out(kind))]);
     }
     let plain = ImportedKind::Alias { of_variant: false };
     assert_eq!(setters(imported(plain), false), [(InvokeKind::PropertyLet, 32, out(plain))]);

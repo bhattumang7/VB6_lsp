@@ -290,3 +290,92 @@ fn optimization_type_values_are_fast_small_none() {
     assert_eq!(optimization("1"), OptimizationType::FavorSmallCode);
     assert_eq!(optimization("2"), OptimizationType::None);
 }
+
+/// Every setting, each with a value that is not the default one.
+const EVERY_SETTING: &str = r#"Type=OleDll
+Name="Proj"
+Module=modA; modA.bas
+Class=clsA; clsA.cls
+Form=frmA.frm
+UserControl=ctlA.ctl
+PropertyPage=pagA.pag
+UserDocument=docA.dob
+Designer=dsrA.dsr
+RelatedDoc=notes.txt
+Reference=*\G{00020430-0000-0000-C000-000000000046}#2.0#0#..\stdole2.tlb#OLE Automation
+Object={831FDD16-0C5C-11D2-A9FC-0000F8754DA1}#2.0#0; MSCOMCTL.OCX
+Startup="Sub Main"
+ExeName32="a.dll"
+MajorVer=2
+MinorVer=3
+RevisionVer=4
+AutoIncrementVer=1
+VersionCompanyName="co"
+VersionFileDescription="fd"
+VersionLegalCopyright="lc"
+VersionLegalTrademarks="lt"
+VersionProductName="pn"
+VersionComments="cm"
+CompilationType=0
+OptimizationType=1
+FavorPentiumPro(tm)=-1
+CodeViewDebugInfo=-1
+NoAliasing=-1
+BoundsCheck=-1
+OverflowCheck=-1
+FlPointCheck=-1
+FDIVCheck=-1
+UnroundedFP=-1
+CondComp="A = 1"
+StartMode=1
+Unattended=-1
+Retained=1
+ThreadPerObject=1
+MaxNumberOfThreads=5
+ThreadingModel=1
+CompatibleMode="2"
+VersionCompatible32="1"
+CompatibleEXE32="old.dll"
+NoControlUpgrade=1
+RemoveUnusedControlInfo=1
+ServerSupportFiles=-1
+Title="t"
+"#;
+
+#[test]
+fn every_setting_is_known_in_any_case() {
+    let parse = |content: &str| {
+        let vbp = VbpFile::parse_content(Path::new("C:/Projects/Test.vbp"), content).unwrap();
+        let mut others: Vec<_> = vbp.properties.clone().into_iter().collect();
+        others.sort();
+        let ordered = VbpFile { properties: Default::default(), ..vbp };
+        (format!("{ordered:?}"), others)
+    };
+    let recased = |change: fn(&str) -> String| -> String {
+        EVERY_SETTING
+            .lines()
+            .map(|line| {
+                let (key, value) = line.split_once('=').unwrap();
+                format!("{}={value}\n", change(key))
+            })
+            .collect()
+    };
+
+    let written = parse(EVERY_SETTING);
+    assert_eq!(written.1, [("Title".to_string(), "\"t\"".to_string())]);
+    assert_eq!(parse(&recased(str::to_ascii_uppercase)), written);
+    assert_eq!(parse(&recased(str::to_ascii_lowercase)), written);
+}
+
+#[test]
+fn a_name_that_is_no_setting_keeps_its_spelling() {
+    let vbp = VbpFile::parse_content(Path::new("C:/Projects/Test.vbp"), "SomeThing=1\niconform=2\n")
+        .unwrap();
+    let mut others: Vec<_> = vbp.properties.into_iter().collect();
+    others.sort();
+
+    assert_eq!(
+        others,
+        [("IconForm".to_string(), "2".to_string()), ("SomeThing".to_string(), "1".to_string())]
+    );
+}

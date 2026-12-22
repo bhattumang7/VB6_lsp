@@ -8,6 +8,7 @@ use super::tables::{encode, pad, Guids};
 use super::{Desc, Func, Guid, MsftError, Type, Value, VarBody};
 
 pub(super) const VT_EMPTY: u16 = 0;
+pub(super) const VT_NULL: u16 = 1;
 pub(super) const VT_I2: u16 = 2;
 pub(super) const VT_I4: u16 = 3;
 pub(super) const VT_R4: u16 = 4;
@@ -164,7 +165,6 @@ pub(super) fn descriptor(desc: &Desc, data: &mut Data) -> Result<Encoded, MsftEr
 /// A value as it is stored, which can be more than a caller can give.
 pub(super) enum Stored {
     Value(Value),
-    Date(f64),
     NullString,
 }
 
@@ -180,13 +180,13 @@ pub(super) fn value_field(
     let small = |bits: u32| bits <= INLINE_LIMIT;
     let value = match value {
         Stored::Value(value) => value,
-        Stored::Date(days) => {
-            return Ok(shared(VT_DATE, &days.to_le_bytes(), data));
-        }
         // A string that is not there has the length -1.
         Stored::NullString => return Ok(shared(VT_BSTR, &(-1i32).to_le_bytes(), data)),
     };
     let (vt, payload) = match value {
+        Value::Empty => return Err(MsftError::BadType(VT_EMPTY)),
+        Value::Null => return Err(MsftError::BadType(VT_NULL)),
+        Value::Date(days) => (VT_DATE, days.to_le_bytes().to_vec()),
         Value::Integer(vt, number) => match *vt {
             VT_I2 | VT_UI2 | VT_BOOL => return inline(*vt, u32::from(*number as u16)),
             VT_I1 | VT_UI1 => return inline(*vt, u32::from(*number as u8)),
@@ -204,9 +204,8 @@ pub(super) fn value_field(
                     _ => Err(MsftError::TypeMismatch(type_index)),
                 }
             }
-            // The number is the value's eight bytes: ten-thousandths for a `Currency`, the
-            // bits of the `Double` for a `Date`.
-            VT_CY | VT_DATE | VT_I8 | VT_UI8 => (*vt, number.to_le_bytes().to_vec()),
+            // The number is the value's eight bytes: ten-thousandths for a `Currency`.
+            VT_CY | VT_I8 | VT_UI8 => (*vt, number.to_le_bytes().to_vec()),
             other => return Err(MsftError::BadType(other)),
         },
         Value::Single(number) => {

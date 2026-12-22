@@ -404,3 +404,62 @@ fn types_of_other_libraries_are_followed_into_them() {
     };
     assert_eq!(implemented[1], EarlierImplemented { flags: 0, interface: None });
 }
+
+#[test]
+fn a_date_default_is_read_back_as_a_date() {
+    let optional = Parameter {
+        optional: true,
+        default: Some(Value::Date(36526.5)),
+        ..param("d", TypeDesc::Simple(7), Passing::ByVal)
+    };
+    let declared = ClassDeclarations { procedures: vec![procedure("At", ProcedureKind::Sub, vec![optional])], ..Default::default() };
+    let (built, bytes) = first_version(&project(vec![class("Widget")]), std::slice::from_ref(&declared));
+    let record = &built.records[0];
+    let resources = [
+        ("_IID_Widget", ids(&[record.interface_ids[0]])),
+        ("_SRCIID_Widget", ids(&record.source_ids)),
+    ];
+    let earlier = read(&component(bytes, &resources), &Libraries(vec![])).unwrap();
+    let interface = earlier.types.iter().find(|ty| ty.name == "_Widget").unwrap();
+    let EarlierKind::DispatchInterface(interface) = &interface.kind else {
+        panic!("{:?}", interface.kind);
+    };
+    let params: Vec<_> = interface.members.iter().map(|old| old.member.params.clone()).collect();
+    let expected = Element {
+        ty: TypeDesc::Simple(7),
+        flags: 0x31,
+        default: Some(Value::Date(36526.5)),
+    };
+    assert_eq!(params, vec![vec![("d".to_string(), expected)]]);
+}
+
+#[test]
+fn a_coclass_continued_without_its_interface_passes_on_only_the_class_id() {
+    let declared = [declarations()];
+    let (first, bytes) = first_version(&widget(), &declared);
+    let record = first.records[0].clone();
+    let resources = [
+        ("_IID_Widget", ids(&[record.interface_ids[0]])),
+        ("_SRCIID_Widget", ids(&record.source_ids)),
+    ];
+    let mut earlier = read(&component(bytes, &resources), &Libraries(vec![])).unwrap();
+    earlier.types.retain(|ty| ty.name != "_Widget");
+
+    let current = widget();
+    let built = build(&current, &declared, &earlier, 0xa000).unwrap();
+    let class = &built.project.classes[0];
+    assert_eq!(class.class_id, first.project.classes[0].class_id);
+    assert_eq!(class.interface_id, current.classes[0].interface_id);
+    assert_eq!(class.compatibility, None);
+    assert_eq!(class.version, current.classes[0].version);
+    // The events interface is not kept either: it is given a new id, listed after the old one.
+    let events = class.events.as_ref().unwrap().id;
+    assert_eq!(events, guid(0xa001));
+    assert_eq!(
+        built.records[0],
+        InterfaceRecord {
+            interface_ids: vec![current.classes[0].interface_id],
+            source_ids: vec![record.source_ids[0], events],
+        }
+    );
+}

@@ -1,4 +1,8 @@
+#[allow(dead_code)]
+mod write_support;
+
 use vb6_typelib::write::*;
+use write_support::imported_type;
 
 const I2: u16 = 2;
 const I4: u16 = 3;
@@ -199,10 +203,19 @@ fn types_compare_by_structure() {
 }
 
 #[test]
-#[should_panic(expected = "compatible with a Long")]
-fn an_enumeration_against_a_long_is_not_decided() {
+fn an_enumeration_and_a_long_stand_for_each_other() {
     let one = |ty| method("A", vec![element(ty, 1)]);
-    check(one(TypeDesc::Named(NamedType::Enum("E".into()))), one(simple(I4)), None);
+    let of = |name| TypeDesc::Named(name);
+    let array = |ty| TypeDesc::SafeArray(Box::new(ty));
+    let own = || of(NamedType::Enum("E".into()));
+    let imported = |kind| of(NamedType::Imported(imported_type(kind)));
+    let differs = Some(MemberDifference::ParameterType(0));
+    check(one(own()), one(simple(I4)), None);
+    check(one(simple(I4)), one(own()), None);
+    check(one(array(own())), one(array(simple(I4))), None);
+    check(one(imported(ImportedKind::Enum)), one(simple(I4)), None);
+    check(one(own()), one(simple(I2)), differs);
+    check(one(imported(ImportedKind::Record)), one(simple(I4)), differs);
 }
 
 #[test]

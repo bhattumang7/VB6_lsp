@@ -334,10 +334,10 @@ impl Reader {
         let mut result: Option<String> = None;
         let mut returned_through_param = false;
         let last_visible = elems.iter().rposition(|elem| {
-            (elem.Anonymous.paramdesc.wParamFlags.0 as u16) & (PARAMFLAG_FLCID | PARAMFLAG_FRETVAL) == 0
+            elem.Anonymous.paramdesc.wParamFlags.0 & (PARAMFLAG_FLCID | PARAMFLAG_FRETVAL) == 0
         });
         for (i, elem) in elems.iter().enumerate() {
-            let flags = elem.Anonymous.paramdesc.wParamFlags.0 as u16;
+            let flags = elem.Anonymous.paramdesc.wParamFlags.0;
             if flags & PARAMFLAG_FLCID != 0 {
                 continue;
             }

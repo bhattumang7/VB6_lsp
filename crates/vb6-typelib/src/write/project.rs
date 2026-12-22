@@ -95,9 +95,16 @@ pub enum NamedType {
 
 pub type ProjectType = TypeDesc<NamedType>;
 
-/// The value of an `Optional` parameter's default or of an enum member.
+/// The value of an `Optional` parameter's default or of an enum member. A default is given in the
+/// type of its parameter; a `Variant` parameter keeps the type of the expression written.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
+    /// `= Empty`, which a type library cannot hold.
+    Empty,
+    /// `= Null`, which a type library cannot hold.
+    Null,
+    /// A `Date`, as its number of days.
+    Date(f64),
     /// `VT_*` tag and the integer it holds.
     Integer(u16, i64),
     Single(f32),

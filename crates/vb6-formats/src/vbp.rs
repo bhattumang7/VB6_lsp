@@ -400,7 +400,7 @@ impl VbpFile {
                 continue;
             }
 
-            vbp.apply_property(key, value, vbp_dir, line_number);
+            vbp.apply_property(canonical_key(key), value, vbp_dir, line_number);
         }
 
         vbp.compatibility.resolve_mode();
@@ -572,22 +572,14 @@ impl VbpFile {
     /// Handle compatibility-settings properties. Returns `true` if recognized.
     fn apply_compatibility_property(&mut self, key: &str, value: &str) -> bool {
         let c = &mut self.compatibility;
-        let is = |name: &str| key.eq_ignore_ascii_case(name);
-        if is("CompatibleMode") {
-            c.mode_setting = Some(unquote(value));
-            return true;
-        }
-        if is("VersionCompatible32") {
-            c.version_compatible_setting = Some(unquote(value));
-            return true;
-        }
-        if is("CompatibleEXE32") {
-            let path = unquote(value);
-            c.compatible_exe = (!path.is_empty()).then(|| PathBuf::from(&path));
-            c.compatible_exe_setting = Some(path);
-            return true;
-        }
         match key {
+            "CompatibleMode" => c.mode_setting = Some(unquote(value)),
+            "VersionCompatible32" => c.version_compatible_setting = Some(unquote(value)),
+            "CompatibleEXE32" => {
+                let path = unquote(value);
+                c.compatible_exe = (!path.is_empty()).then(|| PathBuf::from(&path));
+                c.compatible_exe_setting = Some(path);
+            }
             // NoControlUpgrade=1 means DON'T upgrade
             "NoControlUpgrade" => c.upgrade_controls = !parse_bool(value),
             "RemoveUnusedControlInfo" => c.remove_unused_control_info = parse_bool(value),
@@ -657,6 +649,29 @@ impl TypeLibReference {
             }
         }
     }
+}
+
+/// The settings a project file can hold. Their names are matched ignoring case.
+const KEYS: [&str; 72] = [
+    "Form", "Reference", "VBX", "Module", "Class", "Designer", "UserControl", "PropertyPage",
+    "UserDocument", "RelatedDoc", "Object", "Type", "StartMode", "Description", "ProjWinShow",
+    "IconForm", "HelpFile", "Title", "MajorVer", "MinorVer", "RevisionVer", "AutoIncrementVer",
+    "CondComp", "ServerSupportFiles", "DllRestrictions", "DllBaseAddress", "Name", "ID",
+    "HelpContextID", "Startup", "RequireLicenseKey", "NoControlUpgrade", "CompilationType",
+    "OptimizationType", "FavorPentiumPro(tm)", "CodeViewDebugInfo", "NoAliasing", "BoundsCheck",
+    "OverflowCheck", "FlPointCheck", "FDIVCheck", "UnroundedFP", "Unattended", "Retained",
+    "ThreadPerObject", "MaxNumberOfThreads", "ThreadingModel", "ExeName32", "Path32", "Command32",
+    "ResFile32", "CompatibleEXE32", "VersionCompatible32", "CompatibleMode", "Command", "ExeName",
+    "ResFile16", "CompatibleEXE", "Path", "VersionCompatible", "VersionComments",
+    "VersionCompanyName", "VersionFileDescription", "VersionLegalCopyright",
+    "VersionLegalTrademarks", "VersionProductName", "RemoveUnusedControlInfo",
+    "DebugStartupOption", "DebugStartupComponent", "UseExistingBrowser", "ProjWinSize",
+    "DontShowDAOWarning",
+];
+
+/// The usual spelling of a setting's name; a name that is no setting stays as written.
+fn canonical_key(key: &str) -> &str {
+    KEYS.into_iter().find(|known| known.eq_ignore_ascii_case(key)).unwrap_or(key)
 }
 
 /// Parse a section header line like `[MS Transaction Server]`, returning the
