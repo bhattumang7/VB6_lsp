@@ -1,0 +1,13 @@
+[package]
+name = "vb6-compile"
+version = "0.1.0"
+edition = "2021"
+description = "Compiles the bound modules of a project into the tables of its program image"
+authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
+
+[dependencies]
+vb6-syntax = { path = "../vb6-syntax" }
+vb6-sema = { path = "../vb6-sema" }
+vb6-codegen = { path = "../vb6-codegen" }
+vb6-image = { path = "../vb6-image" }
+vb6-object = { path = "../vb6-object" }

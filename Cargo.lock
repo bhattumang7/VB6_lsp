@@ -1301,6 +1301,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "vb6-compile"
+version = "0.1.0"
+dependencies = [
+ "vb6-codegen",
+ "vb6-image",
+ "vb6-object",
+ "vb6-sema",
+ "vb6-syntax",
+]
+
+[[package]]
 name = "vb6-core"
 version = "0.1.0"
 dependencies = [
