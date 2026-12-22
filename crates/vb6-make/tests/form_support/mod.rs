@@ -36,6 +36,7 @@ pub fn environment() -> Environment {
             horizontal_arrow_width: 21,
         },
         client_areas: Vec::new(),
+        list_windows: Vec::new(),
     }
 }
 

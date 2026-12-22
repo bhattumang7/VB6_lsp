@@ -3,8 +3,9 @@
 mod form_support;
 
 use form_support::*;
+use vb6_formats::frm::parse_frm;
 use vb6_formats::frx::{FrxError, FrxValue, PropKind};
-use vb6_make::forms::{Axis, FormError, Scale};
+use vb6_make::forms::{encode_form, Axis, FormError, ListWindow, Scale};
 
 #[test]
 fn empty_form() {
@@ -164,7 +165,13 @@ fn placement_lines_stay_twips_in_a_scaled_container() {
         " ScaleMode = 2\n{}",
         "Begin VB.Frame B\n TabIndex = 0\n Left = 1\n Top = 2\n Width = 3\n Height = 4\n End"
     );
-    let mut body = record(0, None, "F", 13, &[&[25, 2, 0, 0x42, 0][..], &CLIENT].concat());
+    let mut body = record(
+        0,
+        None,
+        "F",
+        13,
+        &[&[25, 2, 0, 0x42, 0][..], &CLIENT].concat(),
+    );
     body.push(1);
     body.extend(record(
         1,
@@ -195,7 +202,13 @@ fn a_scaled_container_drops_the_fraction_that_a_twips_container_rounds() {
     assert_eq!(body_of(&encode(&form(inner))), expected);
 
     // In pixels the fraction is dropped.
-    let mut body = record(0, None, "F", 13, &[&[25, 3, 0, 0x43, 0][..], &CLIENT].concat());
+    let mut body = record(
+        0,
+        None,
+        "F",
+        13,
+        &[&[25, 3, 0, 0x43, 0][..], &CLIENT].concat(),
+    );
     body.push(1);
     body.extend(frame([1, 2, 3, 4]));
     body.push(3);
@@ -511,7 +524,23 @@ fn list_entries_and_their_numbers() {
         record(2, None, "B", 7, &b),
         record(3, None, "Empty", 8, &empty),
     ]);
-    let output = encode_with(&form(&lines), &file).unwrap();
+    // The windows of the list boxes keep the 41 pixels asked for.
+    let mut environment = environment();
+    environment.list_windows = ["A", "Empty"]
+        .map(|control| ListWindow {
+            control: control.to_string(),
+            index: None,
+            height: 41,
+            minimum_height: 0,
+        })
+        .to_vec();
+    let output = encode_form(
+        &parse_frm(&form(&lines)).unwrap(),
+        &identity(),
+        &environment,
+        &|name: &str| (name == "F.frx").then(|| file.clone()),
+    )
+    .unwrap();
     assert_eq!(body_of(&output), expected);
 }
 
@@ -717,7 +746,13 @@ fn tab_indexes_run_over_all_containers_in_load_order() {
         .flat_map(|n| n.to_le_bytes())
         .collect::<Vec<u8>>();
     let with = |code: u8, tail: &[u8]| [&[code][..], &zero, tail].concat();
-    let mut body = record(0, None, "F", 13, &[&[25, 1, 0, 0x42, 0][..], &CLIENT].concat());
+    let mut body = record(
+        0,
+        None,
+        "F",
+        13,
+        &[&[25, 1, 0, 0x42, 0][..], &CLIENT].concat(),
+    );
     body.push(1);
     body.extend(record(1, None, "A", 3, &with(5, &[18, 1, 0])));
     body.push(1);
@@ -729,14 +764,6 @@ fn tab_indexes_run_over_all_containers_in_load_order() {
     body.extend(record(4, None, "C", 3, &with(5, &[18, 0, 0])));
     body.extend([2, 4]);
     assert_eq!(body_of(&encode(&form(inner))), body);
-}
-
-#[test]
-#[should_panic(expected = "the Height a new ComboBox has")]
-fn the_height_of_a_combo_box_has_to_be_set() {
-    encode(&form(
-        "Begin VB.ComboBox B\n TabIndex = 0\n Left = 0\n Top = 0\n End",
-    ));
 }
 
 #[test]

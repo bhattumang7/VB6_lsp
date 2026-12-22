@@ -15,6 +15,22 @@ pub struct Environment {
     /// The client areas of the windows whose contents are measured in a user-defined
     /// scale with a `ScaleWidth` or `ScaleHeight`.
     pub client_areas: Vec<ClientArea>,
+    /// The windows of the simple combo boxes, the lists with `IntegralHeight` and the
+    /// file lists, whose stored height the system settles.
+    pub list_windows: Vec<ListWindow>,
+}
+
+/// What the system makes of the window of one list or combo box.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListWindow {
+    pub control: String,
+    /// The place in a control array.
+    pub index: Option<i16>,
+    /// The height in pixels of the window after it is given the size the form asks for.
+    pub height: i32,
+    /// The least height in pixels the window allows: for a simple combo box twice the
+    /// top of its edit field plus the height of that field, for the lists zero.
+    pub minimum_height: i32,
 }
 
 /// The client area, in pixels, of the window of one control.

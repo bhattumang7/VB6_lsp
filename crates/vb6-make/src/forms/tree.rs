@@ -9,6 +9,7 @@ use super::class::Class;
 use super::record::{self, Context};
 use super::scale::{Environment, Scale};
 use super::value::{self, Companions};
+use super::window;
 use super::FormError;
 
 /// The first child of the record just written follows.
@@ -38,6 +39,7 @@ struct Walk<'a> {
     old_format: bool,
     ids: HashMap<String, u8>,
     tab_order: HashMap<*const BeginBlock, i16>,
+    aligned: HashMap<*const BeginBlock, [i32; 4]>,
     out: Vec<u8>,
 }
 
@@ -64,8 +66,10 @@ pub fn build<'a>(
         old_format,
         ids,
         tab_order: tab_order(root, companions)?,
+        aligned: HashMap::new(),
         out: Vec::new(),
     };
+    walk.aligned = walk.align(root)?;
 
     walk.control(root, Scale::TWIPS)?;
     let menus: Vec<&BeginBlock> = root.children.iter().filter(|c| is_menu(c)).collect();
@@ -188,6 +192,7 @@ impl Walk<'_> {
             old_format: self.old_format,
             container,
             has_submenu: false,
+            aligned: self.aligned.get(&std::ptr::from_ref(block)).copied(),
             tab_index: self.tab_order.get(&std::ptr::from_ref(block)).copied(),
         };
         record::write(&mut self.out, class, id, block, &context)?;
@@ -219,6 +224,41 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Where the form puts its aligned controls. A minimized form moves none.
+    fn align(&self, root: &BeginBlock) -> Result<HashMap<*const BeginBlock, [i32; 4]>, FormError> {
+        let state = value::find(root, "WindowState", self.companions);
+        if state.map(|v| v.integer()).transpose()? == Some(1) {
+            return Ok(HashMap::new());
+        }
+        let container = self.scale_of(root)?;
+        let mut controls = Vec::new();
+        for child in root.children.iter().filter(|c| !is_menu(c)) {
+            let class = class_of(child);
+            if !class.knows("Align") {
+                continue;
+            }
+            let context = Context {
+                environment: self.environment,
+                companions: self.companions,
+                form_font: &self.form_font,
+                old_format: self.old_format,
+                container,
+                has_submenu: false,
+                aligned: None,
+                tab_index: None,
+            };
+            let twips = record::place(class, child, &context)?;
+            controls.extend(window::aligned(
+                class,
+                child,
+                twips,
+                self.environment,
+                self.companions,
+            )?);
+        }
+        window::align(root, controls, self.environment)
+    }
+
     fn scale_of(&self, block: &BeginBlock) -> Result<Scale, FormError> {
         let Some(line) = value::find(block, "ScaleMode", self.companions) else {
             return Ok(Scale::TWIPS);
@@ -244,6 +284,7 @@ impl Walk<'_> {
                 old_format: self.old_format,
                 container: Scale::TWIPS,
                 has_submenu: !below.is_empty(),
+                aligned: None,
                 tab_index: None,
             };
             let id = self.id(menu);

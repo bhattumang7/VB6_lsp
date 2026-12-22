@@ -6,6 +6,7 @@ use vb6_formats::frx::records::StdFontRecord;
 use super::class::{Class, DefaultValue, Kind, Limit, Property};
 use super::scale::{Axis, Environment, Scale};
 use super::value::{self, Companions, Value};
+use super::window;
 use super::FormError;
 
 /// The byte that ends the properties of a record.
@@ -23,6 +24,8 @@ pub struct Context<'a> {
     pub container: Scale,
     /// Whether the control is a menu with menus below it.
     pub has_submenu: bool,
+    /// The window the form gives an aligned control: left, top, width, height in pixels.
+    pub aligned: Option<[i32; 4]>,
     /// The place in the tab order, for the classes that have one.
     pub tab_index: Option<i16>,
 }
@@ -356,13 +359,12 @@ fn write_number(
     Ok(())
 }
 
-fn write_position(
-    out: &mut Vec<u8>,
+/// Left, top, width and height of a control's window as loaded, in twips.
+pub fn place(
     class: &Class,
-    code: u8,
     block: &BeginBlock,
     context: &Context<'_>,
-) -> Result<(), FormError> {
+) -> Result<[i32; 4], FormError> {
     let container = context.container;
     let line = |name| {
         value::find(block, name, context.companions)
@@ -374,25 +376,34 @@ fn write_position(
             Some(v) => container
                 .size(axis, v.single()?)
                 .ok_or_else(|| v.refused())?,
-            None => default_extent(class, name, context.environment).unwrap_or_else(|| {
-                unimplemented!(
-                    "the {name} a new {} has when {} does not set it",
-                    class.name,
-                    block.name
-                )
-            }),
+            None => default_extent(class, name, context.environment),
         })
     };
     // A control starts at the origin.
     let position = |name, axis| -> Result<i32, FormError> {
         Ok(line(name)?.map_or(0, |n| container.position(axis, n)))
     };
-    let twips = [
+    let mut twips = [
         position("Left", Axis::Horizontal)?,
         position("Top", Axis::Vertical)?,
         size("Width", Axis::Horizontal)?,
         size("Height", Axis::Vertical)?,
     ];
+    window::settle(&mut twips, class, block, context)?;
+    Ok(twips)
+}
+
+fn write_position(
+    out: &mut Vec<u8>,
+    class: &Class,
+    code: u8,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    let mut twips = place(class, block, context)?;
+    if let Some(window) = context.aligned {
+        window::follow(&mut twips, window, context.environment);
+    }
     out.push(code);
     if twips.iter().all(|&t| -0x8000 < t && t < 0x8000) {
         out.extend(twips.iter().flat_map(|&t| (t as i16).to_le_bytes()));
@@ -404,26 +415,21 @@ fn write_position(
     Ok(())
 }
 
-/// The width or height in twips of a new control whose designer section gives none;
-/// `None` where it is not known here.
-fn default_extent(class: &Class, name: &str, environment: &Environment) -> Option<i32> {
+/// The width or height in twips of a new control whose designer section gives none.
+fn default_extent(class: &Class, name: &str, environment: &Environment) -> i32 {
     let bars = &environment.scroll_bars;
-    // In pixels. Lists and combo boxes settle their own height from their font.
     let (width, height) = match class.name {
-        "HScrollBar" => (
-            bars.horizontal_arrow_width * 5,
-            Some(bars.horizontal_height),
-        ),
-        "VScrollBar" => (bars.vertical_width, Some(bars.vertical_arrow_height * 5)),
-        "ComboBox" | "ListBox" | "DriveListBox" | "DirListBox" | "FileListBox" => (80, None),
-        "Data" => (76, Some(16)),
-        "OLE" => (200, Some(75)),
-        _ => (80, Some(32)),
+        "HScrollBar" => (bars.horizontal_arrow_width * 5, bars.horizontal_height),
+        "VScrollBar" => (bars.vertical_width, bars.vertical_arrow_height * 5),
+        "ComboBox" => (80, 21),
+        "Data" => (76, 16),
+        "OLE" => (200, 75),
+        _ => (80, 32),
     };
-    match name {
-        "Width" => Some(width * environment.twips_per_pixel_x),
-        "Height" => height.map(|h| h * environment.twips_per_pixel_y),
-        _ => None,
+    if name == "Width" {
+        width * environment.twips_per_pixel_x
+    } else {
+        height * environment.twips_per_pixel_y
     }
 }
 

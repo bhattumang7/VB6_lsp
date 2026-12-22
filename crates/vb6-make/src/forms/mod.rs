@@ -16,13 +16,16 @@ pub mod shortcut;
 pub mod tables;
 mod tree;
 pub mod value;
+mod window;
 
 use std::fmt;
 
 use vb6_formats::frm::FrmFile;
 use vb6_formats::frx::FrxError;
 
-pub use scale::{Axis, ClientArea, Environment, InstalledFont, Scale, ScrollBarMetrics};
+pub use scale::{
+    Axis, ClientArea, Environment, InstalledFont, ListWindow, Scale, ScrollBarMetrics,
+};
 pub use value::Companions;
 
 /// What the project contributes to the header of a form's data.
@@ -63,6 +66,10 @@ pub enum FormError {
     MissingClientArea {
         control: String,
     },
+    /// The environment does not give the window of this list or combo box.
+    MissingListWindow {
+        control: String,
+    },
     MissingCompanion(String),
     Companion(FrxError),
     /// Text with a character the code page does not have.
@@ -100,6 +107,9 @@ impl fmt::Display for FormError {
             }
             FormError::MissingClientArea { control } => {
                 write!(f, "the client area of {control} is not given")
+            }
+            FormError::MissingListWindow { control } => {
+                write!(f, "the window height of {control} is not given")
             }
             FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
             FormError::Companion(e) => write!(f, "companion file: {e}"),
