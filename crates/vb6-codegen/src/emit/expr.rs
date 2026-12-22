@@ -71,7 +71,7 @@ impl<'a> Emitter<'a> {
             // type context word[5].
             0x7a => self.emit_import_load(n.w[5] as usize, self.arena.constant(n.w[4])),
             // Synthetic Static-local load: read from the procedure's static block.
-            0x7b => self.emit_static_load(n),
+            0x7b => self.emit_static_load(n, context),
             // Synthetic explicit type-conversion intrinsic.
             0x7c => self.emit_explicit_conversion_node(n),
             // Synthetic dedicated-opcode unary intrinsic.
@@ -646,8 +646,15 @@ impl<'a> Emitter<'a> {
         Self::gate_assign_stmt_shapes(flags, &ln, &rn);
 
         let desc = self.resolve_assign_lhs(lhs, &ln);
-        let (f_flags, also_emit_lhs) = Self::assign_store_flags(n.w[0], flags, rhs_result, context);
+        let (mut f_flags, also_emit_lhs) = Self::assign_store_flags(n.w[0], flags, rhs_result, context);
         let n_type = ((ln.w[0] & 0xffff_0000) >> 16) as i32;
+        // The source was emitted as an operand (context 2), which leaves a
+        // Single or Double on the floating-point stack.
+        if f_flags & (0x8000 | 0x1000 | 0x800 | 0x400 | 0x200 | 0x20) == 0
+            && matches!(Self::map_type_code3(RT_TYPE_OFFSET[n_type as usize]), 3 | 4)
+        {
+            f_flags |= 0x80;
+        }
         self.emit_reference(&desc, 4, f_flags, n_type);
         if also_emit_lhs {
             self.emit_expr(lhs, context);

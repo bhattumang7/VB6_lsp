@@ -747,7 +747,7 @@ fn ref_bytes(desc: &crate::emit::RefDescriptor, n_op: i32, f_flags: u32, n_type:
 }
 
 fn local_desc(offset: i16) -> crate::emit::RefDescriptor {
-    crate::emit::RefDescriptor { kind: 1, operand: offset as u16, word6: 0, word8: 0, flags1: 0, constant: None }
+    crate::emit::RefDescriptor { kind: 1, operand: offset as u16, word6: 0, word8: 0, flags1: 0, ..Default::default() }
 }
 
 #[test]
@@ -793,7 +793,7 @@ fn emit_reference_kind1_nop1_long_normal_load() {
     // Baseline (no 0x4000): kind==1, nOp==1, nType==2 (integer vb-type →
     // RT_TYPE_OFFSET[2]); the opcode index is `0x1e0 | off`, then the operand
     // word 0xff7a.
-    let desc = crate::emit::RefDescriptor { kind: 1, operand: 0xff7au16, word6: 0, word8: 0, flags1: 0, constant: None };
+    let desc = crate::emit::RefDescriptor { kind: 1, operand: 0xff7au16, word6: 0, word8: 0, flags1: 0, ..Default::default() };
     assert_eq!(ref_bytes(&desc, 1, 0, 2), ref_expected(0x1e0, 0xff7a));
 }
 
@@ -813,8 +813,8 @@ fn emit_reference_kind2_byref_promotes_to_nop2() {
     let nop2_base = nop2_idx | u_var7;
     if nop2_idx == 3 || nop2_idx == 4 { nop2_idx = nop2_base + 6; } else { nop2_idx = nop2_base; }
     // byref (word6 bit 0 = 1) → n_op becomes 2.
-    let desc_byref = crate::emit::RefDescriptor { kind: 2, operand: 0x000c, word6: 1, word8: 0, flags1: 0, constant: None };
-    let desc_byval = crate::emit::RefDescriptor { kind: 2, operand: 0x000c, word6: 0, word8: 0, flags1: 0, constant: None };
+    let desc_byref = crate::emit::RefDescriptor { kind: 2, operand: 0x000c, word6: 1, word8: 0, flags1: 0, ..Default::default() };
+    let desc_byval = crate::emit::RefDescriptor { kind: 2, operand: 0x000c, word6: 0, word8: 0, flags1: 0, ..Default::default() };
     let b_byref = ref_bytes(&desc_byref, 1, 0, 2);
     let b_byval = ref_bytes(&desc_byval, 1, 0, 2);
     // The byref descriptor produces nOp==2 output, byval produces nOp==1.
@@ -828,7 +828,7 @@ fn emit_reference_kind2_byref_promotes_to_nop2() {
 fn emit_reference_kind6_emits_0x3d0_base_unconditionally() {
     // kind==6 (indirect module-level variable, ByRef form): opcode_base = 0x3d0,
     // no ByRef-promotion branch — nOp stays whatever the caller passed.
-    let desc = crate::emit::RefDescriptor { kind: 6, operand: 0x0021, word6: 0, word8: 0, flags1: 0, constant: None };
+    let desc = crate::emit::RefDescriptor { kind: 6, operand: 0x0021, word6: 0, word8: 0, flags1: 0, ..Default::default() };
     assert_eq!(ref_bytes(&desc, 1, 0, 2), ref_expected(0x3d0, 0x0021));
 }
 
@@ -840,7 +840,7 @@ fn emit_reference_kind8_nop5_emits_opcode_then_two_words() {
     // kind 8, nOp 5: opcode 0x3ca (nOp==5 ⇒ +0), operand = word6, then word8
     // and the +10 operand word; the finalize tail returns cleanly at nOp 5.
     let desc = crate::emit::RefDescriptor {
-        kind: 8, operand: 0x3333, word6: 0x1111, word8: 0x2222, flags1: 0, constant: None,
+        kind: 8, operand: 0x3333, word6: 0x1111, word8: 0x2222, flags1: 0, ..Default::default()
     };
     let bytes = ref_bytes(&desc, 5, 0, 0);
     let mut want = opc2(0x3ca, 0x1111);
@@ -855,7 +855,7 @@ fn emit_reference_kind8_nop1_uses_0x3cb() {
     // gated re-entry, so only the leading opcode is asserted here via nOp 5
     // vs nOp 6-without-flag is unavailable; assert the opcode index instead.
     let desc = crate::emit::RefDescriptor {
-        kind: 8, operand: 0, word6: 0x44, word8: 0, flags1: 0, constant: None,
+        kind: 8, operand: 0, word6: 0x44, word8: 0, flags1: 0, ..Default::default()
     };
     // nOp 6 with flags1 bit 0x04 clear → tail returns cleanly.
     let bytes = ref_bytes(&desc, 6, 0, 0);
@@ -869,7 +869,7 @@ fn emit_reference_kind8_nop1_uses_0x3cb() {
 fn emit_reference_kind9_nop5_emits_0x18e() {
     // kind 9, nOp 5: opcode (nOp==5)+0x18d = 0x18e, operand = word6.
     let desc = crate::emit::RefDescriptor {
-        kind: 9, operand: 0, word6: 0x55, word8: 0, flags1: 0, constant: None,
+        kind: 9, operand: 0, word6: 0x55, word8: 0, flags1: 0, ..Default::default()
     };
     let bytes = ref_bytes(&desc, 5, 0, 0);
     assert_eq!(bytes, opc2(0x18e, 0x55));
@@ -879,7 +879,7 @@ fn emit_reference_kind9_nop5_emits_0x18e() {
 fn emit_reference_kind9_variant_normalizes_nop1_to_5() {
     // n_type 0x12 with nOp 1 normalizes nOp→5, so opcode (nOp==5)+0x18d=0x18e.
     let desc = crate::emit::RefDescriptor {
-        kind: 9, operand: 0, word6: 0x66, word8: 0, flags1: 0, constant: None,
+        kind: 9, operand: 0, word6: 0x66, word8: 0, flags1: 0, ..Default::default()
     };
     let bytes = ref_bytes(&desc, 1, 0, 0x12);
     assert_eq!(bytes, opc2(0x18e, 0x66));
@@ -889,7 +889,7 @@ fn emit_reference_kind9_variant_normalizes_nop1_to_5() {
 fn emit_reference_kindb_nop5_emits_0x407_then_word6() {
     // kind 0xb, nOp 5: opcode (nOp==5)+0x406 = 0x407, operand = word8, then word6.
     let desc = crate::emit::RefDescriptor {
-        kind: 0xb, operand: 0, word6: 0x77, word8: 0x88, flags1: 0, constant: None
+        kind: 0xb, operand: 0, word6: 0x77, word8: 0x88, flags1: 0, ..Default::default()
     };
     let bytes = ref_bytes(&desc, 5, 0, 0);
     let mut want = opc2(0x407, 0x88);
@@ -907,7 +907,7 @@ fn emit_reference_store_conversion_uses_conv_table() {
     let n_type = 8;
     assert_eq!(RT_TYPE_OFFSET[n_type as usize], 2);
     let desc = crate::emit::RefDescriptor {
-        kind: 1, operand: 0x0010, word6: 0, word8: 0, flags1: 0, constant: None,
+        kind: 1, operand: 0x0010, word6: 0, word8: 0, flags1: 0, ..Default::default()
     };
     // f_flags = 0x8000: inv12 = 1, inv11 = 1 → sub = 3.
     let conv = EXPR_STORE_CONV[0][3] as i32; // 0x01
@@ -930,7 +930,7 @@ fn emit_reference_kind3_uses_0x270_base_and_word6_operand() {
     // (not `operand`), unconditional — no ByRef-style branch.
     // The `operand` field is deliberately set to a decoy (0x9999) to prove
     // the emitted operand comes from `word6` (0x0044), not `operand`.
-    let desc = crate::emit::RefDescriptor { kind: 3, operand: 0x9999, word6: 0x0044, word8: 0, flags1: 0, constant: None };
+    let desc = crate::emit::RefDescriptor { kind: 3, operand: 0x9999, word6: 0x0044, word8: 0, flags1: 0, ..Default::default() };
     assert_eq!(ref_bytes(&desc, 1, 0, 2), ref_expected(0x270, 0x0044));
 }
 
@@ -938,7 +938,7 @@ fn emit_reference_kind3_uses_0x270_base_and_word6_operand() {
 fn emit_reference_kind5_uses_0x2a0_base_and_word6_operand() {
     // kind 5: same shape as kind 3 (operand from `word6`, unconditional),
     // different template constant (0x2a0).
-    let desc = crate::emit::RefDescriptor { kind: 5, operand: 0x9999, word6: 0x0055, word8: 0, flags1: 0, constant: None };
+    let desc = crate::emit::RefDescriptor { kind: 5, operand: 0x9999, word6: 0x0055, word8: 0, flags1: 0, ..Default::default() };
     assert_eq!(ref_bytes(&desc, 1, 0, 2), ref_expected(0x2a0, 0x0055));
 }
 
@@ -947,26 +947,8 @@ fn emit_reference_kind_0xa_word6_bit0_set_uses_word8_operand() {
     // kind 0xa, `word6` bit 0 set: opcode base 0x190; operand is `word8`
     // (matches emit_setup_binary_operation's kind-0xa construction, which
     // always sets word6 bit 0).
-    let desc = crate::emit::RefDescriptor { kind: 0xa, operand: 0x9999, word6: 1, word8: 0x0066, flags1: 0 , constant: None};
+    let desc = crate::emit::RefDescriptor { kind: 0xa, operand: 0x9999, word6: 1, word8: 0x0066, flags1: 0 , ..Default::default()};
     assert_eq!(ref_bytes(&desc, 1, 0, 2), ref_expected(0x190, 0x0066));
-}
-
-#[test]
-#[should_panic(expected = "nType-as-operand fallback shape")]
-fn emit_reference_kind_0xa_word6_bit0_clear_is_loud_gated() {
-    // The bit-0-clear sub-case (a distinct nType-as-operand fallback) is not
-    // covered — it must loud-gate, never guess.
-    let desc = crate::emit::RefDescriptor { kind: 0xa, operand: 0, word6: 0, word8: 0, flags1: 0, constant: None };
-    let _ = ref_bytes(&desc, 1, 0, 2);
-}
-
-#[test]
-#[should_panic(expected = "reference kind 4")]
-fn emit_reference_kind4_is_loud_gated() {
-    // kind 4 needs a second operand word the descriptor has no field for; it
-    // must loud-gate, never guess.
-    let desc = crate::emit::RefDescriptor { kind: 4, operand: 0, word6: 0, word8: 0, flags1: 0, constant: None };
-    let _ = ref_bytes(&desc, 1, 0, 2);
 }
 
 #[test]
@@ -988,7 +970,7 @@ fn expr2_finalize_tail_recurses_with_zeroed_kind3_descriptor() {
     // re-entry: a fresh kind-3, all-other-fields-zero descriptor, same
     // nOp/fFlags/nType forwarded — emitting kind 9's own bytes followed by
     // kind 3's (with a zero operand, since the fresh descriptor's word6 is 0).
-    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0044, word8: 0, flags1: 0, constant: None };
+    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0044, word8: 0, flags1: 0, ..Default::default() };
     let bytes = ref_bytes(&desc, 1, 0, 2);
     // kind 9, nOp != 5 → 0x18d, operand = word6; then kind 3's own bytes.
     assert_eq!(bytes, cat(&[&opc2(0x18d, 0x0044), &ref_expected(0x270, 0)]));
@@ -997,7 +979,7 @@ fn expr2_finalize_tail_recurses_with_zeroed_kind3_descriptor() {
 #[test]
 fn expr2_finalize_tail_returns_cleanly_at_nop5() {
     // nOp 5 finishes without recursing — only kind 9's own bytes are emitted.
-    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0077, word8: 0, flags1: 0, constant: None };
+    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0077, word8: 0, flags1: 0, ..Default::default() };
     let bytes = ref_bytes(&desc, 5, 0, 2);
     assert_eq!(bytes, opc2(0x18e, 0x0077));
 }
@@ -1006,7 +988,7 @@ fn expr2_finalize_tail_returns_cleanly_at_nop5() {
 fn expr2_finalize_tail_returns_cleanly_at_nop6_without_flag() {
     // nOp 6 with the descriptor's flags1 bit 0x04 clear finishes without
     // recursing (mirrors the existing kind8_nop1 test's nOp-6 usage).
-    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0088, word8: 0, flags1: 0, constant: None };
+    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0088, word8: 0, flags1: 0, ..Default::default() };
     let bytes = ref_bytes(&desc, 6, 0, 2);
     // nOp == 6 (!= 5) → opcode 0x18d, not 0x18e.
     assert_eq!(bytes, opc2(0x18d, 0x0088));
@@ -1016,7 +998,7 @@ fn expr2_finalize_tail_returns_cleanly_at_nop6_without_flag() {
 fn expr2_finalize_tail_recurses_at_nop6_with_flag_set() {
     // nOp 6 WITH the descriptor's flags1 bit 0x04 set recurses (the other
     // half of the nOp-6 branch — an edge case, not just the common arm).
-    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0099, word8: 0, flags1: 4 , constant: None};
+    let desc = crate::emit::RefDescriptor { kind: 9, operand: 0, word6: 0x0099, word8: 0, flags1: 4 , ..Default::default()};
     let bytes = ref_bytes(&desc, 6, 0, 2);
 
     // kind 9, nOp == 6 (!= 5) → opcode 0x18d, operand = word6. The recursion
@@ -2660,8 +2642,8 @@ fn assignment_0x2c_emits_rhs_then_resolved_store() {
     let mut lhs_n = NodeArena::node(0x60, 8, 0, 0, 0, 0x74);
     lhs_n.w[5] = d.0;
     let lhs = a.alloc(lhs_n);
-    // 0x2c assignment node: w4 = LHS, w5 = RHS, region 0 (not 0x20000).
-    let mut asn = NodeArena::node(0x2c, 0, 0, 0, 0, 0);
+    // 0x2c assignment node: w4 = LHS, w5 = RHS; type 2 marks a statement.
+    let mut asn = NodeArena::node(0x2c, 2, 0, 0, 0, 0);
     asn.w[4] = lhs.0;
     asn.w[5] = rhs.0;
     let node = a.alloc(asn);
@@ -2770,4 +2752,25 @@ fn emit_call_of_another_symbol_kind_is_refused() {
     let callee = global_long_load(&mut a, 0);
     let desc = CallDescriptor { symbol_kind: 2, ..procedure_call_desc(callee, null, 0, 0x0002_0000, 1, 0) };
     Emitter::new(&a).emit_call(&desc, 0);
+}
+
+/// The same assignment where its value is used: the store is followed by a
+/// load of the target.
+#[test]
+fn assignment_0x2c_whose_value_is_used_reloads_the_target() {
+    let mut a = NodeArena::new();
+    let s = a.alloc(NodeArena::node(0, 0, (0xfff8u32) << 16, 0, 0, 0));
+    let rhs = a.alloc(NodeArena::node(0x74, 8, s.0, 2 /* CTX_LONG */, 0, 0));
+    let d = a.alloc(NodeArena::node(4, 0, 4, 0, 0, 0));
+    let mut lhs_n = NodeArena::node(0x60, 8, 0, 0, 0, 0x74);
+    lhs_n.w[5] = d.0;
+    let lhs = a.alloc(lhs_n);
+    let mut asn = NodeArena::node(0x2c, 0, 0, 0, 0, 0);
+    asn.w[4] = lhs.0;
+    asn.w[5] = rhs.0;
+    let node = a.alloc(asn);
+
+    let mut e = Emitter::new(&a).with_symbol_context(member_record_symbol());
+    e.emit_expr(node, 0);
+    assert_eq!(e.into_bytes(), [0x6c, 0xf8, 0xff, 0x71, 0x74, 0x00, 0x6c, 0x74, 0x00]);
 }

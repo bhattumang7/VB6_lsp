@@ -955,9 +955,9 @@ fn lower_udt_field_store(
     let rhs = lower_expr(ctx, value_id, expr_arena, &mut arena)?;
     let rhs = coerce_assign_value(ctx, value_id, rhs, field.conv_tag, &mut arena)?;
 
-    // 0x2c assignment statement node: w4 = LHS, w5 = RHS, region 0 (not the
-    // 0x20000 array/special-LHS region).
-    let mut asn = NodeArena::node(0x2c, 0, 0, 0, 0, 0);
+    // 0x2c assignment node: w4 = LHS, w5 = RHS. Type 2 marks a statement, whose
+    // value is not used.
+    let mut asn = NodeArena::node(0x2c, 2, 0, 0, 0, 0);
     asn.w[4] = lhs.0;
     asn.w[5] = rhs.0;
     let node = arena.alloc(asn);

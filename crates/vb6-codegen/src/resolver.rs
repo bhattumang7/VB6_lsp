@@ -483,9 +483,7 @@ pub fn call_conv_descriptor(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FillBindingDesc {
     /// The common (non-slot-table) branch: descriptor kind 4, operand `8`,
-    /// and the extra payload word (the field `emit_reference`'s kind-4 arm
-    /// still has no place for — see its gate) read from the member record's
-    /// `+8` word.
+    /// and the second operand word read from the member record's `+8` word.
     Kind4 { word3: u16 },
     /// The COM-bypass edge case (`ctx_flag_c` bit 0 set): descriptor kind 5,
     /// `word6` the constant sentinel `0xffff` (no live slot table consulted).

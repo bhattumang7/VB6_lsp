@@ -48,7 +48,7 @@ fn small_type_by_value_is_kind_2() {
     let desc = init_expr_descriptor(&a, n, false, true);
     assert_eq!(
         desc,
-        RefDescriptor { kind: 2, operand: 0x20, word6: 0, word8: 0, flags1: 0 , constant: None}
+        RefDescriptor { kind: 2, operand: 0x20, word6: 0, word8: 0, flags1: 0 , ..Default::default()}
     );
 }
 
@@ -368,7 +368,7 @@ fn resolve_ident_ref_category_7_value_load() {
     let desc = resolve_ident_ref(&a, n, &h, 0x10, 0, None, RawNode::default());
     assert_eq!(
         desc,
-        RefDescriptor { kind: 2, operand: 0x20, word6: 0, word8: 0, flags1: 0 , constant: None}
+        RefDescriptor { kind: 2, operand: 0x20, word6: 0, word8: 0, flags1: 0 , ..Default::default()}
     );
 }
 
@@ -380,7 +380,7 @@ fn resolve_ident_ref_category_0xc_non_optional() {
     let n = ident_node(&mut a, 5, 0);
     let h = ident_heap(0x40, 3, 0x02, 5);
     let desc = resolve_ident_ref(&a, n, &h, 0x10, 0, None, RawNode::default());
-    assert_eq!(desc, RefDescriptor { kind: 2, operand: 0x20, word6: 0, word8: 0, flags1: 4 , constant: None});
+    assert_eq!(desc, RefDescriptor { kind: 2, operand: 0x20, word6: 0, word8: 0, flags1: 4 , ..Default::default()});
 }
 
 #[test]
@@ -390,7 +390,7 @@ fn resolve_ident_ref_category_9_by_reference() {
     let n = ident_node(&mut a, 5, 0);
     let h = ident_heap(0x40, 3, 0x02, 4);
     let desc = resolve_ident_ref(&a, n, &h, 0x10, 0, None, RawNode::default());
-    assert_eq!(desc, RefDescriptor { kind: 1, operand: 0x20, word6: 0, word8: 0, flags1: 4 , constant: None});
+    assert_eq!(desc, RefDescriptor { kind: 1, operand: 0x20, word6: 0, word8: 0, flags1: 4 , ..Default::default()});
 }
 
 #[test]
@@ -401,7 +401,7 @@ fn resolve_ident_ref_category_1_sets_attribute_flag() {
     let n = ident_node(&mut a, 5, 0);
     let h = ident_heap(0x40, 0x24, 0x02, 0);
     let desc = resolve_ident_ref(&a, n, &h, 0x10, 0, None, RawNode::default());
-    assert_eq!(desc, RefDescriptor { kind: 1, operand: 0x20, word6: 0, word8: 0, flags1: 2 , constant: None});
+    assert_eq!(desc, RefDescriptor { kind: 1, operand: 0x20, word6: 0, word8: 0, flags1: 2 , ..Default::default()});
     // ctx flag bit 2 set suppresses the attribute flag.
     let desc = resolve_ident_ref(&a, n, &h, 0x10, 2, None, RawNode::default());
     assert_eq!(desc.flags1, 0);

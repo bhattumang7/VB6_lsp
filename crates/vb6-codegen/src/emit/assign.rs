@@ -1,15 +1,84 @@
 use super::*;
 
-/// Opcode index families of the three kinds of variable slot.
-const FRAME_SLOTS: usize = 0x1e0;
-const BYREF_SLOTS: usize = 0x210;
-const MODULE_SLOTS: usize = 0x2d0;
-/// Variables of other modules, named by a constant-table operand.
-const IMPORT_SLOTS: usize = 0x2a0;
-/// The operation of a slot family that pushes the variable's address.
-const ADDRESS_OPERATION: usize = 0xc;
-/// The operation that moves a Variant temporary into the variable.
-const VARIANT_MOVE_OPERATION: usize = 0x16;
+/// The operations of a variable reference.
+const VALUE: i32 = 2;
+const STORE: i32 = 4;
+const ADDRESS: i32 = 5;
+/// Store flags: the value is floating point; the value is copied.
+const FLOAT_VALUE: u32 = 0x80;
+const COPIED_VALUE: u32 = 0x1000;
+/// The type code of `Variant`.
+const VARIANT_CODE: i32 = 15;
+
+/// Where a referenced variable lives.
+#[derive(Debug, Clone)]
+pub(crate) enum Storage {
+    /// A slot of the procedure frame.
+    Frame(i16),
+    /// A by-reference parameter.
+    ByRef(i16),
+    /// A variable of this module.
+    Module { module_desc: u16, offset: u16 },
+    /// A variable of another module, named by a constant.
+    Imported(Constant),
+    /// An offset in the procedure's static block, which must be on the stack.
+    Static(u16),
+}
+
+impl Storage {
+    fn descriptor(self) -> RefDescriptor {
+        let mut desc = RefDescriptor::default();
+        match self {
+            Storage::Frame(offset) => {
+                desc.kind = 1;
+                desc.operand = offset as u16;
+            }
+            Storage::ByRef(offset) => {
+                desc.kind = 2;
+                desc.operand = offset as u16;
+            }
+            Storage::Module { module_desc, offset } => {
+                desc.kind = 4;
+                desc.operand = module_desc;
+                desc.second = offset;
+            }
+            Storage::Imported(constant) => {
+                desc.kind = 5;
+                desc.constant = Some(constant);
+            }
+            Storage::Static(offset) => {
+                desc.kind = 3;
+                desc.word6 = offset;
+            }
+        }
+        desc
+    }
+}
+
+/// The operation of a load node emitted in `context`. Zero is a root that no
+/// parent qualifies, which takes the value.
+fn load_operation(context: u32) -> i32 {
+    match context {
+        0 => VALUE,
+        other => other as i32,
+    }
+}
+
+/// The type code of a variable of load/store context `type_ctx`.
+fn type_code(type_ctx: usize) -> i32 {
+    match type_ctx {
+        0 => 22,          // Object
+        1 => 6,           // Integer, Boolean
+        2 => 8,           // Long
+        3 => 10,          // Single
+        4 => 11,          // Double, Date
+        6 => 13,          // Currency
+        7 => 5,           // Byte
+        8 | 9 => 16,      // String
+        10 => VARIANT_CODE,
+        _ => unimplemented!("no type code for type context {}", type_ctx),
+    }
+}
 
 impl<'a> Emitter<'a> {
     // ── Typed local / argument / global load and store ───────────────────────
@@ -37,98 +106,79 @@ impl<'a> Emitter<'a> {
     /// Emit a typed local-variable load. The synthetic node carries the frame
     /// offset in the bound symbol child's `type_info()` and the type context in
     /// `word[5]`. Node types `0x74` and `0x76` both route here.
-    pub(super) fn emit_var_load(&mut self, n: &RawNode, _context: u32) {
+    pub(super) fn emit_var_load(&mut self, n: &RawNode, context: u32) {
         let type_ctx = n.word(5) as usize;
         let sym = self.arena.get(n.lhs());
         let frame_offset = sym.type_info() as i16;
-        self.emit_typed_load(type_ctx, frame_offset);
+        self.emit_variable(Storage::Frame(frame_offset), type_code(type_ctx), load_operation(context), 0);
+    }
+
+    /// Emit a reference to a variable: operation `n_op` with `f_flags` on a
+    /// variable of type code `n_type`.
+    pub(crate) fn emit_variable(&mut self, storage: Storage, n_type: i32, n_op: i32, f_flags: u32) {
+        self.emit_reference(&storage.descriptor(), n_op, f_flags, n_type);
+    }
+
+    /// Push the value of a variable of context `type_ctx` as an operand. A
+    /// `Variant` is passed by its address.
+    fn emit_value_of(&mut self, storage: Storage, type_ctx: usize) {
+        self.emit_variable(storage, type_code(type_ctx), VALUE, 0);
+    }
+
+    /// Store the value on the stack into a variable. Context 8 stores a copy
+    /// of a String, context 9 moves a freshly produced one in.
+    fn emit_store_of(&mut self, storage: Storage, type_ctx: usize) {
+        let flags = match type_ctx {
+            3 | 4 => FLOAT_VALUE,
+            8 => COPIED_VALUE,
+            1 | 2 | 6 | 7 | 9 => 0,
+            _ => unimplemented!("no store opcode for type context {}", type_ctx),
+        };
+        self.emit_variable(storage, type_code(type_ctx), STORE, flags);
     }
 
     /// Emit a typed local-variable load from its type context and frame offset.
     /// The frame offset follows the opcode as a 2-byte signed little-endian
     /// value. Mirror of [`Self::emit_var_store`].
     pub fn emit_typed_load(&mut self, type_ctx: usize, frame_offset: i16) {
-        self.emit_slot_load(FRAME_SLOTS, type_ctx);
-        self.stream.emit_i16(frame_offset);
+        self.emit_value_of(Storage::Frame(frame_offset), type_ctx);
     }
 
     /// Emit a typed local-variable store. Mirror of [`Self::emit_var_load`].
-    /// The caller must have emitted the value to store first. Context 8 stores
-    /// a copy of a String, context 9 moves a freshly produced one in.
+    /// The caller must have emitted the value to store first.
     pub fn emit_var_store(&mut self, type_ctx: usize, frame_offset: i16) {
-        self.emit_slot_store(FRAME_SLOTS, type_ctx);
-        self.stream.emit_i16(frame_offset);
-    }
-
-    /// The load opcode of a variable of context `type_ctx` in the given family
-    /// of slots.
-    fn emit_slot_load(&mut self, family: usize, type_ctx: usize) {
-        let class = match type_ctx {
-            0 => 8, // Object
-            1 => 1, // Integer, Boolean
-            2 => 2, // Long
-            3 => 9, // Single, loaded as a floating-point value
-            4 => 10, // Double, Date
-            6 => 5, // Currency
-            7 => 0, // Byte
-            8 => 7, // String
-            10 => 6, // Variant
-            _ => unimplemented!("no load opcode for type context {}", type_ctx),
-        };
-        self.emit_value2(family + class);
-    }
-
-    /// The store opcode, the counterpart of [`Self::emit_slot_load`].
-    fn emit_slot_store(&mut self, family: usize, type_ctx: usize) {
-        let class = match type_ctx {
-            1 => 0x11,
-            2 => 0x12,
-            3 => 0x19,
-            4 => 0x1a,
-            6 => 0x15,
-            7 => 0x10,
-            8 => 0x21,
-            9 => 0x17,
-            _ => unimplemented!("no store opcode for type context {}", type_ctx),
-        };
-        self.emit_value2(family + class);
+        self.emit_store_of(Storage::Frame(frame_offset), type_ctx);
     }
 
     /// Push the value of another module's variable.
     pub(crate) fn emit_import_load(&mut self, type_ctx: usize, variable: Constant) {
-        self.emit_slot_load(IMPORT_SLOTS, type_ctx);
-        self.stream.emit_constant(variable);
+        self.emit_value_of(Storage::Imported(variable), type_ctx);
     }
 
     /// Store the value on the stack into another module's variable.
     pub(crate) fn emit_import_store(&mut self, type_ctx: usize, variable: Constant) {
-        self.emit_slot_store(IMPORT_SLOTS, type_ctx);
-        self.stream.emit_constant(variable);
+        self.emit_store_of(Storage::Imported(variable), type_ctx);
     }
 
     /// Move a Variant temporary into another module's variable.
     pub(crate) fn emit_import_variant_move(&mut self, variable: Constant) {
-        self.emit_value2(IMPORT_SLOTS + VARIANT_MOVE_OPERATION);
-        self.stream.emit_constant(variable);
+        self.emit_variable(Storage::Imported(variable), VARIANT_CODE, STORE, 0);
     }
 
     /// Push the address of another module's variable.
     pub(crate) fn emit_import_address(&mut self, variable: Constant) {
-        self.emit_value2(IMPORT_SLOTS + ADDRESS_OPERATION);
-        self.stream.emit_constant(variable);
+        self.emit_variable(Storage::Imported(variable), VARIANT_CODE, ADDRESS, 0);
     }
 
     /// Emit a ByRef parameter load at `frame_offset`; the offset is positive
     /// (parameters sit above the frame pointer).
     pub fn emit_byref_load(&mut self, type_ctx: usize, frame_offset: i16) {
-        self.emit_slot_load(BYREF_SLOTS, type_ctx);
-        self.stream.emit_i16(frame_offset);
+        self.emit_value_of(Storage::ByRef(frame_offset), type_ctx);
     }
 
     /// Emit a ByRef parameter store at `frame_offset`.
     pub fn emit_byref_store(&mut self, type_ctx: usize, frame_offset: i16) {
-        self.emit_slot_store(BYREF_SLOTS, type_ctx);
-        self.stream.emit_i16(frame_offset);
+        self.emit_store_of(Storage::ByRef(frame_offset), type_ctx);
     }
 
     /// Emit a module-level variable load; the 4-byte operand encodes the module
@@ -140,9 +190,13 @@ impl<'a> Emitter<'a> {
         module_desc: u16,
         field_offset: u16,
     ) {
-        self.emit_slot_load(MODULE_SLOTS, type_ctx);
-        self.stream.emit_word(module_desc);
-        self.stream.emit_word(field_offset);
+        self.emit_value_of(
+            Storage::Module {
+                module_desc,
+                offset: field_offset,
+            },
+            type_ctx,
+        );
     }
 
     /// Store-opcode base for a destination type tag: the entry of
@@ -255,25 +309,14 @@ impl<'a> Emitter<'a> {
 
     /// Emit a Static-local load (synthetic node 0x7b): `0x5f <module_desc> 0x0004
     /// <load-op> <static offset>`. The load opcode follows from the type tag.
-    pub(super) fn emit_static_load(&mut self, n: &RawNode) {
+    pub(super) fn emit_static_load(&mut self, n: &RawNode, context: u32) {
         let module_desc = (n.w[4] & 0xffff) as u16;
         let static_off = (n.w[4] >> 16) as u16;
         self.stream.emit_byte(0x5f);
         self.stream.emit_word(module_desc);
         self.stream.emit_word(0x0004);
-        match n.type_tag() {
-            6 => { self.stream.emit_byte(0x89); }       // Integer / Boolean
-            8 | 0x10 => { self.stream.emit_byte(0x8a); } // Long / String pointer
-            0xd => { self.stream.emit_byte(0x8b); }     // Currency
-            10 => { self.stream.emit_byte(0x8c); }      // Single
-            11 | 0xc => { self.stream.emit_byte(0x8d); } // Double / Date
-            5 => {
-                self.stream.emit_byte(0xfd);
-                self.stream.emit_byte(0x70);
-            }
-            _ => {}
-        }
-        self.stream.emit_word(static_off);
+        let n_type = n.type_tag();
+        self.emit_variable(Storage::Static(static_off), n_type, load_operation(context), 0);
     }
 
     /// Emit the store opcode for an object/UDT-destination assignment whose
@@ -442,8 +485,12 @@ impl<'a> Emitter<'a> {
         module_desc: u16,
         field_offset: u16,
     ) {
-        self.emit_slot_store(MODULE_SLOTS, type_ctx);
-        self.stream.emit_word(module_desc);
-        self.stream.emit_word(field_offset);
+        self.emit_store_of(
+            Storage::Module {
+                module_desc,
+                offset: field_offset,
+            },
+            type_ctx,
+        );
     }
 }

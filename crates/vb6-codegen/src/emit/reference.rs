@@ -1,5 +1,20 @@
 use super::*;
 
+/// The operand that follows a reference opcode.
+#[derive(Debug, Clone)]
+enum RefOperand {
+    None,
+    Word(u16),
+    Constant(Constant),
+}
+
+/// The opcode run and operands of a referenced variable's storage.
+struct RefTarget {
+    base: i32,
+    operand: RefOperand,
+    extra: Option<u16>,
+}
+
 impl<'a> Emitter<'a> {
     // ── Resolved-reference emission ──────────────────────────────────────────
 
@@ -36,7 +51,7 @@ impl<'a> Emitter<'a> {
         } else {
             desc.kind = 0xb;
             desc.word6 = w8;
-            desc.constant = Some(n.w[6]);
+            desc.constant = Some(Constant::Descriptor(n.w[6]));
         }
         if n.w[0] & 0xffff_0000 == 0x16_0000 {
             desc.flags1 |= 5;
@@ -44,52 +59,78 @@ impl<'a> Emitter<'a> {
         desc
     }
 
-    /// Emit a resolved reference (typed local / argument load or store) from a
-    /// [`RefDescriptor`] — the routine that turns a resolved reference into the
-    /// typed load/store opcode.
+    /// Emit a variable reference: the load, store, address or release opcode
+    /// for the storage described by `desc`.
     ///
-    /// This is a **pure** function of the descriptor and the emit parameters; it
-    /// needs no symbol table. The descriptor's `kind`, `operand`, and the
-    /// `f_flags` / `n_type` parameters are produced upstream by the reference
-    /// resolver (the vb6-sema bridge). `n_op` selects the operation: 1 = value
-    /// load, 4 = store; others as below.
-    ///
-    /// Only descriptor kinds and sub-paths that do not reach not-yet-built
-    /// machinery are implemented; the rest are `unimplemented!()`. The opcode
-    /// base by kind: local = `0x1e0`, argument = `0x210`, kind-7 = `0x240`,
-    /// kind-6 = `0x3d0`, kind-3 = `0x270`, kind-5 = `0x2a0`, kind-0xa = `0x190`.
+    /// `n_op` selects the operation: 1 = the stored bytes, 2 = the value as an
+    /// operand, 3 = coercion, 4 = store, 5 = address, 6 = release. `f_flags`
+    /// qualify loads and stores (`0x80` the value is floating point, `0x1000`
+    /// the stored value is copied, `0x40` a local keeps the value on the stack).
+    /// `n_type` is the variable's type code.
     pub fn emit_reference(&mut self, desc: &RefDescriptor, n_op_in: i32, f_flags: u32, n_type_in: i32) {
-        let n_type = n_type_in;
-
-        // Operator-reference descriptor kinds (8/9/0xb) emit their opcode
-        // directly from the descriptor (no resolver-supplied base) and finish
-        // through the shared finalize tail.
-        if self.emit_operator_reference(desc, n_op_in, f_flags, n_type) {
+        if self.emit_operator_reference(desc, n_op_in, f_flags, n_type_in) {
             return;
         }
 
-        // The operand word fed to the final emit, and the opcode base, come from
-        // the descriptor kind; the ByRef promotion may change the operation.
-        let (opcode_base, operand_word, mut n_op) = Self::reference_base(desc, n_op_in, n_type);
-
-        // When nType==0x12 the usage-context flag may promote it to 0x17; that
-        // flag is not threaded through this entry point.
-        if n_type == 0x12 {
-            unimplemented!(
-                "reference nType 0x12: needs the usage-context flag (not threaded \
-                 through emit_reference)"
-            );
+        let mut n_type = n_type_in;
+        let mut n_op = n_op_in;
+        let mut target = Self::reference_base(desc, n_type);
+        if n_type == 0x12 && desc.record_object {
+            n_type = 0x17;
+        } else {
+            Self::map_operator_type(n_type, &mut n_op);
         }
-        // Map nType 0x11/0x12 with nOp in {1,2,3} → nOp 5.
-        Self::map_operator_type(n_type, &mut n_op);
 
-        let opcode_index = self.reference_opcode_index(desc, n_op, f_flags, n_type, opcode_base, operand_word);
-        match desc.constant {
-            Some(value) if desc.kind == 5 => {
-                self.emit_opcode_constant(opcode_index as usize, Constant::Descriptor(value))
+        let index = match n_op {
+            1 | 2 if f_flags & 0x4000 != 0 => Self::ref_typed_index(desc, n_type, &mut target),
+            1 | 2 if f_flags & 0x1000 != 0 => 0x1b2,
+            1 => target.base | Self::ref_class(n_type),
+            2 => {
+                let class = Self::ref_class(n_type);
+                let index = target.base | class;
+                if class == 3 || class == 4 {
+                    index + 6
+                } else {
+                    index
+                }
             }
-            _ => self.emit_opcode2(opcode_index as usize, operand_word),
+            3 => Self::ref_coerce_index(f_flags, n_type, target.base),
+            4 => {
+                let index = Self::ref_store_index(f_flags, n_type, target.base);
+                if f_flags & 0x40 != 0 && desc.kind == 1 {
+                    self.ref_store_local_remap(index, target.operand.clone())
+                } else {
+                    index
+                }
+            }
+            5 if f_flags & 0x1000 != 0 => 0x1b2,
+            5 => target.base + 0xc,
+            6 => target.base + 0xb,
+            _ => target.base,
+        } as usize;
+
+        match target.operand {
+            RefOperand::None => self.emit_value2(index),
+            RefOperand::Word(word) => self.emit_opcode2(index, word),
+            RefOperand::Constant(constant) => self.emit_opcode_constant(index, constant),
         }
+        if let Some(extra) = target.extra {
+            self.emit_word2(extra);
+        }
+
+        if matches!(desc.kind, 5 | 7 | 10) && n_op == 6 && desc.flags1 & 4 != 0 {
+            self.emit_release_through_reference(n_type);
+        }
+    }
+
+    /// Release the object reached through a reference: the same operation on
+    /// the empty static descriptor.
+    fn emit_release_through_reference(&mut self, n_type: i32) {
+        let through = RefDescriptor {
+            kind: 3,
+            ..RefDescriptor::default()
+        };
+        self.emit_reference(&through, 6, 0, n_type);
     }
 
     /// Emit the operator-reference kinds (8/9/0xb); returns whether the
@@ -97,28 +138,21 @@ impl<'a> Emitter<'a> {
     fn emit_operator_reference(&mut self, desc: &RefDescriptor, n_op: i32, f_flags: u32, n_type: i32) -> bool {
         let mut n_op = n_op;
         match desc.kind {
-            // kind 8: typed coercion reference. Opcode `0x3ca`/`0x3cb` by nOp,
-            // operand = descriptor `+6`; then the `+8` low word and the `+10`
-            // operand word.
+            // Typed coercion reference: three operand words.
             8 => {
                 self.emit_opcode2(((n_op != 5) as i32 + 0x3ca) as usize, desc.word6);
                 self.emit_word2(desc.word8);
                 self.emit_word2(desc.operand);
             }
-            // kind 9: operator reference. nOp is normalized first; opcode
-            // `0x18d`/`0x18e` by nOp, operand = descriptor `+6`.
             9 => {
                 Self::map_operator_type(n_type, &mut n_op);
                 self.emit_opcode2(((n_op == 5) as i32 + 0x18d) as usize, desc.word6);
             }
-            // kind 0xb: typed operator reference. nOp normalized; opcode
-            // `0x406`/`0x407` by nOp, operand = descriptor `+8` low word; then
-            // the `+6` word.
             0xb => {
                 Self::map_operator_type(n_type, &mut n_op);
                 let opcode = ((n_op == 5) as i32 + 0x406) as usize;
-                match desc.constant {
-                    Some(value) => self.emit_opcode_constant(opcode, Constant::Descriptor(value)),
+                match desc.constant.clone() {
+                    Some(constant) => self.emit_opcode_constant(opcode, constant),
                     None => self.emit_opcode2(opcode, desc.word8),
                 }
                 self.emit_word2(desc.word6);
@@ -129,210 +163,87 @@ impl<'a> Emitter<'a> {
         true
     }
 
-    /// The opcode base, operand word and (possibly promoted) operation for a
-    /// resolver-supplied descriptor kind.
-    fn reference_base(desc: &RefDescriptor, n_op: i32, n_type: i32) -> (i32, u16, i32) {
-        // Kinds 1/2/6/7 (and the default fallback) use the descriptor's
-        // canonical `operand`; a few kinds source a different descriptor field.
-        let by_ref_op = if desc.word6 & 1 != 0 { 2 } else { n_op };
-        match desc.kind {
-            // kind 1: local variable.
-            1 => (0x1e0, desc.operand, n_op),
-            // kind 2: argument/parameter. A ByRef slot (word6 bit 0) forces the
-            // ByRef operation before the operation switch.
-            2 => (0x210, desc.operand, by_ref_op),
-            // kind 7: indirect module-level variable. Same ByRef promotion.
-            7 => (0x240, desc.operand, by_ref_op),
-            // kind 6: indirect module-level variable, ByRef form (the
-            // by-reference counterpart of kind 7). Unconditional — no ByRef
-            // promotion branch.
-            6 => (0x3d0, desc.operand, n_op),
-            // kind 3: opcode base 0x270; the operand is the descriptor's `+6`
-            // field (not the canonical `+0xa` operand), unconditional.
-            3 => (0x270, desc.word6, n_op),
-            // kind 5: opcode base 0x2a0; same shape as kind 3 (operand from
-            // `+6`, unconditional), different template constant.
-            5 => (0x2a0, desc.word6, n_op),
-            // kind 0xa: opcode base 0x190. The `+6` field's low bit selects
-            // the operand source: set -> the descriptor's `+8` field. Clear
-            // -> a distinct fallback shape that is gated.
-            0xa => {
-                if desc.word6 & 1 == 0 {
-                    unimplemented!(
-                        "reference kind 0xa, +6 field bit 0 clear: the \
-                         nType-as-operand fallback shape is not implemented"
-                    );
-                }
-                (0x190, desc.word8, n_op)
-            }
-            // kind 4: needs a second stashed operand word the descriptor has
-            // no field for, plus a non-default finalize-emit mode; gated.
-            4 => unimplemented!(
-                "reference kind 4: second operand word / finalize-emit mode \
-                 not implemented"
-            ),
-            // kinds 8/9/0xb handled by the operator-reference emission.
-            8 | 9 | 0xb => unreachable!(),
-            // default (kind 0 / out of range): both the opcode base and the
-            // operand are the raw nType argument itself.
-            _ => (n_type, n_type as u16, n_op),
-        }
-    }
-
-    /// The opcode index for the resolved operation.
-    fn reference_opcode_index(
-        &mut self,
-        desc: &RefDescriptor,
-        n_op: i32,
-        f_flags: u32,
-        n_type: i32,
-        opcode_base: i32,
-        operand_word: u16,
-    ) -> i32 {
-        match n_op {
-            1 => Self::ref_load_index(f_flags, n_type, opcode_base),
-            // nOp 2 shares the 0x4000 path with nOp 1.
-            2 => Self::ref_byref_index(f_flags, n_type, opcode_base),
-            3 => Self::ref_coerce_index(f_flags, n_type, opcode_base),
-            4 => self.ref_store_index(desc, f_flags, n_type, opcode_base, operand_word),
-            5 => {
-                if f_flags & 0x1000 == 0 {
-                    opcode_base + 0xc
-                } else {
-                    0x1b2
-                }
-            }
-            6 => opcode_base + 0xb,
-            _ => unimplemented!("reference operation {} not handled", n_op),
-        }
-    }
-
-    /// Opcode index shared by the load and ByRef operations when a flag selects
-    /// a fixed opcode (object / type-expression path or the `0x1000` form).
-    fn ref_flagged_index(f_flags: u32, n_type: i32) -> Option<i32> {
-        if f_flags & 0x4000 != 0 {
-            // Object / type-expression path.
-            return Some(match n_type {
-                0x10 => 0x23f,
-                0x17 => unimplemented!(
-                    "Variant-with-type expression: needs the type-pool emit \
-                     path"
-                ),
-                _ => 0x262,
-            });
-        }
-        if f_flags & 0x1000 != 0 {
-            return Some(0x1b2);
-        }
-        None
-    }
-
-    /// Opcode index for the value-load operation (nOp 1).
-    fn ref_load_index(f_flags: u32, n_type: i32, opcode_base: i32) -> i32 {
-        match Self::ref_flagged_index(f_flags, n_type) {
-            Some(index) => index,
-            None => opcode_base | Self::map_type_code3(RT_TYPE_OFFSET[n_type as usize]),
-        }
-    }
-
-    /// Opcode index for the ByRef operation (nOp 2).
-    fn ref_byref_index(f_flags: u32, n_type: i32, opcode_base: i32) -> i32 {
-        if let Some(index) = Self::ref_flagged_index(f_flags, n_type) {
-            return index;
-        }
-        let off = Self::map_type_code3(RT_TYPE_OFFSET[n_type as usize]);
-        let v = off | opcode_base;
-        if off == 3 || off == 4 {
-            v + 6
-        } else {
-            v
-        }
-    }
-
-    /// Opcode index for the coercion operation (nOp 3).
-    fn ref_coerce_index(f_flags: u32, n_type: i32, opcode_base: i32) -> i32 {
-        if f_flags & 0x1000 != 0 {
-            return (if f_flags & 0x2000 != 0 { 1 } else { 0 }) + 0x1b3;
-        }
-        if n_type == 0xf {
-            return opcode_base + 0xd;
-        }
-        opcode_base | Self::map_type_code3(RT_TYPE_OFFSET[n_type as usize])
-    }
-
-    /// Opcode index for the store operation (nOp 4); may emit a preliminary
-    /// opcode for the local-variable remap variants.
-    fn ref_store_index(
-        &mut self,
-        desc: &RefDescriptor,
-        f_flags: u32,
-        n_type: i32,
-        opcode_base: i32,
-        operand_word: u16,
-    ) -> i32 {
-        let off3 = RT_TYPE_OFFSET[n_type as usize];
-        let v = (opcode_base + 0x10) | Self::map_type_code3(off3);
-        let v = if f_flags & 0x8000 == 0 {
-            Self::ref_store_plain_index(v, f_flags, n_type, off3)
-        } else {
-            Self::ref_store_conv_index(f_flags, off3, opcode_base)
+    /// The opcode base and operands of a storage kind.
+    fn reference_base(desc: &RefDescriptor, n_type: i32) -> RefTarget {
+        let plain = |word: u16| match desc.constant.clone() {
+            Some(constant) => RefOperand::Constant(constant),
+            None => RefOperand::Word(word),
         };
-        // (f_flags & 0x40) with a local descriptor: opcode remap for some
-        // non-scalar-store variants. The plain scalar store index does not
-        // remap.
-        if f_flags & 0x40 != 0 && desc.kind == 1 {
-            return self.ref_store_local_remap(v, operand_word);
-        }
-        v
+        // A slot holding a descriptor takes its size as a second word.
+        let described = (desc.word6 & 1 != 0).then_some(desc.word8);
+        let (base, operand, extra) = match desc.kind {
+            // Local.
+            1 => (0x1e0, RefOperand::Word(desc.operand), None),
+            // By-reference parameter.
+            2 => (0x210, RefOperand::Word(desc.operand), described),
+            // Static local.
+            3 => (0x270, plain(desc.word6), None),
+            // A variable of this module: the module, then the offset in it.
+            4 => (0x2d0, RefOperand::Word(desc.operand), Some(desc.second)),
+            // A variable of another module.
+            5 => (0x2a0, plain(desc.word6), None),
+            6 => (0x3d0, RefOperand::Word(desc.operand), None),
+            7 => (0x240, RefOperand::Word(desc.operand), described),
+            0xa if desc.word6 & 1 != 0 => (0x190, RefOperand::Word(desc.word8), None),
+            0xa => (0x190, RefOperand::None, None),
+            _ => (n_type, RefOperand::Word(n_type as u16), None),
+        };
+        RefTarget { base, operand, extra }
     }
 
-    /// Store index when the `0x8000` flag is clear.
-    fn ref_store_plain_index(v: i32, f_flags: u32, n_type: i32, off3: i32) -> i32 {
-        if let Some(index) = Self::ref_store_flagged_index(v, f_flags, n_type) {
-            return index;
-        }
-        // A field whose raw type-offset class is directly 3 or 4 needs +6 on
-        // the plain scalar-store index. This is gated on the raw class, not the
-        // remapped one: a raw class of 10 (remapped to 4) must not get +6.
-        if off3 == 3 || off3 == 4 {
-            v + 6
-        } else {
-            v
+    /// The load class of a type code: its place in every storage kind's run of
+    /// load and store opcodes.
+    fn ref_class(n_type: i32) -> i32 {
+        Self::map_type_code3(RT_TYPE_OFFSET[n_type as usize])
+    }
+
+    /// Load through a type expression.
+    fn ref_typed_index(desc: &RefDescriptor, n_type: i32, target: &mut RefTarget) -> i32 {
+        match n_type {
+            0x10 => 0x23f,
+            0x17 if desc.array_of_records => {
+                target.extra = Some(desc.word8);
+                0x438
+            }
+            _ => 0x262,
         }
     }
 
-    /// The plain store index selected by one of the flag bits, if any is set.
-    fn ref_store_flagged_index(v: i32, f_flags: u32, n_type: i32) -> Option<i32> {
-        Self::ref_store_low_flag_index(v, f_flags)
-            .or_else(|| Self::ref_store_high_flag_index(v, f_flags, n_type))
-    }
-
-    /// The plain store index selected by flag bits `0x20`, `0x80`, `0x200` or `0x400`.
-    fn ref_store_low_flag_index(v: i32, f_flags: u32) -> Option<i32> {
-        if f_flags & 0x20 != 0 {
-            return Some((if f_flags & 0x1000 != 0 { 1 } else { 0 }) + 0x1b5);
-        }
-        if f_flags & 0x80 != 0 {
-            return Some(v + 6);
-        }
-        if f_flags & 0x200 != 0 {
-            return Some((if v != 0x1f6 { 0x11 } else { 0 }) + 0x3f8);
-        }
-        if f_flags & 0x400 != 0 {
-            return Some(0x3f7);
-        }
-        None
-    }
-
-    /// The plain store index selected by flag bits `0x1000` or `0x800`.
-    fn ref_store_high_flag_index(v: i32, f_flags: u32, n_type: i32) -> Option<i32> {
+    /// Opcode index for the coercion operation.
+    fn ref_coerce_index(f_flags: u32, n_type: i32, base: i32) -> i32 {
         if f_flags & 0x1000 != 0 {
-            return Some(if n_type == 0x10 || n_type == 0xf { v + 10 } else { v });
+            (if f_flags & 0x2000 != 0 { 1 } else { 0 }) + 0x1b3
+        } else if n_type == 0xf {
+            base + 0xd
+        } else {
+            base | Self::ref_class(n_type)
         }
-        if f_flags & 0x800 != 0 {
-            return Some(0x439);
+    }
+
+    /// Opcode index for the store operation.
+    fn ref_store_index(f_flags: u32, n_type: i32, base: i32) -> i32 {
+        let index = (base + 0x10) | Self::ref_class(n_type);
+        if f_flags & 0x8000 != 0 {
+            Self::ref_store_conv_index(f_flags, RT_TYPE_OFFSET[n_type as usize], base)
+        } else if f_flags & 0x20 != 0 {
+            (if f_flags & 0x1000 != 0 { 1 } else { 0 }) + 0x1b5
+        } else if f_flags & 0x80 != 0 {
+            index + 6
+        } else if f_flags & 0x200 != 0 {
+            (if index != 0x1f6 { 0x11 } else { 0 }) + 0x3f8
+        } else if f_flags & 0x400 != 0 {
+            0x3f7
+        } else if f_flags & 0x1000 != 0 {
+            if n_type == 0x10 || n_type == 0xf {
+                index + 10
+            } else {
+                index
+            }
+        } else if f_flags & 0x800 != 0 {
+            0x439
+        } else {
+            index
         }
-        None
     }
 
     /// Store index when the `0x8000` flag is set.
@@ -341,9 +252,6 @@ impl<'a> Emitter<'a> {
         if f_flags & 0x20 != 0 {
             return (if f_flags & 0x800 != 0 { 2 } else { 0 }) + 0x1b7;
         }
-        // Store with conversion: opcode = base + 0x10 +
-        // EXPR_STORE_CONV[type offset][sub], where sub combines the inverted
-        // flag bits 0x1000 and 0x800. The table covers offsets 2..=9.
         if !(2..=9).contains(&off3) {
             unimplemented!(
                 "store conversion (0x8000 path) for type offset {off3}: \
@@ -357,24 +265,23 @@ impl<'a> Emitter<'a> {
         conv + 0x10 + opcode_base
     }
 
-    /// Remap a store opcode for a local descriptor with the `0x40` flag; two of
-    /// the variants first emit the original opcode.
-    fn ref_store_local_remap(&mut self, v: i32, operand_word: u16) -> i32 {
-        match v {
-            0x1f6 => 0x263,
-            0x1f7 => 0x264,
-            0x1f8 => 0x29c,
-            0x1ff => 0x29d,
-            0x200 => {
-                self.emit_opcode2(v as usize, operand_word);
-                0x1ec
-            }
-            0x201 => {
-                self.emit_opcode2(v as usize, operand_word);
-                0x1e7
-            }
-            other => other,
+    /// A local store that leaves the value on the stack. Where no single
+    /// opcode does both, the store is followed by a load of the local.
+    fn ref_store_local_remap(&mut self, index: i32, operand: RefOperand) -> i32 {
+        let reload = match index {
+            0x1f2 => 0x1e2,
+            0x200 => 0x1ec,
+            0x201 => 0x1e7,
+            0x1f6 => return 0x263,
+            0x1f7 => return 0x264,
+            0x1f8 => return 0x29c,
+            0x1ff => return 0x29d,
+            other => return other,
+        };
+        if let RefOperand::Word(word) = operand {
+            self.emit_opcode2(index as usize, word);
         }
+        reload
     }
 
     /// Normalize an operator nOp: for a Variant / fixed-string operand type
@@ -563,7 +470,7 @@ impl<'a> Emitter<'a> {
             };
             self.emit_reference(&desc, 6, 0, 0);
         } else {
-            let constant = (ctx_flag_c & 1 == 0).then_some(type_value);
+            let constant = (ctx_flag_c & 1 == 0).then_some(Constant::Descriptor(type_value));
             let desc = RefDescriptor {
                 kind: 5,
                 word6: if constant.is_some() { 0 } else { 0xffff },
@@ -651,6 +558,6 @@ fn ref_descriptor_from_node(n: &RawNode) -> RefDescriptor {
         word6: (n.w[1] >> 16) as u16,
         word8: (n.w[2] & 0xffff) as u16,
         flags1: (n.w[1] & 0xff) as u8,
-        constant: None,
+        ..RefDescriptor::default()
     }
 }

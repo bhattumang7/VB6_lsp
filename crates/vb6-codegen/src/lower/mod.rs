@@ -674,7 +674,7 @@ fn layout_frame_local<'m>(
         return Ok((frame.declare_anon_bytes(size), None));
     }
     if matches!(v.vba_type, VbaType::Array(_)) {
-        return Ok((layout_array_local(v, frame), None));
+        return Ok((layout_array_local(module, project, v, frame)?, None));
     }
     if let VbaType::UserDefined(type_sym) = &v.vba_type {
         return layout_user_defined_local(module, project, *type_sym, frame);
@@ -683,21 +683,37 @@ fn layout_frame_local<'m>(
     Ok((frame.declare_anon(tctx), None))
 }
 
-fn layout_array_local(v: &BoundVar, frame: &mut ProcFrame) -> LocalVar {
-    match v.array_dims {
-        // A fixed array is a SAFEARRAY descriptor (size-independent of the
-        // element count — data is heap-allocated): 20 bytes + 8 per
-        // dimension (28 for 1-D, 36 for 2-D); the LdAddr target sits 4
-        // bytes above the slot bottom.
-        Some(dims) => {
-            let mut slot = frame.declare_anon_bytes(20 + 8 * dims as i16);
-            slot.frame_offset += 4;
-            slot
-        }
-        // A dynamic array (`Dim a()`) is a 4-byte pointer slot; the array
-        // is allocated by `ReDim`.
-        None => frame.declare_anon_bytes(4),
-    }
+fn layout_array_local(
+    module: &BoundModule,
+    project: &[Option<&BoundModule>],
+    v: &BoundVar,
+    frame: &mut ProcFrame,
+) -> Result<LocalVar, LowerErrorKind> {
+    // A dynamic array (`Dim a()`) is a 4-byte pointer slot; the array is
+    // allocated by `ReDim`.
+    let Some(dims) = v.array_dims else {
+        return Ok(frame.declare_anon_bytes(4));
+    };
+    // A fixed array keeps its descriptor in the frame (size-independent of the
+    // element count, the data is on the heap): 16 bytes + 8 per dimension,
+    // addressed above the data kept ahead of it, which is an interface id for
+    // object elements and the element type code otherwise.
+    let holds_objects = match &v.vba_type {
+        VbaType::Array(element) => match element.as_ref() {
+            VbaType::Object => true,
+            VbaType::UserDefined(sym) if module.class_field_info.contains_key(sym) => true,
+            VbaType::UserDefined(sym) => {
+                project::named_type(module, project, *sym)?;
+                false
+            }
+            _ => false,
+        },
+        _ => false,
+    };
+    let ahead: i16 = if holds_objects { 16 } else { 4 };
+    let mut slot = frame.declare_anon_bytes(16 + 8 * dims as i16 + ahead);
+    slot.frame_offset += ahead;
+    Ok(slot)
 }
 
 /// Bind a local of a user-defined type: either a class instance or a

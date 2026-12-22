@@ -62,3 +62,13 @@ fn a_variable_read_before_its_declaration_is_refused() {
     let lowered = lower("Sub S()\nDim j As Long\nj = k\nDim k As Long\nEnd Sub\n");
     assert_eq!(lowered.result.expect_err("refused"), LowerErrorKind::UnsupportedNode);
 }
+
+#[test]
+fn a_fixed_array_of_objects_leaves_room_for_the_interface_id() {
+    // The descriptor of a one-dimensional array is 24 bytes; 16 more lie below
+    // it for objects, 4 for other elements.
+    let (_, frame, ..) = compiled("Dim a(1) As Object\nDim j As Long");
+    assert_eq!(frame, -176);
+    let (_, frame, ..) = compiled("Dim a(1) As Long\nDim j As Long");
+    assert_eq!(frame, -164);
+}

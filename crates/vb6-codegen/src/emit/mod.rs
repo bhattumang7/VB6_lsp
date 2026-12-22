@@ -89,14 +89,20 @@ pub fn map_call_type_code(code: u16) -> u16 {
 ///   path (reached via the Variant-with-type chain).
 /// * `flags1` — the descriptor's `+4` flag byte; bit `0x04` gates the finalize
 ///   tail for the operator-reference kinds.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RefDescriptor {
     pub kind: i32,
     pub operand: u16,
     pub word6: u16,
     pub word8: u16,
     pub flags1: u8,
-    pub constant: Option<u32>,
+    pub constant: Option<Constant>,
+    /// The offset in the module of an own-module variable.
+    pub second: u16,
+    /// A record-typed reference whose class holds it as an object.
+    pub record_object: bool,
+    /// The referenced object is an array of records.
+    pub array_of_records: bool,
 }
 
 /// An operand that is either known or names a constant-table entry.
