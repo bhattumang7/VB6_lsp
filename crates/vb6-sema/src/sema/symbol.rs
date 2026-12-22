@@ -69,6 +69,14 @@ pub struct BoundVar {
     /// descriptor size and the element-access opcode depend on it). `None` for
     /// non-arrays and dynamic (`Dim a()`) arrays.
     pub array_dims: Option<u16>,
+    /// The bounds of a fixed-size array, one per dimension, with `Option Base`
+    /// applied. `None` for other declarations and when `unevaluated` is set.
+    pub array_bounds: Option<Vec<ArrayBound>>,
+    /// A string length or array bound of the declaration is not an integer
+    /// literal and has not been evaluated.
+    pub unevaluated: bool,
+    /// Declared `WithEvents`.
+    pub with_events: bool,
     /// True for `Static` locals.
     pub is_static: bool,
     /// True if declared with `Public` or `Global`.
@@ -155,11 +163,26 @@ pub enum ClassMemberSlot {
     },
 }
 
+/// The bounds of one array dimension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ArrayBound {
+    pub lower: i64,
+    pub upper: i64,
+}
+
 /// A member of a user-defined `Type ... End Type`.
 #[derive(Debug, Clone)]
 pub struct BoundTypeMember {
     pub sym_id: u32,
     pub vba_type: VbaType,
+    /// As [`BoundVar::fixed_string_len`].
+    pub fixed_string_len: Option<u16>,
+    /// As [`BoundVar::array_dims`].
+    pub array_dims: Option<u16>,
+    /// As [`BoundVar::array_bounds`].
+    pub array_bounds: Option<Vec<ArrayBound>>,
+    /// As [`BoundVar::unevaluated`].
+    pub unevaluated: bool,
     /// Source span of the member-name identifier (for LSP go-to-definition).
     pub name_span: Span,
 }

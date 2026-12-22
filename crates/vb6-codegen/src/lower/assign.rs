@@ -2,6 +2,7 @@ use crate::constants::{Code, Constant};
 use super::*;
 use super::decl::*;
 use super::expr::*;
+use super::file_io::fixed_length;
 use super::intrinsics::*;
 use super::stmt::*;
 
@@ -35,6 +36,7 @@ pub(super) fn lower_assign(
         .resolutions
         .get(&target_id.0)
         .ok_or(LowerError::Unresolved)?;
+    refuse_fixed_string_target(ctx, target_id)?;
     let site = AssignSite { ctx, target_id, value_id, resolution, expr_arena };
 
     // Each special-case shape is tried in order; the first that recognizes the
@@ -60,6 +62,15 @@ struct AssignSite<'a> {
 /// emitted it, `Ok(false)` when the statement is not of its shape.
 type AssignHandler = fn(&AssignSite<'_>, &mut Code) -> Result<bool, LowerError>;
 
+/// A store into a fixed-length string copies into its buffer, which is not
+/// implemented.
+fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), LowerError> {
+    match fixed_length(ctx, target_id) {
+        Some(_) => Err(LowerError::UnsupportedType),
+        None => Ok(()),
+    }
+}
+
 const ASSIGN_HANDLERS: [AssignHandler; 12] = [
     assign_rtc_string,
     assign_owned_concat,
@@ -84,25 +95,100 @@ impl AssignSite<'_> {
         }
     }
 
-    /// The target's local index; any other target kind is not supported here.
-    fn require_local(&self) -> Result<usize, LowerError> {
-        self.local_idx().ok_or(LowerError::UnsupportedNode)
-    }
-
-    /// The frame offset of a local target; any other target kind is not
-    /// supported here.
-    fn require_local_offset(&self) -> Result<i16, LowerError> {
-        Ok(self.ctx.local_slots[self.require_local()?].frame_offset)
+    /// The variable the assignment names: where it lives and its type.
+    fn variable(&self) -> Result<(Slot, &VbaType), LowerError> {
+        variable_slot(self.ctx, self.resolution)
     }
 }
 
-/// Emit a plain variable store into a local's frame slot with the given store
-/// context.
-fn emit_local_var_store(ctx: &LowerCtx, local_idx: usize, store_ctx: usize, out: &mut Code) {
-    let arena = NodeArena::new();
-    let mut em = Emitter::new(&arena);
-    em.emit_var_store(store_ctx, ctx.local_slots[local_idx].frame_offset);
-    out.append(&em.into_code());
+/// Where a plain variable lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Slot {
+    Frame(i16),
+    ByRef(i16),
+    Module(u16),
+}
+
+impl Slot {
+    /// Store the value on the stack; see `Emitter::emit_var_store` for the
+    /// store contexts.
+    pub(super) fn emit_store(self, ctx: &LowerCtx, store_ctx: usize, out: &mut Code) {
+        let arena = NodeArena::new();
+        let mut em = Emitter::new(&arena);
+        self.store_with(ctx, store_ctx, &mut em);
+        out.append(&em.into_code());
+    }
+
+    fn store_with(self, ctx: &LowerCtx, store_ctx: usize, em: &mut Emitter) {
+        match self {
+            Slot::Frame(offset) => em.emit_var_store(store_ctx, offset),
+            Slot::ByRef(offset) => em.emit_byref_store(store_ctx, offset),
+            Slot::Module(offset) => em.emit_global_store(store_ctx, ctx.module_desc, offset),
+        }
+    }
+
+    /// Push the variable's address.
+    pub(super) fn emit_address(self, ctx: &LowerCtx, out: &mut Code) {
+        match self {
+            Slot::Frame(offset) => {
+                out.push(0x04);
+                out.extend_from_slice(&offset.to_le_bytes());
+            }
+            // A ByRef slot already holds the address.
+            Slot::ByRef(offset) => {
+                out.push(0x6c);
+                out.extend_from_slice(&offset.to_le_bytes());
+            }
+            Slot::Module(offset) => {
+                out.push(0x07);
+                out.extend_from_slice(&ctx.module_desc.to_le_bytes());
+                out.extend_from_slice(&offset.to_le_bytes());
+            }
+        }
+    }
+}
+
+/// The slot and type of a variable reference. `Static` locals live in the
+/// static block and are not covered.
+pub(super) fn variable_slot<'a>(
+    ctx: &'a LowerCtx,
+    resolution: &NameResolution,
+) -> Result<(Slot, &'a VbaType), LowerError> {
+    match resolution {
+        NameResolution::Local { local_idx, .. } => {
+            if ctx.proc.locals[*local_idx].is_static {
+                return Err(LowerError::UnsupportedType);
+            }
+            let offset = ctx.local_slots[*local_idx].frame_offset;
+            Ok((Slot::Frame(offset), ctx.local_type(*local_idx)))
+        }
+        NameResolution::Param { param_idx, .. } => {
+            let slot = &ctx.param_slots[*param_idx];
+            let place = if slot.byref {
+                Slot::ByRef(slot.frame_offset)
+            } else {
+                Slot::Frame(slot.frame_offset)
+            };
+            Ok((place, ctx.param_type(*param_idx)))
+        }
+        NameResolution::ModuleVar(idx) => {
+            Ok((Slot::Module(ctx.global_offset(*idx)?), ctx.global_type(*idx)))
+        }
+        res if super::expr::is_project_level(res) => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerError::Unresolved),
+    }
+}
+
+/// The store context of a plain `=` into a variable of type `ty`.
+fn store_ctx_of(ty: &VbaType, value_is_fresh_string: bool) -> Result<usize, LowerError> {
+    match ty {
+        // A freshly produced string is moved in, not copied.
+        VbaType::String if value_is_fresh_string => Ok(9),
+        // Assigning to an object variable without `Set` goes through its
+        // default member.
+        VbaType::Object => Err(LowerError::UnsupportedType),
+        _ => load_store_ctx(ty).ok_or(LowerError::UnsupportedType),
+    }
 }
 
 /// Release the staged String and Object argument temps of a class-method call
@@ -133,7 +219,7 @@ fn assign_rtc_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErr
     if !matches!(ctx.module.builtins.get(&site.value_id.0), Some(BuiltinCall::RtcString { .. })) {
         return Ok(false);
     }
-    let tgt_off = site.require_local_offset()?;
+    let (target, _) = site.variable()?;
     // Emit the runtime call (result into a hidden temp), then load the result
     // (0x60), move it into the target (0x31), and free the owned variant temps.
     let (result_temp, free_offsets) =
@@ -141,8 +227,7 @@ fn assign_rtc_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErr
     out.push(0x04);
     out.extend_from_slice(&result_temp.to_le_bytes());
     out.push(0x60);
-    out.push(0x31);
-    out.extend_from_slice(&tgt_off.to_le_bytes());
+    target.emit_store(ctx, 9, out);
     emit_variant_temp_free(out, &free_offsets);
     Ok(true)
 }
@@ -154,11 +239,11 @@ fn assign_owned_concat(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
     if !is_owned_concat(ctx.module, site.value_id, site.expr_arena) {
         return Ok(false);
     }
-    let Some(local_idx) = site.local_idx() else {
+    let (target, ty) = site.variable()?;
+    if !matches!(ty, VbaType::String) {
         return Ok(false);
-    };
-    let tgt_off = ctx.local_slots[local_idx].frame_offset;
-    lower_owned_concat(ctx, tgt_off, site.value_id, site.expr_arena, out)?;
+    }
+    lower_owned_concat(ctx, target, site.value_id, site.expr_arena, out)?;
     Ok(true)
 }
 
@@ -168,14 +253,11 @@ fn assign_owned_len(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErro
     if !is_owned_len(ctx.module, site.value_id, site.expr_arena) {
         return Ok(false);
     }
-    let Some(local_idx) = site.local_idx() else {
-        return Ok(false);
-    };
-    if !matches!(ctx.local_type(local_idx), VbaType::Long) {
+    let (target, ty) = site.variable()?;
+    if !matches!(ty, VbaType::Long) {
         return Ok(false);
     }
-    let tgt_off = ctx.local_slots[local_idx].frame_offset;
-    lower_owned_len(ctx, tgt_off, site.value_id, site.expr_arena, out)?;
+    lower_owned_len(ctx, target, site.value_id, site.expr_arena, out)?;
     Ok(true)
 }
 
@@ -186,14 +268,11 @@ fn assign_owned_compare(site: &AssignSite, out: &mut Code) -> Result<bool, Lower
     if !is_owned_compare(ctx.module, cmp_value, site.expr_arena) {
         return Ok(false);
     }
-    let Some(local_idx) = site.local_idx() else {
-        return Ok(false);
-    };
-    if !matches!(ctx.local_type(local_idx), VbaType::Integer | VbaType::Boolean) {
+    let (target, ty) = site.variable()?;
+    if !matches!(ty, VbaType::Integer | VbaType::Boolean) {
         return Ok(false);
     }
-    let tgt_off = ctx.local_slots[local_idx].frame_offset;
-    lower_owned_compare(ctx, tgt_off, cmp_value, site.expr_arena, out)?;
+    lower_owned_compare(ctx, target, cmp_value, site.expr_arena, out)?;
     Ok(true)
 }
 
@@ -222,50 +301,55 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
 }
 
 /// Fixed-length-string source: `s = fx` where `fx` is `As String * n` reads the
-/// fixed buffer length-aware (LdAddr `fx` + 0x33<len>) and moves the resulting
-/// BSTR temp into the target (0x31). The source isn't a plain BSTR-pointer load.
+/// fixed buffer length-aware (its address, then 0x33<len>) and moves the
+/// resulting BSTR temp into the target. The source isn't a plain BSTR-pointer
+/// load.
 fn assign_fixed_string_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     if !matches!(site.expr_arena.get(site.value_id), ExprNode::NameRef { .. }) {
         return Ok(false);
     }
-    let Some(NameResolution::Local { local_idx: src_idx, .. }) =
-        ctx.module.resolutions.get(&site.value_id.0)
-    else {
+    let Some(len) = fixed_length(ctx, site.value_id) else {
         return Ok(false);
     };
-    let Some(len) = ctx.proc.locals[*src_idx].fixed_string_len else {
-        return Ok(false);
-    };
-    let Some(tgt_idx) = site.local_idx() else {
-        return Ok(false);
-    };
-    let src_off = ctx.local_slots[*src_idx].frame_offset;
-    let tgt_off = ctx.local_slots[tgt_idx].frame_offset;
-    out.push(0x04);
-    out.extend_from_slice(&src_off.to_le_bytes());
+    let source = ctx.module.resolutions.get(&site.value_id.0).ok_or(LowerError::Unresolved)?;
+    let (source, _) = variable_slot(ctx, source)?;
+    let (target, ty) = site.variable()?;
+    if !matches!(ty, VbaType::String) {
+        return Err(LowerError::UnsupportedType);
+    }
+    source.emit_address(ctx, out);
     out.push(0x33);
     out.extend_from_slice(&len.to_le_bytes());
-    out.push(0x31);
-    out.extend_from_slice(&tgt_off.to_le_bytes());
+    target.emit_store(ctx, 9, out);
     Ok(true)
 }
 
 /// Variant target: the RHS is converted into a hidden 16-byte Variant temp,
-/// then variant-stored (0xfc 0xf6 = value-emitter index 0x1f6) into the target.
+/// then variant-stored into the target (0xfc 0xf6 for a local, 0xfd 0xe6 for a
+/// module variable).
 fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     if !matches!(ctx.module.types.get(&site.target_id.0), Some(VbaType::Variant)) {
         return Ok(false);
     }
-    let v_off = site.require_local_offset()?;
+    let (target, _) = site.variable()?;
     let vi = ctx.variant_next.get();
     ctx.variant_next.set(vi + 1);
     let temp_off = ctx.local_slots[ctx.variant_base + vi].frame_offset;
     emit_variant_temp_init(ctx, site.value_id, temp_off, site.expr_arena, out)?;
-    out.push(0xfc);
-    out.push(0xf6);
-    out.extend_from_slice(&v_off.to_le_bytes());
+    match target {
+        Slot::Frame(offset) => {
+            out.extend_from_slice(&[0xfc, 0xf6]);
+            out.extend_from_slice(&offset.to_le_bytes());
+        }
+        Slot::Module(offset) => {
+            out.extend_from_slice(&[0xfd, 0xe6]);
+            out.extend_from_slice(&ctx.module_desc.to_le_bytes());
+            out.extend_from_slice(&offset.to_le_bytes());
+        }
+        Slot::ByRef(_) => return Err(LowerError::UnsupportedNode),
+    }
     Ok(true)
 }
 
@@ -319,21 +403,21 @@ fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     {
         return Ok(false);
     }
-    let v_off = match ctx.module.resolutions.get(&value_id.0) {
-        Some(NameResolution::Local { local_idx, .. }) => ctx.local_slots[*local_idx].frame_offset,
-        _ => return Err(LowerError::UnsupportedNode),
-    };
-    let local_idx = site.require_local()?;
-    let ty = ctx.local_type(local_idx);
+    let source = ctx.module.resolutions.get(&value_id.0).ok_or(LowerError::Unresolved)?;
+    let (source, _) = variable_slot(ctx, source)?;
+    // A ByRef Variant parameter is not read by this path.
+    if matches!(source, Slot::ByRef(_)) {
+        return Err(LowerError::UnsupportedNode);
+    }
+    let (target, ty) = site.variable()?;
     let target_tag = vba_type_to_node_tag(ty).ok_or(LowerError::UnsupportedType)?;
-    let store_ctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
-    let store_off = ctx.local_slots[local_idx].frame_offset;
+    let store_ctx = store_ctx_of(ty, false)?;
+    source.emit_address(ctx, out);
     let arena = NodeArena::new();
     let mut em = Emitter::new(&arena);
-    em.emit_ldaddr(v_off);
     // Variant (tag 0xf) → target conversion, then the plain target store.
     em.emit_conversion(target_tag as i32, 0xf);
-    em.emit_var_store(store_ctx, store_off);
+    target.store_with(ctx, store_ctx, &mut em);
     out.append(&em.into_code());
     Ok(true)
 }
@@ -366,8 +450,8 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool,
     // than guess. `module.types` has no entry for a `Call` node
     // (the binder never records one), so the RHS's type is read
     // off the resolved TARGET local instead.
-    let local_idx = site.require_local()?;
-    let target_ty = ctx.local_type(local_idx).clone();
+    let (target, target_ty) = site.variable()?;
+    let target_ty = target_ty.clone();
     if matches!(target_ty, VbaType::Object) {
         return Err(LowerError::UnsupportedNode);
     }
@@ -378,12 +462,8 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool,
     // consumed with the move-store (ctx 9), the same rule
     // used for a class-member Get returning
     // String (`value_is_class_get_string` below).
-    let sctx = if matches!(target_ty, VbaType::String) {
-        9
-    } else {
-        load_store_ctx(&target_ty).ok_or(LowerError::UnsupportedType)?
-    };
-    emit_local_var_store(ctx, local_idx, sctx, out);
+    let sctx = store_ctx_of(&target_ty, true)?;
+    target.emit_store(ctx, sctx, out);
     // The staged String/Object argument temps' release comes after the target
     // store — see `lower_class_method_call`'s own doc comment on its returned
     // temps.
@@ -402,9 +482,9 @@ fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
         return Ok(false);
     }
     lower_call(ctx, *func, *args, true, site.expr_arena, out)?;
-    let local_idx = site.require_local()?;
-    let sctx = load_store_ctx(ctx.local_type(local_idx)).ok_or(LowerError::UnsupportedType)?;
-    emit_local_var_store(ctx, local_idx, sctx, out);
+    let (target, ty) = site.variable()?;
+    let sctx = store_ctx_of(ty, false)?;
+    target.emit_store(ctx, sctx, out);
     Ok(true)
 }
 
@@ -429,10 +509,9 @@ fn assign_array_element(site: &AssignSite, out: &mut Code) -> Result<bool, Lower
     out.push(0x04);
     out.extend_from_slice(&arr_off.to_le_bytes());
     out.push(load_op);
-    let local_idx = site.require_local()?;
-    let sctx = load_store_ctx(ctx.local_type(local_idx)).ok_or(LowerError::UnsupportedType)?;
-    out.push(RT_STORE_BY_CTX[sctx]);
-    out.extend_from_slice(&ctx.local_slots[local_idx].frame_offset.to_le_bytes());
+    let (target, ty) = site.variable()?;
+    let sctx = store_ctx_of(ty, false)?;
+    target.emit_store(ctx, sctx, out);
     Ok(true)
 }
 
@@ -450,12 +529,11 @@ fn assign_concat_chain(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
     if !is_string_cat {
         return Ok(false);
     }
-    let s_off = site.require_local_offset()?;
+    let (target, _) = site.variable()?;
     let mut ops = Vec::new();
     flatten_concat(site.value_id, site.expr_arena, &mut ops);
     let temps = emit_concat_operands(ctx, &ops, site.expr_arena, out)?;
-    out.push(0x31);
-    out.extend_from_slice(&s_off.to_le_bytes());
+    target.emit_store(ctx, 9, out);
     // Release the tracked temps: a single 0x2f, or 0x32 <byte-len> <offsets…>.
     emit_temp_release_list(&temps, out);
     Ok(true)
@@ -552,38 +630,9 @@ fn emit_target_store(
     emitter: &mut Emitter,
     value_is_fresh_string: bool,
 ) -> Result<(), LowerError> {
-    let ctx = site.ctx;
-    match site.resolution {
-        NameResolution::Local { local_idx, .. } => {
-            let ty = ctx.local_type(*local_idx);
-            let slot = &ctx.local_slots[*local_idx];
-            // A String assigned a freshly-produced temp (a `&` concat result) is
-            // moved, not copied: store opcode 0x31 (ctx 9) instead of 0x43 (ctx 8).
-            let sctx = if matches!(ty, VbaType::String) && value_is_fresh_string {
-                9
-            } else {
-                load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?
-            };
-            emitter.emit_var_store(sctx, slot.frame_offset);
-        }
-        NameResolution::Param { param_idx, .. } => {
-            let ty = ctx.param_type(*param_idx);
-            let slot = &ctx.param_slots[*param_idx];
-            let sctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
-            if slot.byref {
-                emitter.emit_byref_store(sctx, slot.frame_offset);
-            } else {
-                emitter.emit_var_store(sctx, slot.frame_offset);
-            }
-        }
-        NameResolution::ModuleVar(idx) => {
-            let ty = ctx.global_type(*idx);
-            let sctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
-            emitter.emit_global_store(sctx, ctx.module_desc, ctx.global_offset(*idx)?);
-        }
-        res if super::expr::is_project_level(res) => return Err(LowerError::UnsupportedNode),
-        _ => return Err(LowerError::Unresolved),
-    }
+    let (slot, ty) = site.variable()?;
+    let sctx = store_ctx_of(ty, value_is_fresh_string)?;
+    slot.store_with(site.ctx, sctx, emitter);
     Ok(())
 }
 

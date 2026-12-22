@@ -417,6 +417,12 @@ fn lower_local_ref(
     if local.is_const {
         return fold_const_ref(local, arena);
     }
+    // Fixed-length strings (`As String * n`) copy via a length-aware
+    // sequence (address + 0x33<len> + move), not the plain BSTR load; reading
+    // one as a plain value is not implemented.
+    if local.fixed_string_len.is_some() {
+        return Err(LowerError::UnsupportedType);
+    }
     // A Static local is read from the procedure's static block: synthetic
     // node 0x7b carries the module descriptor (low 16 of w[4]) and the
     // static offset (high 16); the load opcode follows from the type tag.
@@ -428,12 +434,6 @@ fn lower_local_ref(
         let off = ctx.static_offsets[local_idx] as u32;
         let packed = (ctx.module_desc as u32) | (off << 16);
         return Ok(arena.alloc(NodeArena::node(0x7b, tag, packed, 0, 0, 0)));
-    }
-    // Fixed-length strings (`As String * n`) copy via a length-aware
-    // sequence (LdAddr + 0x33<len> + store 0x31), not the plain BSTR load;
-    // not implemented.
-    if local.fixed_string_len.is_some() {
-        return Err(LowerError::UnsupportedType);
     }
     let ty = &local.vba_type;
     let slot = &ctx.local_slots[local_idx];
@@ -466,6 +466,10 @@ fn lower_module_var_ref(
     let mv = &ctx.module.module_vars[idx];
     if mv.is_const {
         return fold_const_ref(mv, arena);
+    }
+    // A fixed-length string is not read by the plain String load.
+    if mv.fixed_string_len.is_some() {
+        return Err(LowerError::UnsupportedType);
     }
     let ty = ctx.global_type(idx);
     let lctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;

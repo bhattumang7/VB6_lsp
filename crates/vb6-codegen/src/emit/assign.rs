@@ -1,5 +1,10 @@
 use super::*;
 
+/// Opcode index families of the three kinds of variable slot.
+const FRAME_SLOTS: usize = 0x1e0;
+const BYREF_SLOTS: usize = 0x210;
+const MODULE_SLOTS: usize = 0x2d0;
+
 impl<'a> Emitter<'a> {
     // ── Typed local / argument / global load and store ───────────────────────
 
@@ -34,88 +39,68 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit a typed local-variable load from its type context and frame offset.
-    /// The opcode comes from [`RT_LOAD_BY_CTX`]; the frame offset follows as a
-    /// 2-byte signed little-endian value. Mirror of [`Self::emit_var_store`].
+    /// The frame offset follows the opcode as a 2-byte signed little-endian
+    /// value. Mirror of [`Self::emit_var_store`].
     pub fn emit_typed_load(&mut self, type_ctx: usize, frame_offset: i16) {
-        // Byte (ctx 7) has a 2-byte escape-paged load opcode (`fc e0`) that the
-        // single-byte RT_LOAD_BY_CTX shortcut cannot hold; emit via the value-
-        // emitter load index 0x1e0 (RT_OPCODE_BYTE[0x1e0] = 0xfc → escape).
-        if type_ctx == 7 {
-            self.emit_value2(0x1e0);
-            self.stream.emit_i16(frame_offset);
-            return;
-        }
-        // String (ctx 8): the BSTR-pointer load (0x6c) via the value-emitter load
-        // index 0x1e7 (string value-class).
-        if type_ctx == 8 {
-            self.emit_value2(0x1e7);
-            self.stream.emit_i16(frame_offset);
-            return;
-        }
-        let opcode = RT_LOAD_BY_CTX.get(type_ctx).copied().unwrap_or(0);
-        if opcode == 0 {
-            unimplemented!("no load opcode for type context {}", type_ctx);
-        }
-        self.stream.emit_byte(opcode);
+        self.emit_slot_load(FRAME_SLOTS, type_ctx);
         self.stream.emit_i16(frame_offset);
     }
 
-    /// Emit a typed local-variable store. Mirror of [`Self::emit_var_load`] using
-    /// [`RT_STORE_BY_CTX`]. The caller must have emitted the value to store first.
+    /// Emit a typed local-variable store. Mirror of [`Self::emit_var_load`].
+    /// The caller must have emitted the value to store first. Context 8 stores
+    /// a copy of a String, context 9 moves a freshly produced one in.
     pub fn emit_var_store(&mut self, type_ctx: usize, frame_offset: i16) {
-        // Byte (ctx 7): 2-byte escape store opcode (`fc f0`) via value-emitter
-        // store index 0x1f0 (RT_OPCODE_BYTE[0x1f0] = 0xfc → escape).
-        if type_ctx == 7 {
-            self.emit_value2(0x1f0);
-            self.stream.emit_i16(frame_offset);
-            return;
-        }
-        // String (ctx 8): the refcounted BSTR assign store (0x43) via index 0x201.
-        if type_ctx == 8 {
-            self.emit_value2(0x201);
-            self.stream.emit_i16(frame_offset);
-            return;
-        }
-        // String move-store (ctx 9): store a freshly-produced string temp (e.g. a
-        // concat result) without addref — opcode 0x31 via index 0x1f7.
-        if type_ctx == 9 {
-            self.emit_value2(0x1f7);
-            self.stream.emit_i16(frame_offset);
-            return;
-        }
-        let opcode = RT_STORE_BY_CTX.get(type_ctx).copied().unwrap_or(0);
-        if opcode == 0 {
-            unimplemented!("no store opcode for type context {}", type_ctx);
-        }
-        self.stream.emit_byte(opcode);
+        self.emit_slot_store(FRAME_SLOTS, type_ctx);
         self.stream.emit_i16(frame_offset);
     }
 
-    /// Emit a ByRef parameter load at `frame_offset`. The ByRef load opcode is
-    /// `RT_LOAD_BY_CTX[type_ctx] + 0x14`; the offset is positive (parameters sit
-    /// above the frame pointer).
+    /// The load opcode of a variable of context `type_ctx` in the given family
+    /// of slots.
+    fn emit_slot_load(&mut self, family: usize, type_ctx: usize) {
+        let class = match type_ctx {
+            0 => 8, // Object
+            1 => 1, // Integer, Boolean
+            2 => 2, // Long
+            3 => 9, // Single, loaded as a floating-point value
+            4 => 10, // Double, Date
+            6 => 5, // Currency
+            7 => 0, // Byte
+            8 => 7, // String
+            _ => unimplemented!("no load opcode for type context {}", type_ctx),
+        };
+        self.emit_value2(family + class);
+    }
+
+    /// The store opcode, the counterpart of [`Self::emit_slot_load`].
+    fn emit_slot_store(&mut self, family: usize, type_ctx: usize) {
+        let class = match type_ctx {
+            1 => 0x11,
+            2 => 0x12,
+            3 => 0x19,
+            4 => 0x1a,
+            6 => 0x15,
+            7 => 0x10,
+            8 => 0x21,
+            9 => 0x17,
+            _ => unimplemented!("no store opcode for type context {}", type_ctx),
+        };
+        self.emit_value2(family + class);
+    }
+
+    /// Emit a ByRef parameter load at `frame_offset`; the offset is positive
+    /// (parameters sit above the frame pointer).
     pub fn emit_byref_load(&mut self, type_ctx: usize, frame_offset: i16) {
-        let base = RT_LOAD_BY_CTX.get(type_ctx).copied().unwrap_or(0);
-        if base == 0 {
-            unimplemented!("no load opcode for type context {}", type_ctx);
-        }
-        self.stream.emit_byte(base + 0x14);
+        self.emit_slot_load(BYREF_SLOTS, type_ctx);
         self.stream.emit_i16(frame_offset);
     }
 
-    /// Emit a ByRef parameter store at `frame_offset`. The ByRef store opcode is
-    /// `RT_STORE_BY_CTX[type_ctx] + 0x14`.
+    /// Emit a ByRef parameter store at `frame_offset`.
     pub fn emit_byref_store(&mut self, type_ctx: usize, frame_offset: i16) {
-        let base = RT_STORE_BY_CTX.get(type_ctx).copied().unwrap_or(0);
-        if base == 0 {
-            unimplemented!("no store opcode for type context {}", type_ctx);
-        }
-        self.stream.emit_byte(base + 0x14);
+        self.emit_slot_store(BYREF_SLOTS, type_ctx);
         self.stream.emit_i16(frame_offset);
     }
 
-    /// Emit a module-level global variable load. The opcode is
-    /// `RT_LOAD_BY_CTX[type_ctx] + 0x28`; the 4-byte operand encodes the module
+    /// Emit a module-level variable load; the 4-byte operand encodes the module
     /// descriptor in bytes 0–1 and the field offset (byte offset within the
     /// module's global data block) in bytes 2–3.
     pub fn emit_global_load(
@@ -124,16 +109,10 @@ impl<'a> Emitter<'a> {
         module_desc: u16,
         field_offset: u16,
     ) {
-        let base = RT_LOAD_BY_CTX.get(type_ctx).copied().unwrap_or(0);
-        if base == 0 {
-            unimplemented!("no load opcode for type context {}", type_ctx);
-        }
-        self.stream.emit_byte(base + 0x28);
+        self.emit_slot_load(MODULE_SLOTS, type_ctx);
         self.stream.emit_word(module_desc);
         self.stream.emit_word(field_offset);
     }
-
-    // ── Store-opcode selection for `=` assignment ────────────────────────────
 
     /// Store-opcode base for a destination type tag: the entry of
     /// [`RT_ASSIGN_STORE_OPCODE`] at the destination's type-offset class.
@@ -396,19 +375,15 @@ impl<'a> Emitter<'a> {
         self.emit_value2((Self::assign_source_adjust(src_tag) + base) as usize);
     }
 
-    /// Emit a module-level global variable store. The opcode is
-    /// `RT_STORE_BY_CTX[type_ctx] + 0x28`.
+    /// Emit a module-level variable store, with the operand of
+    /// [`Self::emit_global_load`].
     pub fn emit_global_store(
         &mut self,
         type_ctx: usize,
         module_desc: u16,
         field_offset: u16,
     ) {
-        let base = RT_STORE_BY_CTX.get(type_ctx).copied().unwrap_or(0);
-        if base == 0 {
-            unimplemented!("no store opcode for type context {}", type_ctx);
-        }
-        self.stream.emit_byte(base + 0x28);
+        self.emit_slot_store(MODULE_SLOTS, type_ctx);
         self.stream.emit_word(module_desc);
         self.stream.emit_word(field_offset);
     }

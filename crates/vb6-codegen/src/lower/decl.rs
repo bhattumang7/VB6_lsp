@@ -1,6 +1,7 @@
 use crate::constants::Code;
 use super::*;
-use super::file_io::file_io_string_temps;
+use super::assign::variable_slot;
+use super::file_io::{file_io_string_temps, fixed_length};
 use super::expr::*;
 use super::stmt::*;
 
@@ -66,17 +67,13 @@ pub(super) fn emit_concat_operand(
 ) -> Result<(), LowerError> {
     match ctx.module.types.get(&op_id.0) {
         Some(VbaType::String) => {
-            if let Some(NameResolution::Local { local_idx, .. }) =
-                ctx.module.resolutions.get(&op_id.0)
-            {
-                if let Some(len) = ctx.proc.locals[*local_idx].fixed_string_len {
-                    let off = ctx.local_slots[*local_idx].frame_offset;
-                    out.push(0x04);
-                    out.extend_from_slice(&off.to_le_bytes());
-                    out.push(0x33);
-                    out.extend_from_slice(&len.to_le_bytes());
-                    return Ok(());
-                }
+            if let Some(len) = fixed_length(ctx, op_id) {
+                let resolution =
+                    ctx.module.resolutions.get(&op_id.0).ok_or(LowerError::Unresolved)?;
+                variable_slot(ctx, resolution)?.0.emit_address(ctx, out);
+                out.push(0x33);
+                out.extend_from_slice(&len.to_le_bytes());
+                return Ok(());
             }
             out.append(&lower_expr_to_bytes(ctx, op_id, expr_arena)?);
             Ok(())
@@ -106,10 +103,14 @@ pub(super) fn emit_concat_operand(
 pub(super) fn concat_operand_is_fresh(module: &BoundModule, proc: &BoundProc, op_id: NodeId) -> bool {
     match module.types.get(&op_id.0) {
         Some(VbaType::String) => {
-            if let Some(NameResolution::Local { local_idx, .. }) = module.resolutions.get(&op_id.0) {
-                proc.locals[*local_idx].fixed_string_len.is_some()
-            } else {
-                false
+            match module.resolutions.get(&op_id.0) {
+                Some(NameResolution::Local { local_idx, .. }) => {
+                    proc.locals[*local_idx].fixed_string_len.is_some()
+                }
+                Some(NameResolution::ModuleVar(idx)) => {
+                    module.module_vars[*idx].fixed_string_len.is_some()
+                }
+                _ => false,
             }
         }
         Some(_) => true,

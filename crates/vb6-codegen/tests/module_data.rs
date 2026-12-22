@@ -56,7 +56,7 @@ fn array(element: DataKind, dimensions: u16) -> DataKind {
 #[test]
 fn a_long_after_an_integer_starts_on_a_multiple_of_four() {
     let mut lowered =
-        lower("Dim a As Integer\nPublic b As Long\nSub S()\nb = 1\na = 2\nEnd Sub\n");
+        lower("Dim a As Integer\nDim b As Long\nSub S()\nb = 1\na = 2\nEnd Sub\n");
     let expected = ModuleData {
         variables: vec![
             lowered.variable(0, "a", 0, DataKind::Integer),
@@ -211,4 +211,152 @@ fn static_locals_of_all_procedures_share_one_aligned_block() {
     };
     assert_eq!(lowered.module().statics, expected);
     assert_eq!(lowered.module().data, ModuleData { variables: vec![], size: 8 });
+}
+
+#[test]
+fn public_variables_come_before_private_ones() {
+    let mut lowered = lower(concat!(
+        "Dim a As Integer\n",
+        "Public b As Byte\n",
+        "Private c As Long\n",
+        "Global d As Double\n",
+    ));
+    let expected = ModuleData {
+        variables: vec![
+            lowered.variable(1, "b", 0, DataKind::Byte),
+            lowered.variable(3, "d", 4, DataKind::Double),
+            lowered.variable(0, "a", 12, DataKind::Integer),
+            lowered.variable(2, "c", 16, DataKind::Long),
+        ],
+        size: 24,
+    };
+    assert_eq!(lowered.module().data, expected);
+}
+
+#[test]
+fn a_length_or_bound_that_is_not_a_literal_is_refused() {
+    for source in [
+        "Const n = 3\nDim s As String * n\n",
+        "Const n = 3\nDim a(n) As Long\n",
+        "Const n = 3\nType R\n  a(n) As Long\nEnd Type\nDim r As R\n",
+    ] {
+        assert_eq!(lower(source).result.unwrap_err(), LowerError::UnsupportedNode, "{source}");
+    }
+}
+
+/// `[opcode…, module descriptor, offset]`.
+fn access(opcode: &[u8], offset: u16) -> Vec<u8> {
+    let mut bytes = opcode.to_vec();
+    bytes.extend_from_slice(&8u16.to_le_bytes());
+    bytes.extend_from_slice(&offset.to_le_bytes());
+    bytes
+}
+
+/// A frame or parameter slot access.
+fn slot(opcode: &[u8], offset: i16) -> Vec<u8> {
+    let mut bytes = opcode.to_vec();
+    bytes.extend_from_slice(&offset.to_le_bytes());
+    bytes
+}
+
+/// The code of the first procedure, without the closing 0x14.
+fn body(source: &str) -> Vec<u8> {
+    let lowered = lower(source);
+    let mut code = lowered.module().procs[0].code.clone();
+    assert_eq!(code.pop(), Some(0x14), "{source}");
+    code
+}
+
+#[test]
+fn every_simple_type_is_loaded_and_stored_in_module_data() {
+    let cases: [(&str, &[u8], &[u8], u16); 9] = [
+        ("Byte", &[0xfd, 0xd0], &[0xfd, 0xe0], 1),
+        ("Boolean", &[0x93], &[0x98], 2),
+        ("Integer", &[0x93], &[0x98], 2),
+        ("Long", &[0x94], &[0x99], 4),
+        ("Single", &[0x96], &[0x9b], 4),
+        ("Double", &[0x97], &[0x9c], 8),
+        ("Date", &[0x97], &[0x9c], 8),
+        ("Currency", &[0x95], &[0x9a], 8),
+        ("String", &[0x94], &[0x54], 4),
+    ];
+    for (name, load, store, second) in cases {
+        let source = format!("Dim a As {name}\nDim b As {name}\nSub S()\nb = a\nEnd Sub\n");
+        assert_eq!(body(&source), [access(load, 0), access(store, second)].concat(), "{name}");
+    }
+}
+
+#[test]
+fn a_module_string_takes_a_produced_string_without_a_copy() {
+    assert_eq!(
+        body("Dim a As String\nDim b As String\nDim s As String\nSub S1()\ns = a & b\nEnd Sub\n"),
+        [access(&[0x94], 0), access(&[0x94], 4), vec![0x2a], access(&[0xfd, 0xe7], 8)].concat()
+    );
+}
+
+#[test]
+fn a_module_variant_is_stored_from_a_temporary_and_read_by_address() {
+    let stored = body("Dim v As Variant\nSub S()\nv = Empty\nEnd Sub\n");
+    assert_eq!(stored[stored.len() - 6..], access(&[0xfd, 0xe6], 0)[..]);
+    let code = body("Dim v As Variant\nDim a As Long\nSub S()\na = v\nEnd Sub\n");
+    assert_eq!(code[..5], access(&[0x07], 0)[..]);
+    assert_eq!(code[code.len() - 5..], access(&[0x99], 16)[..]);
+}
+
+#[test]
+fn a_fixed_length_module_string_is_read_through_its_address() {
+    assert_eq!(
+        body("Dim f As String * 3\nDim s As String\nSub S1()\ns = f\nEnd Sub\n"),
+        [access(&[0x07], 0), vec![0x33, 3, 0], access(&[0xfd, 0xe7], 8)].concat()
+    );
+}
+
+#[test]
+fn stores_that_need_other_operations_are_refused() {
+    for source in [
+        "Dim f As String * 3\nSub S()\nf = \"a\"\nEnd Sub\n",
+        "Sub S()\nDim f As String * 3\nf = \"a\"\nEnd Sub\n",
+        "Dim o As Object\nSub S()\no = 1\nEnd Sub\n",
+        "Sub S(o As Object)\no = 1\nEnd Sub\n",
+    ] {
+        assert_eq!(lower(source).result.unwrap_err(), LowerError::UnsupportedType, "{source}");
+    }
+}
+
+#[test]
+fn by_reference_strings_and_bytes_have_their_own_opcodes() {
+    assert_eq!(
+        body("Sub S(a As String, b As String)\nb = a\nEnd Sub\n"),
+        [slot(&[0x80], 0x0c), slot(&[0xfd, 0x31], 0x10)].concat()
+    );
+    assert_eq!(
+        body("Sub S(a As Byte, b As Byte)\nb = a\nEnd Sub\n"),
+        [slot(&[0xfd, 0x10], 0x0c), slot(&[0xfd, 0x20], 0x10)].concat()
+    );
+}
+
+/// Every statement shape that ends in a store reaches a module variable.
+#[test]
+fn computed_values_are_stored_in_module_data() {
+    let cases: [(&str, &[u8]); 7] = [
+        ("Dim t As String\nSub S()\nt = Chr$(65)\nEnd Sub\n", &[0xfd, 0xe7]),
+        ("Dim t As String\nSub S()\nt = Chr$(65) & \"a\"\nEnd Sub\n", &[0xfd, 0xe7]),
+        ("Dim t As Long\nSub S()\nt = Len(Chr$(65))\nEnd Sub\n", &[0x99]),
+        ("Dim t As Boolean\nSub S()\nt = (Chr$(65) = \"a\")\nEnd Sub\n", &[0x98]),
+        (
+            "Dim t As Long\nSub S()\nt = F()\nEnd Sub\nFunction F() As Long\nEnd Function\n",
+            &[0x99],
+        ),
+        ("Dim t As Long\nSub S()\nDim a(3) As Long\nt = a(1)\nEnd Sub\n", &[0x99]),
+        ("Dim t As Long\nSub S()\nDim v As Variant\nt = v\nEnd Sub\n", &[0x99]),
+    ];
+    for (source, opcode) in cases {
+        let code = body(source);
+        let store = access(opcode, 0);
+        assert_eq!(
+            code.windows(store.len()).filter(|window| *window == store).count(),
+            1,
+            "{source}: {code:02x?}"
+        );
+    }
 }

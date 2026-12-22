@@ -1,7 +1,7 @@
 use super::*;
 use crate::constants::{Constant, ConstantTable};
 use crate::node::NodeArena;
-use crate::tables::{RT_LOAD_BY_CTX, RT_STORE_BY_CTX};
+use crate::tables::RT_LOAD_BY_CTX;
 
 /// Build a bound-symbol node whose frame offset (stored in type_info =
 /// high 16 bits of word[4]) is `offset`.
@@ -271,15 +271,6 @@ fn rt_load_table_entries() {
     assert_eq!(RT_LOAD_BY_CTX[3], 0x6e, "Single load");
     assert_eq!(RT_LOAD_BY_CTX[4], 0x6f, "Double load");
     assert_eq!(RT_LOAD_BY_CTX[6], 0x6d, "Currency load");
-}
-
-#[test]
-fn rt_store_table_entries() {
-    assert_eq!(RT_STORE_BY_CTX[1], 0x70, "Integer store");
-    assert_eq!(RT_STORE_BY_CTX[2], 0x71, "Long store");
-    assert_eq!(RT_STORE_BY_CTX[3], 0x73, "Single store");
-    assert_eq!(RT_STORE_BY_CTX[4], 0x74, "Double store");
-    assert_eq!(RT_STORE_BY_CTX[6], 0x72, "Currency store");
 }
 
 // ── Variable loads ────────────────────────────────────────────────────────

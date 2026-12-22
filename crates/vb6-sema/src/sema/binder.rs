@@ -88,6 +88,7 @@ use crate::sema::project::{
     Access, Arity, MemberHit, MemberLookup, MemberStatus, ProjectScope, Qualifier, SemType,
 };
 use crate::sema::symbol::{
+    ArrayBound,
     AccessorKind, BoundEnumDecl, BoundEnumMember, BoundModule, BoundParam, BoundProc,
     BoundTypeDecl, BoundTypeMember, BoundVar, BuiltinCall, ClassMemberSlot, DeclTypeNames,
     ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RtcArg,
@@ -207,6 +208,15 @@ pub fn unbound_namerefs(
 }
 
 /// What a pre-pass over a procedure body found out about its candidate locals.
+/// The parts of a declaration's shape that need its syntax.
+#[derive(Default)]
+struct DeclaredShape {
+    fixed_string_len: Option<u16>,
+    array_dims: Option<u16>,
+    array_bounds: Option<Vec<ArrayBound>>,
+    unevaluated: bool,
+}
+
 #[derive(Default)]
 struct InferenceScan {
     /// Values `Set` into each local.
@@ -270,6 +280,8 @@ struct Binder<'a> {
 
     diagnostics:     Diagnostics,
     option_explicit: bool,
+    /// The lower bound `Option Base` gives dimensions that name none.
+    option_base: i64,
 
     decl_types: DeclTypeNames,
     vb_name: Option<String>,
@@ -344,6 +356,7 @@ impl<'a> Binder<'a> {
             deftype_map: HashMap::new(),
             diagnostics:     Diagnostics::new(),
             option_explicit: false,
+            option_base: 0,
             decl_types: DeclTypeNames::default(),
             vb_name: None,
             predeclared_id: false,
@@ -755,6 +768,9 @@ impl<'a> Binder<'a> {
             ExprNode::OptionExplicit => {
                 self.option_explicit = true;
             }
+            ExprNode::OptionBase { value } => {
+                self.option_base = i64::from(*value);
+            }
             ExprNode::DefType { type_kw, ranges } => {
                 let ty = deftype_kw_to_vbatype(*type_kw);
                 let ranges = ranges.clone();
@@ -812,11 +828,14 @@ impl<'a> Binder<'a> {
     /// verified broken (`c21_module_const`) before this
     /// fix.
     fn collect_top_var(&mut self, id: NodeId, sym_id: u32) {
-        let ExprNode::DimItem { is_const, is_new, bounds, type_node, init, .. } = self.arena.get(id) else {
+        let ExprNode::DimItem { is_const, is_new, with_events, bounds, type_node, init, .. } =
+            self.arena.get(id)
+        else {
             return;
         };
-        let (is_const, is_new, has_bounds, type_node, init) =
-            (*is_const, *is_new, bounds.is_some(), *type_node, *init);
+        let (is_const, is_new, with_events, bounds, type_node, init) =
+            (*is_const, *is_new, *with_events, *bounds, *type_node, *init);
+        let shape = self.declared_shape(type_node, bounds);
         let const_value = if is_const { init.and_then(|i| self.eval_const_i64(i)) } else { None };
         let const_lit = if is_const && const_value.is_none() {
             init.and_then(|i| self.eval_const_lit(i))
@@ -829,14 +848,17 @@ impl<'a> Binder<'a> {
             is_const,
             const_value,
             const_lit,
-            fixed_string_len: None,
-            array_dims: None,
+            fixed_string_len: shape.fixed_string_len,
+            array_dims: shape.array_dims,
+            array_bounds: shape.array_bounds,
+            unevaluated: shape.unevaluated,
+            with_events,
             is_static: false,
             is_public: self.vis(id, false),
             is_new,
             name_span: self.spans.get(id),
         };
-        let var = if has_bounds {
+        let var = if bounds.is_some() {
             BoundVar { vba_type: as_array(var.vba_type), ..var }
         } else {
             var
@@ -922,14 +944,21 @@ impl<'a> Binder<'a> {
         let members = member_nodes
             .iter()
             .filter_map(|&id| match self.arena.get(id) {
-                ExprNode::DimItem { name, type_node, bounds, .. } => Some(BoundTypeMember {
-                    sym_id:   *name,
-                    vba_type: {
-                        let t = self.extract_type(*type_node);
-                        if bounds.is_some() { as_array(t) } else { t }
-                    },
-                    name_span: self.spans.get(id),
-                }),
+                ExprNode::DimItem { name, type_node, bounds, .. } => {
+                    let shape = self.declared_shape(*type_node, *bounds);
+                    Some(BoundTypeMember {
+                        sym_id: *name,
+                        vba_type: {
+                            let t = self.extract_type(*type_node);
+                            if bounds.is_some() { as_array(t) } else { t }
+                        },
+                        fixed_string_len: shape.fixed_string_len,
+                        array_dims: shape.array_dims,
+                        array_bounds: shape.array_bounds,
+                        unevaluated: shape.unevaluated,
+                        name_span: self.spans.get(id),
+                    })
+                }
                 _ => None,
             })
             .collect();
@@ -1006,6 +1035,9 @@ impl<'a> Binder<'a> {
                 const_lit: None,
                 fixed_string_len: None,
                 array_dims: None,
+                array_bounds: None,
+                unevaluated: false,
+                with_events: false,
                 is_static: false,
                 is_public: false,
                 is_new: false,
@@ -1563,6 +1595,37 @@ impl<'a> Binder<'a> {
         })
     }
 
+    /// The string length and array bounds a declaration spells out.
+    fn declared_shape(&self, type_node: Option<NodeId>, bounds: Option<NodeId>) -> DeclaredShape {
+        let mut shape = DeclaredShape::default();
+        if let Some(ExprNode::StringType { fixed_len: Some(len) }) =
+            type_node.map(|node| self.arena.get(node))
+        {
+            shape.fixed_string_len =
+                self.eval_const_i64(*len).and_then(|n| u16::try_from(n).ok());
+            shape.unevaluated = shape.fixed_string_len.is_none();
+        }
+        shape.array_dims = self.array_dims_of(bounds);
+        if let (Some(_), Some(ExprNode::ArgList { args })) =
+            (shape.array_dims, bounds.map(|node| self.arena.get(node)))
+        {
+            shape.array_bounds = args
+                .iter()
+                .map(|&dimension| {
+                    let (lower, upper) = match self.arena.get(dimension) {
+                        ExprNode::RangeTo { lo, hi } => {
+                            (self.eval_const_i64(*lo)?, self.eval_const_i64(*hi)?)
+                        }
+                        _ => (self.option_base, self.eval_const_i64(dimension)?),
+                    };
+                    Some(ArrayBound { lower, upper })
+                })
+                .collect();
+            shape.unevaluated |= shape.array_bounds.is_none();
+        }
+        shape
+    }
+
     /// `ReDim a(n)` of a name that is not declared at procedure or module
     /// level declares a local dynamic array at that statement.
     fn collect_redim_local(
@@ -1580,6 +1643,8 @@ impl<'a> Binder<'a> {
             return;
         }
         let elem = self.extract_type(*type_node);
+        // The bounds of a `ReDim` are run-time expressions; only their number
+        // belongs to the declaration.
         out.push(BoundVar {
             sym_id: *name,
             vba_type: as_array(elem),
@@ -1588,6 +1653,9 @@ impl<'a> Binder<'a> {
             const_lit: None,
             fixed_string_len: None,
             array_dims: self.array_dims_of(*bounds),
+            array_bounds: None,
+            unevaluated: false,
+            with_events: false,
             is_static: false,
             is_public: false,
             is_new: false,
@@ -1623,17 +1691,15 @@ impl<'a> Binder<'a> {
         } else {
             None
         };
-        let fixed_string_len = (*type_node).and_then(|tn| {
-            if let ExprNode::StringType { fixed_len: Some(n) } = self.arena.get(tn) {
-                self.eval_const_i64(*n).map(|v| v as u16)
-            } else {
-                None
-            }
-        });
+        let shape = self.declared_shape(*type_node, *bounds);
         out.push(BoundVar {
             sym_id: *name, vba_type,
-            is_const: *is_const, const_value, const_lit, fixed_string_len,
-            array_dims: self.array_dims_of(*bounds),
+            is_const: *is_const, const_value, const_lit,
+            fixed_string_len: shape.fixed_string_len,
+            array_dims: shape.array_dims,
+            array_bounds: shape.array_bounds,
+            unevaluated: shape.unevaluated,
+            with_events: false,
             is_static: *is_static, is_public: false, is_new: *is_new,
             name_span: self.spans.get(id),
         });

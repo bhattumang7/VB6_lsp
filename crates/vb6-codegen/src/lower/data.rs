@@ -1,10 +1,6 @@
 //! Storage kinds of bound declarations, and the module's two data blocks.
 
-use std::collections::{HashMap, HashSet};
-
-use vb6_sema::sema::{BoundModule, BoundTypeDecl, BoundVar, VbaType};
-use vb6_syntax::frontend::ast::{AstLit, ExprArena, ExprNode, UnOpKind};
-use vb6_syntax::support::arena::NodeId;
+use vb6_sema::sema::{ArrayBound, BoundModule, BoundTypeDecl, BoundVar, VbaType};
 
 use crate::module_data::{layout_module_data, DataItem, DataKind, LayoutError};
 
@@ -56,28 +52,18 @@ pub struct StaticData {
 }
 
 /// Lay out the module-level variables.
-pub(super) fn module_data(
-    module: &BoundModule,
-    arena: &ExprArena,
-) -> Result<ModuleData, LowerError> {
-    let kinds = Kinds { module, arena };
-    let declarations = module_declarations(module, arena);
+pub(super) fn module_data(module: &BoundModule) -> Result<ModuleData, LowerError> {
     let mut indices = Vec::new();
     let mut items = Vec::new();
     for (var_idx, var) in module.module_vars.iter().enumerate() {
         if !var.is_const {
-            indices.push(var_idx);
-            // `WithEvents` is refused in a standard module.
-            // The string length and the bounds of a module-level declaration
-            // may be on its syntax node only.
-            let mut fixed_len = var.fixed_string_len;
-            let mut dimensions = var.array_dims;
-            if let Some(&(type_node, bounds)) = declarations.get(&var.sym_id) {
-                fixed_len = fixed_len.or(kinds.fixed_len(type_node)?);
-                dimensions = dimensions.or(kinds.dimensions(bounds));
+            // A standard module cannot declare `WithEvents`.
+            if var.with_events {
+                return Err(LowerError::UnsupportedNode);
             }
-            let kind = kinds.of_declared(&var.vba_type, fixed_len, dimensions)?;
-            items.push(DataItem { kind, with_events: false });
+            indices.push(var_idx);
+            let kind = variable_kind(module, var)?;
+            items.push(DataItem { kind, is_public: var.is_public });
         }
     }
     let layout = layout_module_data(&items)?;
@@ -100,50 +86,16 @@ pub(super) fn module_data(
 /// The storage kind of a `Dim`/`Static` declaration.
 pub(super) fn variable_kind(
     module: &BoundModule,
-    arena: &ExprArena,
     var: &BoundVar,
 ) -> Result<DataKind, LowerError> {
-    Kinds { module, arena }.of_declared(&var.vba_type, var.fixed_string_len, var.array_dims)
-}
-
-/// Type and bounds nodes of the declarations outside procedures, types and
-/// enums, by name.
-fn module_declarations(
-    module: &BoundModule,
-    arena: &ExprArena,
-) -> HashMap<u32, (Option<NodeId>, Option<NodeId>)> {
-    let mut inner = HashSet::new();
-    let mut open: Vec<NodeId> = module
-        .procs
-        .iter()
-        .filter(|proc| proc.body != u32::MAX)
-        .map(|proc| NodeId(proc.body))
-        .collect();
-    for index in 0..arena.len() {
-        let node = arena.get(NodeId(index as u32));
-        if let ExprNode::TypeDecl { members, .. } | ExprNode::EnumDecl { members, .. } = node {
-            open.extend(members);
-        }
+    if var.unevaluated {
+        return Err(LowerError::UnsupportedNode);
     }
-    while let Some(id) = open.pop() {
-        if inner.insert(id.0) {
-            arena.get(id).for_each_child(&mut |child| open.push(child));
-        }
-    }
-    (0..arena.len() as u32)
-        .filter(|index| !inner.contains(index))
-        .filter_map(|index| match arena.get(NodeId(index)) {
-            ExprNode::DimItem { name, type_node, bounds, .. } => {
-                Some((*name, (*type_node, *bounds)))
-            }
-            _ => None,
-        })
-        .collect()
+    Kinds { module }.of_declared(&var.vba_type, var.fixed_string_len, var.array_dims)
 }
 
 struct Kinds<'a> {
     module: &'a BoundModule,
-    arena: &'a ExprArena,
 }
 
 impl Kinds<'_> {
@@ -164,23 +116,6 @@ impl Kinds<'_> {
                 None => DataKind::DynamicArray,
             }),
             other => self.of_type(other, fixed_len, &mut Vec::new()),
-        }
-    }
-
-    fn fixed_len(&self, type_node: Option<NodeId>) -> Result<Option<u16>, LowerError> {
-        match type_node.map(|node| self.arena.get(node)) {
-            Some(ExprNode::StringType { fixed_len: Some(len) }) => {
-                let len = self.literal(*len)?;
-                Ok(Some(u16::try_from(len).map_err(|_| LowerError::DataTooLarge)?))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    fn dimensions(&self, bounds: Option<NodeId>) -> Option<u16> {
-        match bounds.map(|node| self.arena.get(node)) {
-            Some(ExprNode::ArgList { args }) if !args.is_empty() => Some(args.len() as u16),
-            _ => None,
         }
     }
 
@@ -228,81 +163,41 @@ impl Kinds<'_> {
         record
     }
 
-    /// Member lengths and bounds are read from the declaration itself.
     fn of_record(
         &self,
         decl: &BoundTypeDecl,
         open: &mut Vec<u32>,
     ) -> Result<DataKind, LowerError> {
-        let items = (0..self.arena.len())
-            .find_map(|index| match self.arena.get(NodeId(index as u32)) {
-                ExprNode::TypeDecl { name, members } if *name == decl.sym_id => Some(members),
-                _ => None,
-            })
-            .ok_or(LowerError::Unresolved)?;
-        let items = items.iter().filter_map(|&id| match self.arena.get(id) {
-            ExprNode::DimItem { type_node, bounds, .. } => Some((*type_node, *bounds)),
-            _ => None,
-        });
         let mut members = Vec::with_capacity(decl.members.len());
-        for (member, (type_node, bounds)) in decl.members.iter().zip(items) {
-            let fixed_len = self.fixed_len(type_node)?;
+        for member in &decl.members {
+            if member.unevaluated {
+                return Err(LowerError::UnsupportedNode);
+            }
             let kind = match &member.vba_type {
-                VbaType::Array(element) => match self.element_count(bounds)? {
-                    Some(elements) => DataKind::InlineArray {
-                        element: Box::new(self.of_type(element, fixed_len, open)?),
-                        elements,
+                VbaType::Array(element) => match &member.array_bounds {
+                    Some(bounds) => DataKind::InlineArray {
+                        element: Box::new(self.of_type(element, member.fixed_string_len, open)?),
+                        elements: element_count(bounds)?,
                     },
                     None => DataKind::DynamicArray,
                 },
-                other => self.of_type(other, fixed_len, open)?,
+                other => self.of_type(other, member.fixed_string_len, open)?,
             };
             members.push(kind);
         }
         Ok(DataKind::Record(members))
     }
+}
 
-    /// Elements in a bounds list; `None` for `()`.
-    fn element_count(&self, bounds: Option<NodeId>) -> Result<Option<u32>, LowerError> {
-        let Some(ExprNode::ArgList { args }) = bounds.map(|node| self.arena.get(node)) else {
-            return Ok(None);
-        };
-        if args.is_empty() {
-            return Ok(None);
-        }
-        let mut count: u32 = 1;
-        for &dimension in args {
-            let (lower, upper) = match self.arena.get(dimension) {
-                ExprNode::RangeTo { lo, hi } => (self.literal(*lo)?, self.literal(*hi)?),
-                _ => (self.option_base(), self.literal(dimension)?),
-            };
-            let extent = upper.checked_sub(lower).and_then(|n| n.checked_add(1));
-            count = extent
-                .and_then(|n| u32::try_from(n).ok())
-                .and_then(|n| count.checked_mul(n))
-                .ok_or(LowerError::DataTooLarge)?;
-        }
-        Ok(Some(count))
-    }
-
-    fn option_base(&self) -> i64 {
-        (0..self.arena.len())
-            .find_map(|index| match self.arena.get(NodeId(index as u32)) {
-                ExprNode::OptionBase { value } => Some(i64::from(*value)),
-                _ => None,
-            })
-            .unwrap_or(0)
-    }
-
-    /// An integer literal, possibly negated or parenthesised. Named and
-    /// computed constants are not evaluated here.
-    fn literal(&self, node: NodeId) -> Result<i64, LowerError> {
-        match self.arena.get(node) {
-            ExprNode::Literal { lit: AstLit::Int(n) } => Ok(i64::from(*n)),
-            ExprNode::Literal { lit: AstLit::Long(n) } => Ok(i64::from(*n)),
-            ExprNode::UnOp { op: UnOpKind::Neg, operand } => Ok(-self.literal(*operand)?),
-            ExprNode::Paren { inner } => self.literal(*inner),
-            _ => Err(LowerError::UnsupportedNode),
-        }
-    }
+/// Elements of a fixed-size array.
+fn element_count(bounds: &[ArrayBound]) -> Result<u32, LowerError> {
+    bounds.iter().try_fold(1u32, |count, bound| {
+        bound
+            .upper
+            .checked_sub(bound.lower)
+            .and_then(|extent| extent.checked_add(1))
+            .and_then(|extent| u32::try_from(extent).ok())
+            .and_then(|extent| count.checked_mul(extent))
+            .ok_or(LowerError::DataTooLarge)
+    })
 }

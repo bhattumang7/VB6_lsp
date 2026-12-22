@@ -26,7 +26,6 @@ use crate::bridge::{load_store_ctx, param_frame_from_types, type_ctx, Unsupporte
 use crate::emit::Emitter;
 use crate::module_data::DataBlock;
 use crate::node::{NodeArena, NodeRef};
-use crate::tables::RT_STORE_BY_CTX;
 
 mod assign;
 mod data;
@@ -223,7 +222,7 @@ pub fn lower_module_with_classes(
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<ModuleCode, LowerError> {
     let mut table = ConstantTable::default();
-    let data = data::module_data(module, expr_arena)?;
+    let data = data::module_data(module)?;
     let mut static_block = DataBlock::default();
     let mut statics = Vec::new();
     let mut procs = Vec::with_capacity(module.procs.len());
@@ -308,7 +307,7 @@ fn lower_body(
     // temps are declared on the same frame, after the user locals.
     let mut frame = ProcFrame::new();
     let LocalLayout { slots: mut local_slots, udts, classes, static_offsets, statics, static_block } =
-        layout_user_locals(module, proc_idx, expr_arena, &mut frame, static_block)?;
+        layout_user_locals(module, proc_idx, &mut frame, static_block)?;
     let locals = frame::frame_variables(proc, &local_slots, &udts);
     let locals_low = frame.low();
 
@@ -376,7 +375,7 @@ fn lower_body(
 
     let (param_slots, parameters_end) = param_frame_from_types(&param_types, &param_byref)?;
     let mut global_offsets = vec![None; module.module_vars.len()];
-    for variable in data::module_data(module, expr_arena)?.variables {
+    for variable in data::module_data(module)?.variables {
         global_offsets[variable.var_idx] = Some(variable.offset);
     }
 
@@ -531,7 +530,6 @@ const PLACEHOLDER_SLOT: LocalVar = LocalVar { type_ctx: 0, frame_offset: 0 };
 fn layout_user_locals(
     module: &BoundModule,
     proc_idx: usize,
-    expr_arena: &ExprArena,
     frame: &mut ProcFrame,
     static_block: DataBlock,
 ) -> Result<LocalLayout, LowerError> {
@@ -554,7 +552,7 @@ fn layout_user_locals(
             {
                 return Err(LowerError::UnsupportedType);
             }
-            let kind = data::variable_kind(module, expr_arena, v)?;
+            let kind = data::variable_kind(module, v)?;
             let offset = layout.static_block.place(&kind)?;
             layout.static_offsets.push(offset);
             layout.statics.push(StaticVariable {

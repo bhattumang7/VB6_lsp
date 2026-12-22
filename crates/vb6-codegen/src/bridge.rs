@@ -10,8 +10,7 @@
 //! * the **frame type-context** ([`type_ctx`]) — drives `ProcFrame`'s slot
 //!   sizing/alignment;
 //! * the **load/store context** ([`load_store_ctx`]) - selects the load/store
-//!   opcode from the `RT_LOAD_BY_CTX` / `RT_STORE_BY_CTX`
-//!   tables in [`crate::emit`].
+//!   opcode in [`crate::emit`].
 //!
 //! Three storage classes are bridged:
 //!
@@ -69,12 +68,12 @@ pub fn type_ctx(t: &VbaType) -> Option<usize> {
 /// load and store. This is the same indexing as [`type_ctx`] but restricted to the
 /// numeric primitives: Integer->1, Long->2, Single->3, Double->4, Currency->6.
 ///
-/// Returns `None` for String/Byte (which assign via runtime-helper sequences, not
-/// a single load/store opcode) and for Boolean/Date/Variant/UDT - the bridge
-/// reports those as [`UnsupportedType`].
+/// Returns `None` for Variant and user-defined types, which are not read and
+/// written by a single opcode; the bridge reports those as
+/// [`UnsupportedType`].
 pub fn load_store_ctx(t: &VbaType) -> Option<usize> {
     Some(match t {
-        // Object's load opcode is 0x6c (see RT_LOAD_BY_CTX); it has no plain store -
+        // An object pointer is loaded as 4 bytes; it has no plain store -
         // Object assignment always goes through the refcounted Set-staging path
         // (`fd 9c`), never a plain typed store.
         VbaType::Object => 0,
@@ -186,8 +185,7 @@ pub fn emit_byval_param_store(
     Ok(())
 }
 
-/// Emit a ByRef parameter load.  ByRef parameter opcodes are
-/// `RT_LOAD_BY_CTX[ctx] + 0x14` (for Long: 0x6c->0x80).
+/// Emit a ByRef parameter load (Long: 0x80).
 pub fn emit_byref_param_load(
     emitter: &mut Emitter,
     ty: &VbaType,
@@ -198,8 +196,7 @@ pub fn emit_byref_param_load(
     Ok(())
 }
 
-/// Emit a ByRef parameter store.  ByRef parameter store opcodes are
-/// `RT_STORE_BY_CTX[ctx] + 0x14` (for Long: 0x71->0x85).
+/// Emit a ByRef parameter store (Long: 0x85).
 pub fn emit_byref_param_store(
     emitter: &mut Emitter,
     ty: &VbaType,
@@ -264,8 +261,7 @@ pub fn emit_resolved_param_store(
 
 // ── Module global bridge ──────────────────────────────────────────────────────
 
-/// Emit a module-level global variable load.  Opcodes are
-/// `RT_LOAD_BY_CTX[ctx] + 0x28` (Integer=0x93, Long=0x94,
+/// Emit a module-level global variable load (Integer=0x93, Long=0x94,
 /// Double=0x97).  `module_desc` is the compiled module-object descriptor (the
 /// 2-byte value the compiled form assigns to this module); `field_offset` is
 /// the byte offset of this variable within the module's global data block.
@@ -281,8 +277,7 @@ pub fn emit_global_var_load(
 }
 
 /// Emit a module-level global variable store (mirror of
-/// [`emit_global_var_load`]).  Opcodes are `RT_STORE_BY_CTX[ctx] + 0x28`
-/// (Integer=0x98, Long=0x99, Double=0x9c).
+/// [`emit_global_var_load`]): Integer=0x98, Long=0x99, Double=0x9c.
 pub fn emit_global_var_store(
     emitter: &mut Emitter,
     ty: &VbaType,

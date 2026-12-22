@@ -93,20 +93,6 @@ pub const RT_LOAD_BY_CTX: [u8; 8] = [
 0x00, // 7: Date/Variant - not mapped
 ];
 
-/// Runtime local-variable store opcode indexed by type context.
-/// Encoding: 1-byte opcode + 2-byte signed frame offset (i16 LE). Zero means
-/// no direct plain-store opcode for that context.
-pub const RT_STORE_BY_CTX: [u8; 8] = [
-    0x00, // 0
-    0x70, // 1: Integer
-    0x71, // 2: Long
-    0x73, // 3: Single
-    0x74, // 4: Double
-    0x00, // 5: String
-    0x72, // 6: Currency
-    0x00, // 7: Date/Variant
-];
-
 /// Binary-op lookup base indexed by compile-time opcode (low 16 bits of
 /// node word[0]).  0x0446 marks an opcode slot not used for binary ops.
 /// Feeds the binary-operation opcode calculation: base = RT_BINOP_BASE[op].

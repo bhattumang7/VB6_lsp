@@ -1,5 +1,6 @@
 use crate::constants::{Code, Constant};
 use super::*;
+use super::assign::Slot;
 use super::decl::*;
 use super::expr::*;
 
@@ -901,7 +902,7 @@ pub(super) fn materialize_owned_concat_operand(
 /// all owned temps (rtc results first, then concat results) freed.
 pub(super) fn lower_owned_concat(
     ctx: &LowerCtx,
-    tgt_off: i16,
+    target: Slot,
     value_id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
@@ -931,8 +932,7 @@ pub(super) fn lower_owned_concat(
         out.extend_from_slice(&result.to_le_bytes());
     }
     out.push(0x60);
-    out.push(0x31);
-    out.extend_from_slice(&tgt_off.to_le_bytes());
+    target.emit_store(ctx, 9, out);
     // Owned temps to free: the rtc result/Missing temps (allocation order) then the
     // concat result temps (allocation order).
     runtime_owned.append(&mut concat_owned);
@@ -946,7 +946,7 @@ pub(super) fn lower_owned_concat(
 /// temp. The Len scratch temp is not freed.
 pub(super) fn lower_owned_len(
     ctx: &LowerCtx,
-    tgt_off: i16,
+    target: Slot,
     len_node: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
@@ -963,8 +963,7 @@ pub(super) fn lower_owned_len(
     out.extend_from_slice(&[0xfb, 0xeb]);
     out.extend_from_slice(&scratch.to_le_bytes());
     out.extend_from_slice(&[0xfc, 0x22]);
-    out.push(0x71);
-    out.extend_from_slice(&tgt_off.to_le_bytes());
+    target.emit_store(ctx, 2, out);
     emit_variant_temp_free(out, &free);
     Ok(())
 }
@@ -976,7 +975,7 @@ pub(super) fn lower_owned_len(
 /// Integer result is stored; only the rtc result temps are freed.
 pub(super) fn lower_owned_compare(
     ctx: &LowerCtx,
-    tgt_off: i16,
+    target: Slot,
     node: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
@@ -1006,8 +1005,7 @@ pub(super) fn lower_owned_compare(
     out.extend_from_slice(&[0xfb, cmp]);
     out.extend_from_slice(&cmp_temp.to_le_bytes());
     out.push(0x55);
-    out.push(0x70);
-    out.extend_from_slice(&tgt_off.to_le_bytes());
+    target.emit_store(ctx, 1, out);
     emit_variant_temp_free(out, &runtime_owned);
     Ok(())
 }

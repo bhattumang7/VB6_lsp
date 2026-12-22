@@ -5,7 +5,7 @@ fn footprint(size: u32, alignment: u16, bias: u16) -> Footprint {
 }
 
 fn item(kind: DataKind) -> DataItem {
-    DataItem { kind, with_events: false }
+    DataItem { kind, is_public: false }
 }
 
 fn layout(kinds: &[DataKind]) -> DataLayout {
@@ -127,12 +127,12 @@ fn a_block_without_variables_has_two_bytes_and_the_reserved_slot() {
 }
 
 #[test]
-fn with_events_variables_are_placed_first() {
+fn public_variables_are_placed_first() {
     let items = [
         item(DataKind::Integer),
-        DataItem { kind: DataKind::Object, with_events: true },
+        DataItem { kind: DataKind::Object, is_public: true },
         item(DataKind::Long),
-        DataItem { kind: DataKind::Object, with_events: true },
+        DataItem { kind: DataKind::Object, is_public: true },
     ];
     assert_eq!(
         layout_module_data(&items),

@@ -33,7 +33,7 @@
 
 use crate::buffer::PcodeStream;
 use crate::node::{NodeArena, NodeRef, RawNode};
-use crate::tables::{RT_BINOP_BASE, RT_CALL_TYPECODE, RT_DISPATCH_FLAG, RT_LOAD_BY_CTX, RT_OPCODE_BYTE, RT_RESULT_TYPE, RT_STORE_BY_CTX, RT_TYPE_OFFSET};
+use crate::tables::{RT_BINOP_BASE, RT_CALL_TYPECODE, RT_DISPATCH_FLAG, RT_OPCODE_BYTE, RT_RESULT_TYPE, RT_TYPE_OFFSET};
 use crate::constants::{Code, Constant};
 
 mod assign;

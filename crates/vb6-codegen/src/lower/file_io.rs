@@ -237,7 +237,7 @@ fn lower_string(
 }
 
 /// The declared length of a fixed-length string variable.
-fn fixed_length(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
+pub(super) fn fixed_length(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
     match ctx.module.resolutions.get(&node.0)? {
         NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].fixed_string_len,
         NameResolution::ModuleVar(idx) => ctx.module.module_vars[*idx].fixed_string_len,

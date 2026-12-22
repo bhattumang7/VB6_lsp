@@ -21,6 +21,9 @@ fn var_of(sym_id: u32, vba_type: VbaType) -> BoundVar {
         const_lit: None,
         fixed_string_len: None,
         array_dims: None,
+        array_bounds: None,
+        unevaluated: false,
+        with_events: false,
         is_static: false,
         is_public: false,
         is_new: false,
@@ -36,13 +39,25 @@ fn udt_var(sym_id: u32, type_sym: u32) -> BoundVar {
     var_of(sym_id, VbaType::UserDefined(type_sym))
 }
 
+fn point_member(sym_id: u32) -> BoundTypeMember {
+    BoundTypeMember {
+        sym_id,
+        vba_type: VbaType::Long,
+        fixed_string_len: None,
+        array_dims: None,
+        array_bounds: None,
+        unevaluated: false,
+        name_span: Span::default(),
+    }
+}
+
 /// `Type Point : X As Long : Y As Long : End Type`, as a `BoundTypeDecl`.
 fn point_type_decl(type_sym: u32, x_sym: u32, y_sym: u32) -> BoundTypeDecl {
     BoundTypeDecl {
         sym_id: type_sym,
         members: vec![
-            BoundTypeMember { sym_id: x_sym, vba_type: VbaType::Long, name_span: Span::default() },
-            BoundTypeMember { sym_id: y_sym, vba_type: VbaType::Long, name_span: Span::default() },
+            point_member(x_sym),
+            point_member(y_sym),
         ],
         is_public: false,
         name_span: Span::default(),

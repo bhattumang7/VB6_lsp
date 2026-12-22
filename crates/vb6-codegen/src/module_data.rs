@@ -156,14 +156,15 @@ impl DataBlock {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataItem {
     pub kind: DataKind,
-    pub with_events: bool,
+    /// Declared `Public` or `Global`.
+    pub is_public: bool,
 }
 
 /// The data of a standard module.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DataLayout {
     /// `(index of the item, offset)` in the order the block is filled:
-    /// `WithEvents` variables first, then the rest, each in declaration order.
+    /// `Public` variables first, then the rest, each in declaration order.
     pub placements: Vec<(usize, u16)>,
     /// Size of the block, reserved slot included.
     pub size: u16,
@@ -173,9 +174,9 @@ pub struct DataLayout {
 pub fn layout_module_data(items: &[DataItem]) -> Result<DataLayout, LayoutError> {
     let mut block = DataBlock::default();
     let mut placements = Vec::with_capacity(items.len());
-    for with_events in [true, false] {
+    for is_public in [true, false] {
         for (index, item) in items.iter().enumerate() {
-            if item.with_events == with_events {
+            if item.is_public == is_public {
                 placements.push((index, block.place(&item.kind)?));
             }
         }
