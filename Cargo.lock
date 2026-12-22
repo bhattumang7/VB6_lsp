@@ -1341,6 +1341,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vb6-link"
+version = "0.1.0"
+dependencies = [
+ "vb6-object",
+]
+
+[[package]]
 name = "vb6-lsp"
 version = "0.1.0"
 dependencies = [
