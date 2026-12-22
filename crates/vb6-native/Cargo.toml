@@ -1,0 +1,9 @@
+[package]
+name = "vb6-native"
+version = "0.1.0"
+edition = "2021"
+description = "Native code: the intermediate files handed to the native back end"
+authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
+
+[dependencies]
+vb6-build = { path = "../vb6-build" }

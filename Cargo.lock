@@ -1378,6 +1378,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "vb6-native"
+version = "0.1.0"
+dependencies = [
+ "vb6-build",
+]
+
+[[package]]
 name = "vb6-object"
 version = "0.1.0"
 
