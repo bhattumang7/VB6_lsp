@@ -59,7 +59,7 @@ fn two_modules_with_all_the_texts() {
         description: Some(b"text".to_vec()),
         help_file: Some(b"h.chm".to_vec()),
         help_context: 0x1234,
-        id: Some([9; 16]),
+        id: [9; 16],
         table_option: true,
         lcid: 0x409,
         second_lcid: 0x40C,
@@ -135,7 +135,9 @@ fn a_project_without_texts_or_identifier() {
     assert_eq!(copies(&arenas, project), [(CopyKind::Type2, b"M\0\0\0".to_vec())]);
     assert_eq!(copies(&arenas, project_info), []);
     let table = table(&arenas, project);
-    assert_eq!(table.header_18, [0; 0x12]);
+    // A zero identifier still counts as one.
+    assert_eq!(table.header_18[..16], [0; 16]);
+    assert_eq!(table.header_18[16..], [8, 0]);
     assert_eq!(table.project_name, Some(at(project, 1)));
     assert_eq!(table.objects[0].name, Some(at(project, 1)));
     assert_eq!(table.objects[0].flags, 0x1_0001);

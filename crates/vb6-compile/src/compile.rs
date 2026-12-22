@@ -30,8 +30,12 @@ const NAMED_DATA: u32 = 0x21;
 const DATA: u32 = 1;
 /// The bytes of uninitialised storage every module has besides its data.
 const MODULE_STORAGE: u32 = 8;
+/// Where the root record holds the size of the program's uninitialised storage.
+const UNINITIALIZED_SIZE: std::ops::Range<usize> = 0x14..0x18;
 /// The flag of a procedure descriptor that the object information counts.
 const COUNTED_PROCEDURE: u16 = 8;
+/// The longest `String * n` that is certain to be stored in place with nothing to release.
+const LONGEST_PLAIN_FIXED_STRING: u16 = 64;
 
 /// One standard module and what the project says about it. The names in `bound` are those of
 /// `context`, and its expression nodes are those of `arena`.
@@ -42,12 +46,6 @@ pub struct ModuleSource<'a> {
     pub context: &'a ScannerContext,
     /// The word the module's code addresses the module's data through.
     pub descriptor_word: u16,
-    /// The member numbers of the module's variables, indexed like `bound.module_vars`. Only
-    /// variables that have to be released need one.
-    pub variable_numbers: Vec<Option<u16>>,
-    /// The member numbers of each procedure's locals, indexed by procedure and then by local.
-    /// Only locals that have to be released need one.
-    pub local_numbers: Vec<Vec<Option<u16>>>,
     pub method_count: u32,
 }
 
@@ -74,8 +72,6 @@ pub enum Unsupported {
     Temporaries { module: String, procedure: String },
     /// A variable of a type whose frame or data entry cannot be described.
     VariableType { module: String, vba_type: VbaType },
-    /// A variable that has to be released and for which no member number was given.
-    MemberNumber { module: String },
     /// `Option Compare Text`: there is no code for text comparison.
     TextCompare { module: String },
     /// A `Static` local.
@@ -143,8 +139,11 @@ fn encode(name: &str, code_page: &'static Encoding) -> Result<Vec<u8>, CompileEr
 
 /// What releasing a variable of a type takes, as far as the type alone says.
 fn slot_kind(vba_type: &VbaType, fixed_length: Option<u16>, array: bool) -> Option<SlotKind> {
-    if array || fixed_length.is_some() {
+    if array {
         return None;
+    }
+    if let Some(length) = fixed_length {
+        return (length <= LONGEST_PLAIN_FIXED_STRING).then_some(SlotKind::Plain);
     }
     match vba_type {
         VbaType::Byte
@@ -162,8 +161,10 @@ fn slot_kind(vba_type: &VbaType, fixed_length: Option<u16>, array: bool) -> Opti
     }
 }
 
-fn slot(offset: i16, number: Option<u16>, kind: SlotKind) -> Slot {
-    Slot { offset, number, number_hidden: false, kind }
+/// The entry of a variable of a standard module or of one of its procedures, which has no
+/// member number.
+fn slot(offset: i16, kind: SlotKind) -> Slot {
+    Slot { offset, number: None, number_hidden: false, kind }
 }
 
 /// The records shared by the whole project.
@@ -234,10 +235,12 @@ pub fn compile_project(
         object_table,
         &outputs,
     )?;
+    program(&mut builder, header.section)?;
     let mut record = project.header;
     header.write_into(&mut record);
+    // The program's own storage is included, so this comes after everything has reserved its share.
+    record[UNINITIALIZED_SIZE].copy_from_slice(&builder.reserve_uninitialized(0).to_le_bytes());
     builder.set_data(header.section, &record)?;
-    program(&mut builder, header.section)?;
     Ok(builder.write(file_name, timestamp)?)
 }
 
@@ -380,8 +383,7 @@ fn procedures(
 ) -> Result<Vec<Procedure>, CompileError> {
     let procs = source.bound.procs.iter().zip(&code.procs).zip(&code.frames);
     procs
-        .enumerate()
-        .map(|(index, ((proc, lowered), frame))| {
+        .map(|((proc, lowered), frame)| {
             let module = source.name.to_owned();
             let procedure = source.context.sym_name(proc.sym_id as usize).to_owned();
             let info = match frame {
@@ -398,7 +400,7 @@ fn procedures(
                 code: lowered.code.clone(),
                 parameters_end: info.parameters_end,
                 frame_low: info.frame_low,
-                locals: locals(source, index, info, place)?,
+                locals: locals(source, info, place)?,
                 line_numbers: info
                     .line_labels
                     .iter()
@@ -414,12 +416,10 @@ fn procedures(
 /// The frame entries of a procedure's locals, in the order they are listed in.
 fn locals(
     source: &ModuleSource,
-    procedure: usize,
     info: &FrameInfo,
     place: &Place,
 ) -> Result<Vec<Slot>, CompileError> {
     let name = |local: &FrameVariable| source.context.sym_name(local.sym_id as usize);
-    let numbers = source.local_numbers.get(procedure);
     order_locals(info.locals.iter().collect(), |local| name(local), place.locale, place.code_page)
         .into_iter()
         .map(|local| {
@@ -429,24 +429,9 @@ fn locals(
                 let vba_type = local.vba_type.clone();
                 Unsupported::VariableType { module: module(), vba_type }
             })?;
-            let numbers = numbers.map_or(&[][..], Vec::as_slice);
-            let number = member_number(source, numbers, local.local_idx, &kind)?;
-            Ok(slot(local.offset, number, kind))
+            Ok(slot(local.offset, kind))
         })
         .collect()
-}
-
-fn member_number(
-    source: &ModuleSource,
-    numbers: &[Option<u16>],
-    index: usize,
-    kind: &SlotKind,
-) -> Result<Option<u16>, Unsupported> {
-    match numbers.get(index) {
-        Some(&number) => Ok(number),
-        None if *kind == SlotKind::Plain => Ok(None),
-        None => Err(Unsupported::MemberNumber { module: source.name.to_owned() }),
-    }
 }
 
 /// What releasing a module variable takes.
@@ -463,8 +448,10 @@ fn data_slot_kind(kind: &DataKind) -> Option<SlotKind> {
         DataKind::String => Some(SlotKind::Text),
         DataKind::Variant => Some(SlotKind::Variant),
         DataKind::Object => Some(SlotKind::Object),
+        DataKind::FixedString(length) => {
+            (*length <= LONGEST_PLAIN_FIXED_STRING).then_some(SlotKind::Plain)
+        }
         DataKind::Decimal
-        | DataKind::FixedString(_)
         | DataKind::DynamicArray
         | DataKind::FixedArray { .. }
         | DataKind::InlineArray { .. }
@@ -483,9 +470,8 @@ fn variables(source: &ModuleSource, code: &ModuleCode) -> Result<Vec<Slot>, Comp
                 module: source.name.to_owned(),
                 vba_type: source.bound.module_vars[variable.var_idx].vba_type.clone(),
             })?;
-            let number = member_number(source, &source.variable_numbers, variable.var_idx, &kind)?;
             // The entry holds the offset as a 16-bit pattern.
-            Ok(slot(variable.offset as i16, number, kind))
+            Ok(slot(variable.offset as i16, kind))
         })
         .collect()
 }

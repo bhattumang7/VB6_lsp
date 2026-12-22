@@ -3,6 +3,8 @@
 mod common;
 
 use common::*;
+use vb6_compile::compile_project;
+use vb6_object::{ObjectBuilder, SectionId};
 
 const ONE_MODULE: &str = "Dim total As Long
 Dim text As String
@@ -23,9 +25,7 @@ End Sub
 #[test]
 fn one_module_byte_for_byte() {
     let source = parse("Module1", ONE_MODULE);
-    let mut module = source.module();
-    module.variable_numbers = vec![None, None];
-    module.local_numbers = vec![vec![None, None], vec![]];
+    let module = source.module();
     let object = read(&compile(project(vec![module])).unwrap());
 
     let names: Vec<&str> = object.sections.iter().map(|s| s.name.as_str()).collect();
@@ -54,7 +54,7 @@ fn one_module_byte_for_byte() {
         // Object table: one object, the project's language, version 2.
         (0x070, hex("00 00 00 00  00 00 00 00  00 00 00 00  ff ff ff ff")),
         (0x080, vec![0; 0x10]),
-        (0x090, hex("00 00 00 00  00 00 00 00  00 00 01 00  01 00 00 00")),
+        (0x090, hex("00 00 00 00  00 00 00 00  08 00 01 00  01 00 00 00")),
         (0x0A0, vec![0; 0x10]),
         (0x0B0, hex("00 00 00 00  09 04 00 00  09 04 00 00  00 00 00 00")),
         (0x0C0, hex("02 00 00 00")),
@@ -69,7 +69,10 @@ fn one_module_byte_for_byte() {
         (0x114, hex("10 00 0c 00  00 00 01 00  00 00 00 00  04 00 01 00")),
         // The root record.
         (0x124, hex("f4 01 00 00")),
-        (0x128, vec![0; 0x238]),
+        (0x128, vec![0; 0x10]),
+        // The size of all uninitialised storage.
+        (0x138, hex("c8 02 00 00")),
+        (0x13C, vec![0; 0x224]),
         // The module pointer table and the project information.
         (0x360, hex("ff ff ff ff")),
         (0x364, hex("00 00 00 00  00 00 00 00  ff ff ff ff  00 00 00 00")),
@@ -180,10 +183,8 @@ fn two_modules_share_a_string() {
         "Module2",
         "Sub Other()\n    Dim s As String\n    s = \"hi\"\n    Last\nEnd Sub\n\nSub Last()\nEnd Sub\n",
     );
-    let mut one = first.module();
-    one.local_numbers = vec![vec![None]];
-    let mut two = second.module();
-    two.local_numbers = vec![vec![None], vec![]];
+    let one = first.module();
+    let two = second.module();
     let object = read(&compile(project(vec![one, two])).unwrap());
 
     let text = object.section(".text");
@@ -208,7 +209,7 @@ fn two_modules_share_a_string() {
         // Object table of two objects.
         (0x0BC, hex("00 00 00 00  00 00 00 00  00 00 00 00  ff ff ff ff")),
         (0x0CC, vec![0; 0x10]),
-        (0x0DC, hex("00 00 00 00  00 00 00 00  00 00 02 00  02 00 00 00")),
+        (0x0DC, hex("00 00 00 00  00 00 00 00  08 00 02 00  02 00 00 00")),
         (0x0EC, vec![0; 0x10]),
         (0x0FC, hex("00 00 00 00  09 04 00 00  09 04 00 00  00 00 00 00")),
         (0x10C, hex("02 00 00 00")),
@@ -223,7 +224,9 @@ fn two_modules_share_a_string() {
         (0x18C, hex("04 00 00 00  68 00 69 00  00 00 00 00")),
         (0x198, hex("0c 00 08 00  00 00 00 00  00 00 00 00")),
         (0x1A4, hex("f4 01 00 00")),
-        (0x1A8, vec![0; 0x238]),
+        (0x1A8, vec![0; 0x10]),
+        (0x1B8, hex("28 03 00 00")),
+        (0x1BC, vec![0; 0x224]),
         (0x3E0, hex("ff ff ff ff  ff ff ff ff")),
         (0x3E8, hex("00 00 00 00  00 00 00 00  ff ff ff ff  00 00 00 00")),
         (0x3F8, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
@@ -305,4 +308,95 @@ fn two_modules_share_a_string() {
         ]
     );
     assert_eq!(object.section(".bss").size, 0x328);
+}
+
+#[test]
+fn the_data_description_keeps_declaration_order_when_the_layout_does_not() {
+    // The public variable is laid out first; the description still lists the private one first.
+    let source = parse(
+        "Module1",
+        "Private first As String\nPublic second As String\n\nSub Main()\nEnd Sub\n",
+    );
+    let module = source.module();
+    let object = read(&compile(project(vec![module])).unwrap());
+
+    let text = object.section(".text");
+    let description = hex("14 00 0c 00  00 00 02 00  00 00 00 00  04 00 01 00  00 00 01 00");
+    let found: Vec<usize> = text
+        .data
+        .windows(description.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == description)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(found.len(), 1);
+    // The module's descriptor points at it.
+    let target = format!(".text+{:#x}", found[0]);
+    assert_eq!(relocations(text).into_iter().filter(|(_, to)| *to == target).count(), 1);
+}
+
+/// Where `needle` occurs in `data`; it must occur exactly once.
+fn only(data: &[u8], needle: &[u8]) -> usize {
+    let found: Vec<usize> = data
+        .windows(needle.len())
+        .enumerate()
+        .filter(|(_, bytes)| *bytes == needle)
+        .map(|(at, _)| at)
+        .collect();
+    assert_eq!(found.len(), 1, "{needle:02x?} in {data:02x?}");
+    found[0]
+}
+
+#[test]
+fn strings_variants_and_objects_are_released() {
+    let source = parse(
+        "Module1",
+        "Dim s As String\nDim v As Variant\nDim o As Object\n\n\
+         Sub Main()\n    Dim a As String\n    Dim b As Variant\n    Dim c As Object\nEnd Sub\n",
+    );
+    let object = read(&compile(project(vec![source.module()])).unwrap());
+    let text = object.section(".text");
+
+    // The module's data: s at 0, v at 4, o at 0x14, then the closing slot. No entry has a
+    // member number.
+    let data = hex("18 00 1c 00  00 00 03 00  00 00 00 00  00 00 01 00  04 00 02 00  14 00 03 00");
+    let data_at = only(&text.data, &data);
+    // The frame's locals: a at -0x88, b (16 bytes) at -0x98, c at -0x9C.
+    let frame = hex("18 00 00 00  00 00 03 00  00 00 00 00  78 ff 01 00  68 ff 02 00  64 ff 03 00");
+    only(&text.data, &frame);
+
+    let target = format!(".text+{data_at:#x}");
+    assert_eq!(relocations(text).into_iter().filter(|(_, to)| *to == target).count(), 1);
+}
+
+#[test]
+fn short_fixed_length_strings_are_stored_in_place_and_not_released() {
+    let source = parse(
+        "Module1",
+        "Dim s As String * 64\nDim t As String\n\n\
+         Sub Main()\n    Dim a As String * 64\n    Dim b As String\nEnd Sub\n",
+    );
+    let object = read(&compile(project(vec![source.module()])).unwrap());
+    let text = object.section(".text");
+
+    // s takes 128 bytes at 0, t is at 0x80, then the closing slot. Only t has an entry.
+    only(&text.data, &hex("10 00 88 00  00 00 01 00  00 00 00 00  80 00 01 00"));
+    // a takes 128 bytes, down to -0x104; b is below it, at -0x108, and alone has an entry.
+    only(&text.data, &hex("10 00 00 00  00 00 01 00  00 00 00 00  f8 fe 01 00"));
+}
+
+#[test]
+fn the_root_record_counts_the_storage_the_program_step_reserves() {
+    let source = parse("Module1", ONE_MODULE);
+    let reserving = |object: &mut ObjectBuilder, root: SectionId| {
+        object.reserve_uninitialized(12);
+        start(object, root)
+    };
+    let bytes = compile_project(project(vec![source.module()]), reserving, b"a.obj", 0x1234_5678).unwrap();
+    let object = read(&bytes);
+
+    assert_eq!(object.section(".bss").size, 0x2D4);
+    let data = &object.section(".text").data;
+    let record = only(data, &hex("f4 01 00 00"));
+    assert_eq!(data[record + 0x14..record + 0x18], [0xD4, 0x02, 0, 0]);
 }

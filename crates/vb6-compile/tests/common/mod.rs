@@ -39,8 +39,6 @@ impl Source {
             arena: &self.arena,
             context: &self.context,
             descriptor_word: 8,
-            variable_numbers: Vec::new(),
-            local_numbers: Vec::new(),
             method_count: 0,
         }
     }

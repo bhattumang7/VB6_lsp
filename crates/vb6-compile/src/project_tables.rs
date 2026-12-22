@@ -9,7 +9,7 @@ use crate::NameRecords;
 
 /// Flags every standard module's descriptor has.
 const STANDARD_MODULE: u32 = 0x1_0001;
-/// The table's flag word: the option bit and the bit that says an identifier was made.
+/// The table's flag word: the option bit and the identifier bit, which is always set.
 const TABLE_OPTION: u16 = 4;
 const TABLE_HAS_ID: u16 = 8;
 /// The last word of the object table.
@@ -24,8 +24,8 @@ pub struct ProjectFacts {
     pub description: Option<Vec<u8>>,
     pub help_file: Option<Vec<u8>>,
     pub help_context: u32,
-    /// The identifier made for this build; `None` when none could be made.
-    pub id: Option<[u8; 16]>,
+    /// The identifier made for this build; all zero when making one failed.
+    pub id: [u8; 16],
     /// The project option recorded in the table's flag word.
     pub table_option: bool,
     pub lcid: u32,
@@ -163,11 +163,11 @@ impl ProjectTables {
 
         let facts = &self.facts;
         let mut header_18 = [0; 0x12];
-        let mut flags = if facts.table_option { TABLE_OPTION } else { 0 };
-        if let Some(id) = facts.id {
-            header_18[..16].copy_from_slice(&id);
-            flags |= TABLE_HAS_ID;
+        let mut flags = TABLE_HAS_ID;
+        if facts.table_option {
+            flags |= TABLE_OPTION;
         }
+        header_18[..16].copy_from_slice(&facts.id);
         header_18[16..].copy_from_slice(&flags.to_le_bytes());
         let mut header_2c = [0; 4];
         header_2c[..2].copy_from_slice(&count.to_le_bytes());

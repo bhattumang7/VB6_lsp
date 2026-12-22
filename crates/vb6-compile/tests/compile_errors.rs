@@ -58,12 +58,6 @@ fn a_procedure_with_temporaries() {
 }
 
 #[test]
-fn a_releasable_local_without_its_member_number() {
-    let source = parse("Module1", "Sub S()\n    Dim t As String\nEnd Sub\n");
-    assert_eq!(unsupported(refused(&source, |_| {})), Unsupported::MemberNumber { module: module() });
-}
-
-#[test]
 fn an_array_local() {
     let source = parse("Module1", "Sub S()\n    Dim a(3) As Long\nEnd Sub\n");
     let expected = Unsupported::VariableType { module: module(), vba_type: source.bound.procs[0].locals[0].vba_type.clone() };
@@ -71,16 +65,12 @@ fn an_array_local() {
 }
 
 #[test]
-fn a_fixed_length_module_string() {
-    let source = parse("Module1", "Dim t As String * 4\n");
-    let expected = Unsupported::VariableType { module: module(), vba_type: VbaType::String };
-    assert_eq!(unsupported(refused(&source, |_| {})), expected);
-}
-
-#[test]
-fn a_releasable_module_variable_without_its_member_number() {
-    let source = parse("Module1", "Dim n As Long\nDim t As String\n");
-    assert_eq!(unsupported(refused(&source, |_| {})), Unsupported::MemberNumber { module: module() });
+fn a_long_fixed_length_string() {
+    for text in ["Dim t As String * 65\n", "Sub S()\n    Dim t As String * 65\nEnd Sub\n"] {
+        let source = parse("Module1", text);
+        let expected = Unsupported::VariableType { module: module(), vba_type: VbaType::String };
+        assert_eq!(unsupported(refused(&source, |_| {})), expected);
+    }
 }
 
 #[test]
