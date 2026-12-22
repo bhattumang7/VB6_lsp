@@ -14,6 +14,7 @@ pub mod class;
 mod record;
 pub mod scale;
 pub mod shortcut;
+mod syntax;
 pub mod tables;
 mod tree;
 pub mod value;
@@ -21,11 +22,14 @@ mod window;
 
 use std::fmt;
 
-use vb6_formats::frm::FrmFile;
+use vb6_formats::frm::{BeginBlock, FrmFile, PropValue};
+
+use class::Syntax;
 use vb6_formats::frx::FrxError;
 
 pub use scale::{
-    Axis, ClientArea, Environment, InstalledFont, ListWindow, PictureSize, Scale, ScrollBarMetrics,
+    Axis, ClientArea, Environment, FormWindow, InstalledFont, ListWindow, PictureSize, Scale,
+    ScrollBarMetrics,
 };
 pub use value::Companions;
 
@@ -132,6 +136,38 @@ impl fmt::Display for FormError {
 
 impl std::error::Error for FormError {}
 
+/// `block` with each `Char(n)` measure as the twips it stands for: `n` average
+/// characters of the system font. A count out of range stays, and is refused.
+fn measured(block: &BeginBlock, environment: &Environment) -> BeginBlock {
+    let mut block = block.clone();
+    let class = class::Class::by_designer_type(&block.control_type);
+    for property in &mut block.properties {
+        let Some(syntax) = class.and_then(|c| c.syntax(&property.name)) else {
+            continue;
+        };
+        let per_character = match syntax {
+            Syntax::X | Syntax::Width => {
+                environment.character_size.0 * environment.twips_per_pixel_x
+            }
+            Syntax::Y | Syntax::Height => {
+                environment.character_size.1 * environment.twips_per_pixel_y
+            }
+            _ => continue,
+        };
+        if let PropValue::Scalar(text) = &mut property.value {
+            if let Some(Some(count)) = syntax::characters(text) {
+                *text = (count * per_character).to_string();
+            }
+        }
+    }
+    block.children = block
+        .children
+        .iter()
+        .map(|child| measured(child, environment))
+        .collect();
+    block
+}
+
 /// The compiled data of the form described by `form`.
 pub fn encode_form(
     form: &FrmFile,
@@ -141,6 +177,7 @@ pub fn encode_form(
 ) -> Result<Vec<u8>, FormError> {
     let root = form.root.as_ref().ok_or(FormError::NotAForm)?;
     let old_format = ["1.00", "2.00"].contains(&form.version.as_str());
+    let root = &measured(root, environment);
     let tree = tree::build(root, old_format, environment, companions)?;
 
     let mdi_child = value::find(root, "MDIChild", companions)

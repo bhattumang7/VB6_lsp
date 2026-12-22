@@ -7,7 +7,7 @@ use vb6_formats::frx::records::{
 };
 use vb6_formats::frx::{self, FrxReader, FrxRef, FrxValue};
 
-use super::FormError;
+use super::{syntax, FormError};
 
 /// The bytes of a companion file, by the name the designer section gives it.
 pub type Companions<'a> = dyn Fn(&str) -> Option<Vec<u8>> + 'a;
@@ -66,25 +66,15 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// A whole number: decimal, or `&H` hexadecimal (16 bits without a trailing `&`).
+    /// A whole number, a colour by name, or zero and one from `True` and `False`.
     pub fn integer(&self) -> Result<i32, FormError> {
-        let text = self.text.trim();
-        if let Some(hex) = text.strip_prefix("&H").or_else(|| text.strip_prefix("&h")) {
-            let (digits, long) = match hex.strip_suffix('&') {
-                Some(digits) => (digits, true),
-                None => (hex, false),
-            };
-            let bits = u32::from_str_radix(digits, 16).map_err(|_| self.bad())?;
-            return Ok(match u16::try_from(bits) {
-                Ok(short) if !long => i32::from(short as i16),
-                _ => bits as i32,
-            });
-        }
-        text.parse().map_err(|_| self.bad())
+        syntax::color(self.text)
+            .or_else(|| syntax::boolean(self.text).map(i32::from))
+            .ok_or_else(|| self.refused())
     }
 
     pub fn short(&self) -> Result<i16, FormError> {
-        i16::try_from(self.integer()?).map_err(|_| self.bad())
+        i16::try_from(self.integer()?).map_err(|_| self.refused())
     }
 
     pub fn boolean(&self) -> Result<bool, FormError> {
@@ -92,14 +82,7 @@ impl<'a> Value<'a> {
     }
 
     pub fn single(&self) -> Result<f32, FormError> {
-        let text = self.text.trim();
-        if text.starts_with('&') {
-            return Ok(self.integer()? as f32);
-        }
-        match text.parse::<f32>() {
-            Ok(v) if v.is_finite() => Ok(v),
-            _ => Err(self.bad()),
-        }
+        syntax::single(self.text).ok_or_else(|| self.refused())
     }
 
     /// The number of a menu shortcut, which the line spells without quotes.
@@ -139,30 +122,52 @@ impl<'a> Value<'a> {
         }
     }
 
-    /// The picture record the value points at; `None` for an empty one.
+    /// What the program stores for the picture the value points at; `None` for an
+    /// empty one.
     pub fn picture(&self) -> Result<Option<Vec<u8>>, FormError> {
-        let Some(data) = self.picture_data()? else {
-            return Ok(None);
-        };
-        let record = PictureRecord {
-            clsid: None,
-            data: &data,
-        };
-        let mut out = Vec::new();
-        record.write(&mut out);
-        Ok(Some(out))
+        Ok(match self.image()? {
+            Image::None => None,
+            Image::DefaultIcon => Some(DEFAULT_ICON.to_le_bytes().to_vec()),
+            Image::Data(data) => {
+                let record = PictureRecord {
+                    clsid: None,
+                    data: &data,
+                };
+                let mut out = Vec::new();
+                record.write(&mut out);
+                Some(out)
+            }
+        })
     }
 
-    /// The image the value points at, unframed; `None` for an empty one.
+    /// The image the value points at, unframed, or `None` for an empty one. The
+    /// default icon has no data of its own.
     pub fn picture_data(&self) -> Result<Option<Vec<u8>>, FormError> {
-        let reference = frx::parse_frx_reference(self.text).ok_or_else(|| self.bad())?;
-        self.companion(&reference, |r| {
-            let record = PictureRecord::read(r)?;
-            if record.clsid.is_some() {
-                unimplemented!("store a picture framed with its class id");
-            }
-            Ok((!record.data.is_empty()).then(|| record.data.to_vec()))
+        Ok(match self.image()? {
+            Image::None => None,
+            Image::DefaultIcon => Some(Vec::new()),
+            Image::Data(data) => Some(data),
         })
+    }
+
+    fn image(&self) -> Result<Image, FormError> {
+        let reference = frx::parse_frx_reference(self.text).ok_or_else(|| self.bad())?;
+        let image = self.companion(&reference, |r| {
+            // A length of -1 asks for the built-in icon.
+            let start = r.pos();
+            if r.read_u32_le()? == DEFAULT_ICON {
+                return Ok(Some(Image::DefaultIcon));
+            }
+            r.seek(start)?;
+            let record = PictureRecord::read(r)?;
+            // The picture loader takes image data only, not a class id before it.
+            Ok(match (record.clsid, record.data) {
+                (Some(_), _) => None,
+                (None, []) => Some(Image::None),
+                (None, data) => Some(Image::Data(data.to_vec())),
+            })
+        })?;
+        image.ok_or_else(|| self.refused())
     }
 
     pub fn list(&self) -> Result<Vec<Vec<u8>>, FormError> {
@@ -193,6 +198,16 @@ impl<'a> Value<'a> {
             .and_then(|()| read(&mut reader))
             .map_err(FormError::Companion)
     }
+}
+
+/// The length that stands for the built-in icon, in a companion file and in the
+/// program.
+const DEFAULT_ICON: u32 = u32::MAX;
+
+enum Image {
+    None,
+    DefaultIcon,
+    Data(Vec<u8>),
 }
 
 /// Text in the ANSI code page.

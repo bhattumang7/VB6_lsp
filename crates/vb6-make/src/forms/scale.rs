@@ -9,6 +9,12 @@ pub struct Environment {
     pub twips_per_pixel_y: i32,
     /// The font a form has when it names none.
     pub default_font: vb6_formats::frx::records::StdFontRecord,
+    /// The font a form, and each control, of a file of version 1 or 2 starts with:
+    /// the same face and size, by default in bold.
+    pub old_default_font: vb6_formats::frx::records::StdFontRecord,
+    /// The width and height in pixels of the average character of the system font,
+    /// which `Char(n)` measures count in.
+    pub character_size: (i32, i32),
     /// The installed font faces.
     pub installed_fonts: Vec<InstalledFont>,
     pub scroll_bars: ScrollBarMetrics,
@@ -23,6 +29,20 @@ pub struct Environment {
     /// The sizes of the pictures that give a picture box or an image its size and
     /// whose format does not fix it: icons, cursors and metafiles.
     pub picture_sizes: Vec<PictureSize>,
+    /// The windows of the forms whose designer section gives no client area with a
+    /// width and a height.
+    pub form_windows: Vec<FormWindow>,
+}
+
+/// The client area that the window of a form reports, in pixels, when the form was not
+/// given one: it gets a window of 320 by 240 whose frame takes part of that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormWindow {
+    pub control: String,
+    pub left: i32,
+    pub top: i32,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// The size on screen of the picture of one control.

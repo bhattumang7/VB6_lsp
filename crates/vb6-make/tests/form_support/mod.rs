@@ -39,6 +39,15 @@ pub fn environment() -> Environment {
         list_windows: Vec::new(),
         window_border: (1, 1),
         picture_sizes: Vec::new(),
+        old_default_font: StdFontRecord {
+            charset: 0,
+            flags: 0,
+            weight: 700,
+            size_times_10k: 82500,
+            name: b"MS Sans Serif".to_vec(),
+        },
+        form_windows: Vec::new(),
+        character_size: (7, 16),
     }
 }
 

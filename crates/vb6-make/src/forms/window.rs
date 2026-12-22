@@ -18,7 +18,7 @@ const NARROWEST_COMBO: i32 = 26;
 const LEAST_FILE_LIST_HEIGHT: i32 = 20;
 
 /// The nearest whole number of pixels, halves away from zero.
-fn pixels(twips: i32, per_pixel: i32) -> i32 {
+pub fn pixels(twips: i32, per_pixel: i32) -> i32 {
     let half = per_pixel >> 1;
     let biased = if twips < 0 {
         twips.wrapping_sub(half)

@@ -11,10 +11,36 @@ pub struct Class {
     pub own_scale: bool,
     /// The saved properties, in the order they are stored.
     pub properties: &'static [Property],
-    /// Every property name the class knows, saved or not.
-    pub names: &'static [&'static str],
+    /// Every property the class knows, saved or not, with how its lines are read.
+    pub names: &'static [(&'static str, Syntax)],
     /// The properties that refuse some designer values.
     pub limits: &'static [(&'static str, Limit)],
+}
+
+/// How the text of a designer line is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Syntax {
+    /// The line has no effect.
+    Ignored,
+    /// A quoted string.
+    Text,
+    Byte,
+    Int,
+    Long,
+    Bool,
+    Color,
+    Single,
+    /// A horizontal position in the container's units.
+    X,
+    Y,
+    Width,
+    Height,
+    /// The place in a control array.
+    Index,
+    /// Only a reference into a companion file.
+    Picture,
+    /// An object, which no plain line gives.
+    Other,
 }
 
 /// What a property accepts.
@@ -40,7 +66,15 @@ impl Class {
 
     /// Whether the class has a property of this name.
     pub fn knows(&self, property: &str) -> bool {
-        self.names.iter().any(|n| n.eq_ignore_ascii_case(property))
+        self.syntax(property).is_some()
+    }
+
+    /// How a line of the property of this name is read, if the class has one.
+    pub fn syntax(&self, property: &str) -> Option<Syntax> {
+        self.names
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(property))
+            .map(|&(_, syntax)| syntax)
     }
 
     /// What the property of this name accepts, if it refuses anything.

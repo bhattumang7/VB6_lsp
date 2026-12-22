@@ -7,7 +7,7 @@ use vb6_formats::frm::parse_frm;
 use vb6_make::forms::{encode_form, ClientArea, FormError};
 
 fn bad(control: &str, property: &str, value: &str) -> FormError {
-    FormError::BadValue {
+    FormError::Refused {
         control: control.to_string(),
         property: property.to_string(),
         value: value.to_string(),

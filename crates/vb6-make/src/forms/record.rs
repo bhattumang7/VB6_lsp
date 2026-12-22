@@ -1,13 +1,12 @@
 //! The record of one control: header, name, type and properties.
 
 use vb6_formats::frm::{BeginBlock, PropKind, PropValue};
-use vb6_formats::frx::records::StdFontRecord;
+use vb6_formats::frx::{self, records::StdFontRecord};
 
-use super::class::{Class, DefaultValue, Kind, Limit, Property};
+use super::class::{Class, DefaultValue, Kind, Limit, Property, Syntax};
 use super::scale::{Axis, Environment, Scale};
 use super::value::{self, Companions, Value};
-use super::window;
-use super::FormError;
+use super::{syntax, window, FormError};
 
 /// The byte that ends the properties of a record.
 const END_OF_PROPERTIES: u8 = 0xFF;
@@ -72,16 +71,16 @@ fn check_properties(class: &Class, block: &BeginBlock) -> Result<(), FormError> 
         if property.name.starts_with("Attribute.") {
             continue;
         }
-        if let PropKind::BeginProperty { .. } = property.kind {
-            if !property.name.eq_ignore_ascii_case("Font") {
-                unimplemented!("store the object-valued property block {}", property.name);
-            }
-        }
         if !class.knows(&property.name) {
             return Err(FormError::UnknownProperty {
                 control: block.name.clone(),
                 property: property.name.clone(),
             });
+        }
+        if let PropKind::BeginProperty { .. } = property.kind {
+            if !property.name.eq_ignore_ascii_case("Font") {
+                unimplemented!("store the object-valued property block {}", property.name);
+            }
         }
     }
     Ok(())
@@ -93,6 +92,26 @@ fn check_refusals(
     block: &BeginBlock,
     context: &Context<'_>,
 ) -> Result<(), FormError> {
+    // Every line is read, also one that a later line replaces.
+    for property in &block.properties {
+        let PropValue::Scalar(text) = &property.value else {
+            continue;
+        };
+        // A shortcut is spelled in a form of its own; a companion file holds what
+        // it holds.
+        if property.name.eq_ignore_ascii_case("Shortcut")
+            || property.name.starts_with("Attribute.")
+            || frx::parse_frx_reference(text).is_some()
+        {
+            continue;
+        }
+        let syntax = class.syntax(&property.name).unwrap_or(Syntax::Ignored);
+        if !syntax::reads(syntax, text) {
+            let line = std::slice::from_ref(property);
+            let v = value::find_in(&block.name, line, &property.name, context.companions);
+            return Err(v.expect("a plain line").refused());
+        }
+    }
     for property in &block.properties {
         let Some(v) = value::find(block, &property.name, context.companions) else {
             continue;
@@ -165,17 +184,7 @@ fn write_property(
         Kind::Position => write_position(out, class, code, block, context)?,
         Kind::ClientRect => {
             out.push(code);
-            for name in ["ClientLeft", "ClientTop", "ClientWidth", "ClientHeight"] {
-                let Some(v) = value::find(block, name, companions) else {
-                    missing()
-                };
-                let number = v.single()?;
-                let axis = if name.ends_with("Left") || name.ends_with("Width") {
-                    Axis::Horizontal
-                } else {
-                    Axis::Vertical
-                };
-                let twips = context.container.length(axis, number);
+            for twips in client_rectangle(block, context)? {
                 out.extend_from_slice(&twips.to_le_bytes());
             }
         }
@@ -282,6 +291,47 @@ fn write_property(
         },
     }
     Ok(())
+}
+
+/// Left, top, width and height of a form's client area, in twips. A number the
+/// designer section leaves out is zero. A rectangle that is then less than a pixel wide
+/// or high is replaced, all of it, by what the window the form gets reports.
+fn client_rectangle(block: &BeginBlock, context: &Context<'_>) -> Result<[i32; 4], FormError> {
+    let number = |name, axis| -> Result<i32, FormError> {
+        Ok(value::find(block, name, context.companions)
+            .map(|v| v.single())
+            .transpose()?
+            .map_or(0, |n| context.container.length(axis, n)))
+    };
+    let twips = [
+        number("ClientLeft", Axis::Horizontal)?,
+        number("ClientTop", Axis::Vertical)?,
+        number("ClientWidth", Axis::Horizontal)?,
+        number("ClientHeight", Axis::Vertical)?,
+    ];
+    let x = context.environment.twips_per_pixel_x;
+    let y = context.environment.twips_per_pixel_y;
+    let [left, top, width, height] = twips;
+    let has_area = |from: i32, size: i32, per_pixel| {
+        window::pixels(from.wrapping_add(size), per_pixel) > window::pixels(from, per_pixel)
+    };
+    if has_area(left, width, x) && has_area(top, height, y) {
+        return Ok(twips);
+    }
+    let window = context
+        .environment
+        .form_windows
+        .iter()
+        .find(|w| w.control.eq_ignore_ascii_case(&block.name))
+        .ok_or_else(|| FormError::MissingClientArea {
+            control: block.name.clone(),
+        })?;
+    Ok([
+        window.left * x,
+        window.top * y,
+        window.width * x,
+        window.height * y,
+    ])
 }
 
 /// The stored form of the number a new control has, for those always stored.
@@ -498,24 +548,18 @@ fn write_font(
     context: &Context<'_>,
 ) -> Result<(), FormError> {
     let is_root = Class::by_designer_type(&block.control_type).is_some_and(Class::is_form);
-    let sets_whole_font = block
-        .properties
-        .iter()
-        .any(|p| matches!(p.value, PropValue::Bag(_)) && p.name.eq_ignore_ascii_case("Font"));
-    if context.old_format && !is_root && !sets_whole_font {
-        unimplemented!(
-            "the font {} starts with in a form file of version 1 or 2",
-            block.name
-        );
-    }
     // Stored only when it differs: a form's from the default, a control's from its form's.
-    let (start, reference) = if is_root {
-        (
-            &context.environment.default_font,
-            &context.environment.default_font,
-        )
+    let reference = if is_root {
+        &context.environment.default_font
     } else {
-        (context.form_font, context.form_font)
+        context.form_font
+    };
+    // In a file of version 1 or 2 the form and each control start with a font of
+    // their own; otherwise with what they are compared to.
+    let start = if context.old_format {
+        &context.environment.old_default_font
+    } else {
+        reference
     };
     let font = font_of(block, start, context.environment, context.companions)?;
     if font != *reference {
@@ -536,7 +580,7 @@ fn write_scale_mode(
         Some(v) => {
             let mode = v.short()?;
             if mode != 0 && Scale::of_mode(mode.into(), context.environment).is_none() {
-                return Err(v.bad());
+                return Err(v.refused());
             }
             mode
         }
@@ -620,6 +664,33 @@ pub fn user_scale(
     })
 }
 
+/// The number a text starts with, after any blanks: an optional sign and digits, kept
+/// to 32 bits. Text that starts otherwise is zero.
+fn leading_number(text: &[u8]) -> i32 {
+    let mut rest = text;
+    while let [first, tail @ ..] = rest {
+        if !matches!(first, b' ' | 9..=13) {
+            break;
+        }
+        rest = tail;
+    }
+    let negative = rest.first() == Some(&b'-');
+    if matches!(rest.first(), Some(b'-' | b'+')) {
+        rest = &rest[1..];
+    }
+    let number = rest
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .fold(0i32, |n, &b| {
+            n.wrapping_mul(10).wrapping_add(i32::from(b - b'0'))
+        });
+    if negative {
+        number.wrapping_neg()
+    } else {
+        number
+    }
+}
+
 /// The list of a list or combo box, or the numbers that go with it.
 fn write_items(
     out: &mut Vec<u8>,
@@ -636,23 +707,25 @@ fn write_items(
     if list.is_empty() {
         return Ok(());
     }
-    let items = if property.kind == Kind::List {
-        list
+    let items: Vec<Vec<u8>> = if property.kind == Kind::List {
+        // The window keeps each entry up to its first NUL.
+        list.iter()
+            .map(|item| item.split(|&b| b == 0).next().unwrap_or_default().to_vec())
+            .collect()
     } else {
-        match line("ItemData") {
-            Some(v) => {
-                let data = v.item_data()?;
-                if data.len() != list.len() {
-                    unimplemented!(
-                        "the item data of {}, which does not pair with its list",
-                        block.name
-                    );
-                }
-                data
-            }
-            // An entry without item data has the number zero.
-            None => vec![b"0".to_vec(); list.len()],
-        }
+        // Each entry has one number: a number past the last entry is dropped, and an
+        // entry without one has zero.
+        let data = line("ItemData")
+            .map(|v| v.item_data())
+            .transpose()?
+            .unwrap_or_default();
+        (0..list.len())
+            .map(|i| {
+                leading_number(data.get(i).map_or(&[][..], Vec::as_slice))
+                    .to_string()
+                    .into_bytes()
+            })
+            .collect()
     };
     let count = u16::try_from(items.len()).map_err(|_| FormError::TooLong)?;
     let longest = items.iter().map(Vec::len).max().unwrap_or(0).max(3);

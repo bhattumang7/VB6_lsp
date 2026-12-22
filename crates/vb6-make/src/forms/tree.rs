@@ -60,7 +60,12 @@ pub fn build<'a>(
     let mut highest_id = 0;
     number(root, &mut ids, &mut highest_id)?;
 
-    let form_font = record::font_of(root, &environment.default_font, environment, companions)?;
+    let start_font = if old_format {
+        &environment.old_default_font
+    } else {
+        &environment.default_font
+    };
+    let form_font = record::font_of(root, start_font, environment, companions)?;
     let mut walk = Walk {
         environment,
         companions,
@@ -270,7 +275,7 @@ impl Walk<'_> {
         if mode == 0 {
             return record::user_scale(block, self.environment, self.companions);
         }
-        Scale::of_mode(mode, self.environment).ok_or_else(|| line.bad())
+        Scale::of_mode(mode, self.environment).ok_or_else(|| line.refused())
     }
 
     /// One level of menus, with the levels below.

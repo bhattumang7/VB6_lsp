@@ -183,8 +183,34 @@ fn the_longest_font_name_and_largest_size() {
 }
 
 #[test]
-#[should_panic(expected = "the font B starts with in a form file of version 1 or 2")]
-fn the_starting_font_of_old_form_files_is_not_known_yet() {
-    let source = form(&control("Frame", "B", "TabIndex = 0")).replace("5.00", "2.00");
-    encode(&source);
+fn old_form_files_start_their_fonts_in_bold() {
+    let regular = font("MS Sans Serif", 0, 400, 0, 82500);
+    let bold = font("MS Sans Serif", 0, 700, 0, 82500);
+    for version in ["1.00", "2.00"] {
+        // The form and its controls start alike: the form's font differs from the
+        // one a form has, a control's only when its own lines change it.
+        let lines = [
+            control("Frame", "A", "TabIndex = 0"),
+            control("Frame", "B", "TabIndex = 1\n FontBold = 0"),
+        ]
+        .join("\n");
+        let expected = body(
+            form_with_font(bold.clone()),
+            &[
+                frame(1, "A", 0, None),
+                frame(2, "B", 1, Some(regular.clone())),
+            ],
+        );
+        let source = form(&lines).replace("5.00", version);
+        assert_eq!(body_of(&encode(&source)), expected, "{version}");
+
+        // A regular form does not make its controls regular.
+        let lines = format!("FontBold = 0\n{}", control("Frame", "A", "TabIndex = 0"));
+        let expected = body(
+            form_record(&[], &[]),
+            &[frame(1, "A", 0, Some(bold.clone()))],
+        );
+        let source = form(&lines).replace("5.00", version);
+        assert_eq!(body_of(&encode(&source)), expected, "{version}");
+    }
 }

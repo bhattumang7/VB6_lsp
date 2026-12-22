@@ -210,8 +210,99 @@ fn controls_of_version_2_files_start_out_flat() {
     let data = bitmap(40, 30);
     let output =
         encode_picture("Image", "2.00", "BorderStyle = 1", &data, &environment()).unwrap();
+    // The form starts with the bold font of such files, which is stored as it is not
+    // the one a form has; its control has the same and stores none.
+    let mut expected = image_body(&data, [105, 96, 630, 384], &[15, 1]);
+    let font = [
+        &[64, 1, 0, 0, 0][..],
+        &[0xBC, 0x02, 0x44, 0x42, 0x01, 0x00, 13],
+        b"MS Sans Serif",
+    ]
+    .concat();
+    // The font is the last property of the form's record.
+    let form_length = u32::from_le_bytes(expected[..4].try_into().unwrap()) as usize;
+    expected.splice(form_length - 1..form_length - 1, font.iter().copied());
+    expected[..4].copy_from_slice(&((form_length + font.len()) as u32).to_le_bytes());
+    assert_eq!(body_of(&output), expected);
+}
+
+fn encode_companion(
+    lines: &str,
+    companion: &[u8],
+    environment: &Environment,
+) -> Result<Vec<u8>, FormError> {
+    let source = form(&format!(
+        "Begin VB.Image C\n {lines}\n Picture = \"F.frx\":0000\n \
+         Left = 100\n Top = 100\n Width = 1000\n Height = 700\n End"
+    ));
+    let files = |name: &str| (name == "F.frx").then(|| companion.to_vec());
+    encode_form(
+        &parse_frm(&source).unwrap(),
+        &identity(),
+        environment,
+        &files,
+    )
+}
+
+#[test]
+fn a_picture_with_a_class_id_is_not_loaded() {
+    let data = bitmap(40, 30);
+    let mut companion = little(data.len() as i32 + 24).to_vec();
+    companion.extend([
+        0x04, 0x52, 0xE3, 0x0B, 0x91, 0x8F, 0xCE, 0x11, 0x9D, 0xE3, 0x00, 0xAA, 0x00, 0x4B, 0xB8,
+        0x51,
+    ]);
+    companion.extend(b"lt\0\0");
+    companion.extend(little(data.len() as i32));
+    companion.extend(&data);
     assert_eq!(
-        body_of(&output),
-        image_body(&data, [105, 96, 630, 384], &[15, 1])
+        encode_companion("Stretch = -1", &companion, &environment()),
+        Err(FormError::Refused {
+            control: "C".to_string(),
+            property: "Picture".to_string(),
+            value: "\"F.frx\":0000".to_string(),
+        })
     );
+}
+
+#[test]
+fn the_built_in_icon_is_stored_by_its_number() {
+    let companion = [0xFF; 4];
+    // A stretched image keeps its size; another takes that of the icon.
+    for (stretch, mut environment, size) in [
+        ("Stretch = -1", environment(), [100, 100, 1000, 700]),
+        ("", environment(), [105, 96, 480, 384]),
+    ] {
+        if stretch.is_empty() {
+            assert_eq!(
+                encode_companion(stretch, &companion, &environment),
+                Err(FormError::MissingPictureSize {
+                    control: "C".to_string()
+                })
+            );
+            environment.picture_sizes = vec![PictureSize {
+                control: "C".to_string(),
+                index: None,
+                width: 32,
+                height: 32,
+            }];
+        }
+        let output = encode_companion(stretch, &companion, &environment).unwrap();
+        let after: &[u8] = if stretch.is_empty() { &[] } else { &[10, 0xFF] };
+        let mut expected = image_body(&[], size, after);
+        // In place of the empty picture's record.
+        let record = framed(&[]);
+        let at = expected
+            .windows(record.len())
+            .position(|w| w == record)
+            .unwrap();
+        expected.splice(at..at + record.len(), companion);
+        // The record is shorter by what the record of no data takes beyond the number.
+        let form_length = u32::from_le_bytes(expected[..4].try_into().unwrap()) as usize;
+        let control = form_length + 1;
+        let length = u32::from_le_bytes(expected[control..control + 4].try_into().unwrap());
+        expected[control..control + 4]
+            .copy_from_slice(&(length - (record.len() - 4) as u32).to_le_bytes());
+        assert_eq!(body_of(&output), expected, "{stretch}");
+    }
 }

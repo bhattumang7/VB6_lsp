@@ -158,3 +158,98 @@ fn of_a_repeated_line_the_last_one_holds() {
         refused("F", "DrawStyle", "7")
     );
 }
+
+/// The form's data, or the line it refuses, for a text box with these lines.
+fn text_box(lines: &str) -> Result<Vec<u8>, FormError> {
+    let lines = format!("{lines}\n TabIndex = 0");
+    encode_with(&form(&control("TextBox", "C", &lines)), &[])
+}
+
+fn line_of_c(property: &str, value: &str) -> Result<Vec<u8>, FormError> {
+    Err(FormError::Refused {
+        control: "C".to_string(),
+        property: property.to_string(),
+        value: value.to_string(),
+    })
+}
+
+#[test]
+fn every_line_is_read_as_the_type_of_its_property() {
+    let refused: [(&str, &[&str]); 8] = [
+        // A 16-bit number: hexadecimal is not taken as signed.
+        ("TabIndex", &["32768", "&HFFFF", "1.5", "+1", "1 2", "1x", "&", "&B1"]),
+        // A 32-bit number.
+        ("MaxLength", &["2147483648", "-2147483649", "&H100000000", "&H1&&"]),
+        ("Locked", &["32768", "Yes", "1.0"]),
+        ("BackColor", &["QBColor(16)", "QBColor(-1)", "4294967296", "Red"]),
+        (
+            "Left",
+            &["1,5", "&H10", "1e39", "1e-39", "twelve", "00000000000000000000000000000001"],
+        ),
+        ("MousePointer", &["256", "-1"]),
+        ("Index", &["-1", "x"]),
+        ("Text", &["nothing", "\"open", "5"]),
+    ];
+    for (property, values) in refused {
+        for value in values {
+            let lines = format!("{property} = {value}");
+            assert_eq!(text_box(&lines), line_of_c(property, value), "{lines}");
+            // A later line that does read does not make up for it.
+            let good = match property {
+                "Text" => "\"a\"",
+                _ => "1",
+            };
+            let lines = format!("{property} = {value}\n {property} = {good}");
+            assert_eq!(text_box(&lines), line_of_c(property, value), "{lines}");
+        }
+    }
+    assert_eq!(text_box("Font = 1"), line_of_c("Font", "1"));
+    assert_eq!(text_box("DataFormat = 1"), line_of_c("DataFormat", "1"));
+}
+
+#[test]
+fn texts_that_read_as_their_types() {
+    // Each pair gives the same data.
+    for (given, same) in [
+        ("MaxLength = &H10", "MaxLength = 16"),
+        ("MaxLength = &O20&", "MaxLength = 16"),
+        ("MaxLength = 16 ", "MaxLength = 16"),
+        ("MaxLength = -2147483648", "MaxLength = &H80000000"),
+        ("Locked = True", "Locked = -1"),
+        ("Locked = false", "Locked = 0"),
+        ("Locked = 2", "Locked = -1"),
+        ("BackColor = QBColor(1)", "BackColor = &H800000"),
+        ("BackColor = qbcolor(15)", "BackColor = &HFFFFFF"),
+        ("BackColor = &HFFFF", "BackColor = 65535"),
+        // Seven and sixteen pixels a character, at 15 and 12 twips a pixel.
+        ("Left = Char(2)", "Left = 210"),
+        ("Top = Char(2)", "Top = 384"),
+    ] {
+        // The later of two lines holds.
+        let encoded = |line: &str| {
+            encode_with(
+                &form(&format!(
+                    "Begin VB.TextBox C\n TabIndex = 0\n {POSITION}\n {line}\n End"
+                )),
+                &[],
+            )
+        };
+        assert_eq!(encoded(given), encoded(same), "{given}");
+        assert!(encoded(given).is_ok(), "{given}");
+    }
+    assert_eq!(text_box("Left = Char(401)"), line_of_c("Left", "Char(401)"));
+    assert_eq!(text_box("Left = Char(-1)"), line_of_c("Left", "Char(-1)"));
+}
+
+#[test]
+fn a_number_with_a_fraction_is_the_longest_the_text_starts_with() {
+    // Each pair gives the same data.
+    for (given, same) in [("1-5", "1"), ("", "0"), ("-", "0"), ("2e", "2"), ("1e-50", "0")] {
+        let encoded = |value: &str| text_box(&format!("Left = {value}"));
+        if given == "1e-50" {
+            assert_eq!(encoded(given), line_of_c("Left", given));
+        } else {
+            assert_eq!(encoded(given), encoded(same), "{given:?}");
+        }
+    }
+}

@@ -5,7 +5,7 @@ mod form_support;
 use form_support::*;
 use vb6_formats::frm::parse_frm;
 use vb6_formats::frx::{FrxError, FrxValue, PropKind};
-use vb6_make::forms::{encode_form, Axis, FormError, ListWindow, Scale};
+use vb6_make::forms::{encode_form, Axis, FormError, FormWindow, ListWindow, Scale};
 
 #[test]
 fn empty_form() {
@@ -596,7 +596,7 @@ fn a_user_control_with_property_pages() {
 #[test]
 fn errors() {
     let error = |lines: &str| encode_with(&form(lines), &[]).unwrap_err();
-    let bad = |control: &str, property: &str, value: &str| FormError::BadValue {
+    let bad = |control: &str, property: &str, value: &str| FormError::Refused {
         control: control.into(),
         property: property.into(),
         value: value.into(),
@@ -673,10 +673,124 @@ fn controls_of_other_libraries_are_not_written_yet() {
     encode(&form("Begin MSComctlLib.ListView V\n End"));
 }
 
+/// A form with these client lines, encoded with or without what its window reports.
+fn client_form(lines: &str, window: bool) -> Result<Vec<u8>, FormError> {
+    let source = format!("VERSION 5.00\nBegin VB.Form F\n{lines}\nEnd\n");
+    let mut environment = environment();
+    if window {
+        environment.form_windows.push(FormWindow {
+            control: "f".to_string(),
+            left: 4,
+            top: 23,
+            width: 312,
+            height: 213,
+        });
+    }
+    encode_form(
+        &parse_frm(&source).unwrap(),
+        &identity(),
+        &environment,
+        &|_: &str| None,
+    )
+}
+
+/// The body of an empty form with this client rectangle.
+fn client_body(rectangle: [i32; 4]) -> Vec<u8> {
+    let mut client = vec![53];
+    client.extend(rectangle.into_iter().flat_map(i32::to_le_bytes));
+    let mut body = record(0, None, "F", 13, &[&SCALE[..], &client].concat());
+    body.push(4);
+    body
+}
+
 #[test]
-#[should_panic(expected = "the value a new Form has for ClientLeft")]
-fn a_form_without_a_client_area_is_not_resolved() {
-    encode("VERSION 5.00\nBegin VB.Form F\nEnd\n");
+fn a_client_area_with_a_width_and_height_starts_at_the_origin() {
+    let output = client_form("ClientWidth = 4680\nClientHeight = 3090", false).unwrap();
+    assert_eq!(body_of(&output), client_body([0, 0, 4680, 3090]));
+
+    let output = client_form(
+        "ClientTop = 345\nClientWidth = 4680\nClientHeight = 3090",
+        false,
+    )
+    .unwrap();
+    assert_eq!(body_of(&output), client_body([0, 345, 4680, 3090]));
+
+    // One pixel is enough: the edges are rounded to pixels, not the size.
+    for (lines, rectangle) in [
+        ("ClientWidth = 8\nClientHeight = 6", [0, 0, 8, 6]),
+        (
+            "ClientLeft = 7\nClientTop = 5\nClientWidth = 1\nClientHeight = 1",
+            [7, 5, 1, 1],
+        ),
+    ] {
+        let output = client_form(lines, false).unwrap();
+        assert_eq!(body_of(&output), client_body(rectangle), "{lines}");
+    }
+}
+
+#[test]
+fn a_form_without_a_client_area_takes_that_of_its_window() {
+    let window = client_body([60, 276, 4680, 2556]);
+    for lines in [
+        "",
+        "ClientLeft = 60\nClientTop = 345",
+        "ClientWidth = 4680",
+        "ClientHeight = 3090",
+        // Less than half a pixel.
+        "ClientWidth = 7\nClientHeight = 3090",
+        "ClientWidth = 4680\nClientHeight = 5",
+        "ClientWidth = -4680\nClientHeight = 3090",
+    ] {
+        let output = client_form(lines, true).unwrap();
+        assert_eq!(body_of(&output), window, "{lines}");
+        assert_eq!(
+            client_form(lines, false),
+            Err(FormError::MissingClientArea {
+                control: "F".to_string()
+            }),
+            "{lines}"
+        );
+    }
+}
+
+#[test]
+fn every_entry_has_one_number_however_many_are_given() {
+    // Fewer numbers than entries, and more.
+    for (given, stored) in [
+        (vec![" 007q"], ["7", "0", "0"]),
+        (vec!["+5", "-0", "4294967297", "9"], ["5", "0", "1"]),
+        (vec!["\t-12.5", "q1", ""], ["-12", "0", "0"]),
+    ] {
+        let data = FrxValue::ItemData {
+            items: given.iter().map(|s| s.as_bytes().to_vec()).collect(),
+            sig: 3,
+        };
+        let (file, at) = companion(&[list(&["ab", "c\0d", ""]), (data, PropKind::ItemData)]);
+        let lines = control(
+            "ComboBox",
+            "B",
+            &format!(
+                "TabIndex = 0\n List = \"F.frx\":{:04X}\n ItemData = \"F.frx\":{:04X}",
+                at[0], at[1]
+            ),
+        );
+        let mut numbers = vec![33, 3, 0, 3, 0];
+        for number in stored {
+            numbers.extend((number.len() as u16).to_le_bytes());
+            numbers.extend_from_slice(number.as_bytes());
+        }
+        // An entry ends at its first NUL.
+        let properties = [
+            &[5][..],
+            &POSITION_BYTES,
+            &[19, 0, 0, 22, 3, 0, 3, 0, 2, 0, b'a', b'b', 1, 0, b'c', 0, 0],
+            &numbers,
+        ]
+        .concat();
+        let expected = body_with(&[record(1, None, "B", 7, &properties)]);
+        let output = encode_with(&form(&lines), &file).unwrap();
+        assert_eq!(body_of(&output), expected, "{given:?}");
+    }
 }
 
 #[test]
@@ -786,7 +900,22 @@ fn tab_indexes_run_over_all_containers_in_load_order() {
 #[test]
 #[should_panic(expected = "object-valued property block DataFormat")]
 fn object_valued_blocks_are_not_written_yet() {
-    encode(&form("BeginProperty DataFormat\n EndProperty"));
+    encode(&form(&control(
+        "TextBox",
+        "T",
+        "BeginProperty DataFormat\n EndProperty",
+    )));
+}
+
+#[test]
+fn a_block_for_a_property_the_class_lacks_is_an_error() {
+    assert_eq!(
+        encode_with(&form("BeginProperty DataFormat\n EndProperty"), &[]),
+        Err(FormError::UnknownProperty {
+            control: "F".to_string(),
+            property: "DataFormat".to_string(),
+        })
+    );
 }
 
 #[test]
