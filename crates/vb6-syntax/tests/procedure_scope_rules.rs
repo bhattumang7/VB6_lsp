@@ -52,17 +52,13 @@ fn declarations_outside_a_procedure_stay_clean() {
 #[test]
 fn declarations_inside_a_procedure_are_reported_and_skipped() {
     for (decl, len) in [
-        ("Event Ev()", 5),
         ("Option Explicit", 6),
         ("DefInt A-Z", 6),
     ] {
         let src = format!("Sub S()\n{decl}\nx = 1\nEnd Sub\n");
         let p = parse(&src);
-        let mut found = p.found.clone();
-        // Class-only keywords in a standard module are reported as well.
-        found.retain(|d| d.0 == INVALID_INSIDE_PROCEDURE);
         assert_eq!(
-            found,
+            p.found,
             vec![(INVALID_INSIDE_PROCEDURE, offset_of(&src, decl, 0), len)],
             "for {decl:?}"
         );

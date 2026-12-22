@@ -21,6 +21,7 @@ use crate::frontend::ast::{
     PrintItemKind, PrintSeparator,
     NodeSpans, OnErrorKind, ProcKind, Radix, ResumeTarget, UnOpKind,
 };
+use crate::frontend::keyword_table::KEYWORD_TABLE;
 use crate::frontend::diagnostics::*;
 use crate::frontend::ordinal::converts_to_integer;
 use crate::frontend::scanner::{fold_name, OrdinalStart, Scanner, ScannerContext};
@@ -305,6 +306,11 @@ pub struct Parser<'src> {
     module_array_seen: bool,
     /// Byte offset just past the most recently consumed token.
     last_token_end: u32,
+    /// Byte offset just past the most recently consumed token that is part of a statement: no
+    /// line end, comment mark or separating colon.
+    last_text_end: u32,
+    /// Where each logical line read so far ends.
+    line_ends: Vec<u32>,
     /// `Option Base`, `Option Compare`, `Option Explicit`, `Option Private`
     /// already given.
     seen_option_base: bool,
@@ -321,9 +327,16 @@ pub struct Parser<'src> {
     /// An unclosed block has been reported in the current procedure; VB6
     /// reports only the innermost one.
     block_error_reported: bool,
-    /// Control-variable names of a `Next a, b, …` still to be matched by the
-    /// enclosing `For` blocks, with the span of each name.
-    next_carry: Vec<(Option<u32>, Span, NodeId)>,
+    /// Control variables of a `Next a, b, …` still to be matched by the
+    /// enclosing `For` blocks.
+    next_carry: Vec<NextVariable>,
+    /// The control variables of the open `For` blocks, innermost last.
+    for_variables: Vec<Option<ControlVariable>>,
+    /// The name the module gives itself, and the variables, parameters and procedures declared
+    /// so far at module level and in the current procedure.
+    own_module_name: Option<String>,
+    module_level_names: std::collections::HashSet<u32>,
+    local_names: std::collections::HashSet<u32>,
     /// A variable named `Error` is declared at module level / in the current
     /// procedure (parameters included). It shadows the `Error` statement, so a
     /// line that starts with `Error` is then an ordinary target expression.
@@ -413,13 +426,41 @@ enum Block {
     If,
     /// `If … Then` after its `Else`: only `End If` may follow.
     IfElse,
-    /// `For` / `For Each`, with the control variable's symbol when it is a plain name.
-    For(Option<u32>),
+    /// `For` / `For Each`; its control variable is the last one in `for_variables`.
+    For,
     /// `Do`; `pre_test` is true for `Do While` / `Do Until`.
     Do { pre_test: bool },
     While,
     With,
     Select,
+    /// A single-line `If` whose statement is a remark: nothing after it on the line ends it,
+    /// and nothing in the lines that follow closes it.
+    OpenLineIf,
+}
+
+/// What a control variable is a member of.
+#[derive(Clone, PartialEq)]
+enum VariableOwner {
+    /// Nothing: a plain name.
+    Plain,
+    /// The names before it, outermost first.
+    Names(Vec<u32>),
+    /// The object of the enclosing `With`, and the names between it and the variable.
+    WithObject(Vec<u32>),
+    /// Something the text alone does not tell apart from other owners.
+    Unknown,
+}
+
+/// A variable after `Next`: what it names, where it is and its node.
+type NextVariable = (Option<ControlVariable>, Span, NodeId);
+
+/// The variable a `For` or a `Next` names.
+#[derive(Clone)]
+struct ControlVariable {
+    name: u32,
+    owner: VariableOwner,
+    /// An element of an array.
+    indexed: bool,
 }
 
 /// A keyword (or keyword pair) that closes or continues a block.
@@ -436,16 +477,53 @@ enum PreambleRule {
     ReportedInstead,
 }
 
+/// The variable that the target expression `var` names, its index left aside. `None` when it
+/// names none, as the result of a call or a member written with `!`.
+fn control_variable(arena: &ExprArena, var: NodeId) -> Option<ControlVariable> {
+    let (var, indexed) = match arena.get(var) {
+        ExprNode::Call { func, .. } => (*func, true),
+        _ => (var, false),
+    };
+    match arena.get(var) {
+        ExprNode::NameRef { sym, .. } => Some(ControlVariable { name: *sym, owner: VariableOwner::Plain, indexed }),
+        ExprNode::MemberAccess { base, member, bang: false, .. } => {
+            Some(ControlVariable { name: *member, owner: variable_owner(arena, *base), indexed })
+        }
+        _ => None,
+    }
+}
+
+/// The owner a chain of names spells.
+fn variable_owner(arena: &ExprArena, base: NodeId) -> VariableOwner {
+    let mut names = Vec::new();
+    let mut at = base;
+    loop {
+        match arena.get(at) {
+            ExprNode::NameRef { sym, .. } => {
+                names.insert(0, *sym);
+                return VariableOwner::Names(names);
+            }
+            ExprNode::WithContext => return VariableOwner::WithObject(names),
+            ExprNode::MemberAccess { base, member, bang: false, .. } => {
+                names.insert(0, *member);
+                at = *base;
+            }
+            _ => return VariableOwner::Unknown,
+        }
+    }
+}
+
 /// Whether `term` ends the body of the open block `top`.
 fn block_closed_by(top: Block, term: Term) -> bool {
     match top {
         Block::If => matches!(term, Term::Else | Term::ElseIf | Term::EndIf),
         Block::IfElse => term == Term::EndIf,
-        Block::For(_) => term == Term::Next,
+        Block::For => term == Term::Next,
         Block::Do { .. } => term == Term::Loop,
         Block::While => term == Term::Wend,
         Block::With => term == Term::EndWith,
         Block::Select => matches!(term, Term::Case | Term::EndSelect),
+        Block::OpenLineIf => false,
     }
 }
 
@@ -585,6 +663,8 @@ impl<'src> Parser<'src> {
             value_owner_params: false,
             module_array_seen: false,
             last_token_end: 0,
+            last_text_end: 0,
+            line_ends: Vec::new(),
             seen_option_base: false,
             seen_option_compare: false,
             seen_option_explicit: false,
@@ -595,6 +675,10 @@ impl<'src> Parser<'src> {
             proc_kind: None,
             block_error_reported: false,
             next_carry: Vec::new(),
+            for_variables: Vec::new(),
+            own_module_name: None,
+            module_level_names: std::collections::HashSet::new(),
+            local_names: std::collections::HashSet::new(),
             error_var_module: false,
             error_var_local: false,
             module_kind: ModuleKind::Standard,
@@ -688,6 +772,9 @@ impl<'src> Parser<'src> {
         self.line_started = tok.kind != TokenKind::Eol;
         self.last_consumed = tok.kind.clone();
         self.last_token_end = tok.span.start + tok.span.len;
+        if !tok.is_stmt_end() && tok.kind != TokenKind::Kw(Kw::Colon) {
+            self.last_text_end = self.last_token_end;
+        }
         match tok.kind {
             TokenKind::Kw(Kw::Colon) => {
                 self.after_colon = true;
@@ -822,9 +909,7 @@ impl<'src> Parser<'src> {
         if tok.kind != TokenKind::Ident {
             return;
         }
-        let too_long =
-            tok.sym.is_some_and(|id| self.scanner.sym_name(id as u32).chars().count() > MAX_IDENTIFIER_LEN);
-        if too_long {
+        if self.scanner.is_long_name(tok.span.start) {
             self.diagnostics.push(ERR_IDENTIFIER_TOO_LONG, tok.span);
         }
     }
@@ -873,6 +958,7 @@ impl<'src> Parser<'src> {
                 self.after_line_cont = Some(next);
             }
             if tok.kind == TokenKind::Eol {
+                self.line_ends.push(tok.span.start);
                 self.line_continuations = self.continuations;
                 self.continuations = 0;
             }
@@ -1505,9 +1591,13 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Remember that a variable called `Error` is declared (see
-    /// `error_var_module`).
+    /// Remember that a variable, a parameter or a procedure is declared; one called `Error`
+    /// also changes how a line is read (see `error_var_module`).
     fn note_declared_name(&mut self, name: &Token, module_level: bool) {
+        if let Some(sym) = name.sym {
+            let names = if module_level { &mut self.module_level_names } else { &mut self.local_names };
+            names.insert(sym as u32);
+        }
         let is_error = name
             .sym
             .is_some_and(|s| self.scanner.sym_name(s as u32).eq_ignore_ascii_case("error"));
@@ -1560,7 +1650,7 @@ impl<'src> Parser<'src> {
             return true;
         }
         let Some(top) = self.blocks.last().copied() else { return false };
-        if matches!(top, Block::For(_)) && !self.next_carry.is_empty() {
+        if top == Block::For && !self.next_carry.is_empty() {
             return true;
         }
         self.terminator().is_some_and(|t| block_closed_by(top, t))
@@ -1650,11 +1740,42 @@ impl<'src> Parser<'src> {
             return false;
         }
         let kind = |i: usize| toks.get(i).map(|t| &t.kind);
-        match kind(at) {
+        let begins_procedure = match kind(at) {
             Some(TokenKind::Kw(Kw::Sub | Kw::Function)) => true,
             Some(TokenKind::Kw(Kw::Property)) => matches!(kind(at + 1), Some(TokenKind::Kw(Kw::Get | Kw::Let | Kw::Set))),
             _ => false,
-        }
+        };
+        begins_procedure && self.declaration_errors().iter().all(|code| !is_syntax_error(*code))
+    }
+
+    /// Whether the rest of the line reads as a declaration of a module of this kind. One that
+    /// does not is a line with a syntax error, whatever it begins with.
+    fn reads_as_declaration(&mut self) -> bool {
+        self.declaration_errors().iter().all(|code| !is_syntax_error(*code) && *code != ERR_OBJECT_MODULE_ONLY)
+    }
+
+    /// The codes of the errors in the rest of the line when it is read as a declaration of the
+    /// module.
+    fn declaration_errors(&mut self) -> Vec<u32> {
+        let toks = self.line_tokens();
+        let (Some(first), Some(last)) = (toks.first(), toks.last()) else { return Vec::new() };
+        let (from, to) = (first.span.start as usize, (last.span.start as usize).min(self.src.len()));
+        let kind = self.module_kind;
+        let Some(text) = self.src.get(from..to) else { return Vec::new() };
+        let mut line = Parser::with_module_kind(self.scanner.context(), text, kind);
+        line.parse_module(&mut ExprArena::new());
+        line.diagnostics.items().iter().map(|d| d.code).collect()
+    }
+
+    /// The end of the last line of the text, which is where a block that the text leaves open is
+    /// reported. A line break at the end of the text belongs to that line.
+    fn end_of_last_line(&self) -> Span {
+        let break_len = if self.src.ends_with(b"\r\n") {
+            2
+        } else {
+            usize::from(self.src.ends_with(b"\n") || self.src.ends_with(b"\r"))
+        };
+        Span { start: (self.src.len() - break_len) as u32, len: 0 }
     }
 
     /// The end of the line before the one that holds the next token.
@@ -1715,6 +1836,7 @@ impl<'src> Parser<'src> {
         }
         self.check_declarations(arena, &nodes);
         self.diagnostics.merge_directive_pass();
+        self.diagnostics.keep_first_syntax_error_of_lines(&self.line_ends);
         nodes
     }
 
@@ -1756,14 +1878,17 @@ impl<'src> Parser<'src> {
         let late_declaration = if self.procedure_seen && self.starts_module_declaration() && trailing_attribute.is_none() {
             self.eol_watch = true;
             self.first_eol_start = u32::MAX;
-            Some((self.diagnostics.len(), self.current_span()))
+            // An event source is refused for its attribute before it is refused for its place.
+            let event_source = self.module_kind != ModuleKind::Standard && self.peek2().kind == TokenKind::Kw(Kw::WithEvents);
+            let code = if event_source { ERR_INVALID_ATTRIBUTE_IN_PROCEDURE } else { ERR_AFTER_END_OF_PROCEDURE };
+            Some((self.diagnostics.len(), self.current_span(), code))
         } else {
             None
         };
 
         let line_taken = self.parse_module_member(arena, nodes);
-        if let Some((mark, span)) = late_declaration {
-            self.finish_late_declaration(mark, span);
+        if let Some((mark, span, code)) = late_declaration {
+            self.finish_late_declaration(mark, span, code);
         }
         if trailing_attribute.is_some() && !line_taken {
             nodes.truncate(head_mark);
@@ -1792,8 +1917,9 @@ impl<'src> Parser<'src> {
         false
     }
 
-    /// Settles the diagnostics of a declaration that stands after the end of a procedure.
-    fn finish_late_declaration(&mut self, mark: usize, span: Span) {
+    /// Settles the diagnostics of a declaration that stands after the end of a procedure; one
+    /// that reads is reported as `code`.
+    fn finish_late_declaration(&mut self, mark: usize, span: Span, code: u32) {
         self.eol_watch = false;
         // A declaration line that does not read is reported as it is; one that reads
         // is text after the procedure's end (errors inside a block it opens count
@@ -1806,7 +1932,7 @@ impl<'src> Parser<'src> {
             Some(i) => self.diagnostics.keep_one_from(mark, mark + i),
             None => {
                 self.diagnostics.truncate(mark);
-                self.diagnostics.push(ERR_AFTER_END_OF_PROCEDURE, span);
+                self.diagnostics.push(code, span);
             }
         }
     }
@@ -1906,8 +2032,7 @@ impl<'src> Parser<'src> {
         if block_word(&first) {
             return true;
         }
-        matches!(first, TokenKind::Kw(Kw::Public | Kw::Private | Kw::Friend | Kw::Global | Kw::Static))
-            && block_word(&self.peek2().kind.clone())
+        self.word_after_access().is_some_and(|word| block_word(&word))
     }
 
     /// True when the line begins with `Event` or `Implements`, with or without an access word.
@@ -2135,10 +2260,23 @@ impl<'src> Parser<'src> {
         if is_decl_word(&first) {
             return true;
         }
-        matches!(
-            first,
-            TokenKind::Kw(Kw::Public) | TokenKind::Kw(Kw::Private) | TokenKind::Kw(Kw::Friend) | TokenKind::Kw(Kw::Global) | TokenKind::Kw(Kw::Static)
-        ) && is_decl_word(&self.peek2().kind.clone())
+        self.word_after_access().is_some_and(|word| is_decl_word(&word))
+    }
+
+    /// What follows the access word at the next token. `Static` and another access word may
+    /// stand together, in either order.
+    fn word_after_access(&mut self) -> Option<TokenKind> {
+        let access = |k: &TokenKind| matches!(k, TokenKind::Kw(Kw::Public | Kw::Private | Kw::Friend | Kw::Global));
+        let is_static = |k: &TokenKind| *k == TokenKind::Kw(Kw::Static);
+        let first = self.peek().kind.clone();
+        if !access(&first) && !is_static(&first) {
+            return None;
+        }
+        let second = self.peek2().kind.clone();
+        if (is_static(&first) && access(&second)) || (access(&first) && is_static(&second)) {
+            return self.line_tokens().get(2).map(|t| t.kind.clone());
+        }
+        Some(second)
     }
 
     /// An executable statement outside any procedure: report it once, at its
@@ -2306,7 +2444,8 @@ impl<'src> Parser<'src> {
 
     /// Recover from an unexpected token at module level — skip to next line.
     fn recover_module_unexpected(&mut self) {
-        self.push_expected(self.statement_start());
+        let what = self.statement_start_here();
+        self.push_expected(what);
         // `skip_to_stmt_end` halts *at* a statement terminator
         // (Eol/Eof/Apos/Rem) without consuming it. If the offending
         // token already is one (e.g. a stray comment), nothing is
@@ -2682,11 +2821,28 @@ impl<'src> Parser<'src> {
 
     // ── Statement dispatch ────────────────────────────────────────────────────
 
-    /// Dispatches to the appropriate sub-parser based on the current token.
-    /// Returns `None` on a pure blank/comment line.
+    /// Reads one statement and records where it stands: from its first word to its last, the
+    /// lines of a block and its closing words included. Returns `None` on a pure blank/comment
+    /// line.
     pub fn parse_stmt(&mut self, arena: &mut ExprArena) -> Option<NodeId> {
         // Skip statement ends
         while self.eat(TokenKind::Eol) {}
+        let start = self.current_span().start;
+        let statement = self.parse_stmt_at(arena)?;
+        self.set_text_span(statement, start);
+        Some(statement)
+    }
+
+    /// Records that the text of `node` runs from `start` to the last word read, unless the node
+    /// already says where it is.
+    fn set_text_span(&mut self, node: NodeId, start: u32) {
+        if self.node_spans.get(node) == Span::DUMMY {
+            self.set_span(node, Span { start, len: self.last_text_end.saturating_sub(start) });
+        }
+    }
+
+    /// Dispatches to the appropriate sub-parser based on the current token.
+    fn parse_stmt_at(&mut self, arena: &mut ExprArena) -> Option<NodeId> {
         if self.peek().kind == TokenKind::Eof { return None; }
         if self.read_statement_word() {
             return None;
@@ -2844,6 +3000,15 @@ impl<'src> Parser<'src> {
         }
     }
 
+    /// What may stand where the current token begins a statement it cannot begin. The word of a
+    /// built-in function is taken for a name that is wrong.
+    fn statement_start_here(&mut self) -> &'static str {
+        match self.peek().kind {
+            TokenKind::Kw(kw) if KEYWORD_TABLE[kw.token_id() as usize].is_function() => "identifier",
+            _ => self.statement_start(),
+        }
+    }
+
     /// Reports that `what` was expected at the current token.
     fn push_expected(&mut self, what: &'static str) {
         let span = self.current_span();
@@ -2891,10 +3056,24 @@ impl<'src> Parser<'src> {
         match kw {
             // Variable / constant declarations
             // An access word has no place in a procedure body.
+            Kw::Public | Kw::Private | Kw::Global | Kw::Sub | Kw::Function | Kw::Property | Kw::Declare | Kw::Event
+            | Kw::Option | Kw::Type | Kw::Enum | Kw::DefBool | Kw::DefByte | Kw::DefCur | Kw::DefDate | Kw::DefDbl
+            | Kw::DefInt | Kw::DefLng | Kw::DefObj | Kw::DefSng | Kw::DefStr | Kw::DefVar
+                if self.in_procedure && !(kw == Kw::Property
+                    && matches!(self.peek2().kind, TokenKind::Kw(Kw::Eq | Kw::Dot | Kw::Bang)))
+                    && !self.reads_as_declaration() =>
+            {
+                self.error_and_skip_line(ERR_SYNTAX_ERROR);
+                None
+            }
             Kw::Public | Kw::Private | Kw::Global => {
                 // An access word used as a name (`Global.Print`), or alone, is no declaration.
+                let standard = self.module_kind == ModuleKind::Standard;
                 let code = match self.peek2().kind {
-                    TokenKind::Kw(Kw::Dot | Kw::Bang | Kw::WithEvents) => ERR_SYNTAX_ERROR,
+                    TokenKind::Kw(Kw::Dot | Kw::Bang) => ERR_SYNTAX_ERROR,
+                    // An object module knows no `Global`.
+                    _ if kw == Kw::Global && !standard => ERR_SYNTAX_ERROR,
+                    TokenKind::Kw(Kw::WithEvents) if standard => ERR_SYNTAX_ERROR,
                     TokenKind::Kw(Kw::Enum | Kw::Type | Kw::Event) => ERR_INVALID_IN_PROCEDURE,
                     TokenKind::Kw(Kw::Declare) => ERR_AFTER_END_OF_PROCEDURE,
                     _ => ERR_INVALID_ATTRIBUTE_IN_PROCEDURE,
@@ -3092,7 +3271,8 @@ impl<'src> Parser<'src> {
                 if self.in_procedure {
                     self.error_and_skip_line(ERR_SYNTAX_ERROR);
                 } else {
-                    self.expected_and_skip_line(self.statement_start());
+                    let what = self.statement_start_here();
+                    self.expected_and_skip_line(what);
                 }
                 None
             }
@@ -3604,9 +3784,12 @@ impl<'src> Parser<'src> {
             self.const_items_cost = Some(0);
         }
         let item_span = self.current_span();
+        let reported = self.diagnostics.len();
         let with_events = self.parse_with_events_prefix(is_const);
         let name = self.expect_decl_name();
-        self.note_declared_name(&name, !self.in_procedure);
+        if !self.reserved_names_allowed {
+            self.note_declared_name(&name, !self.in_procedure);
+        }
         let name_id = name.sym.map(|s| s as u32).unwrap_or(0);
         self.reject_const_brackets(is_const);
         if with_events && self.peek().kind == TokenKind::Kw(Kw::LParen) {
@@ -3653,6 +3836,12 @@ impl<'src> Parser<'src> {
             let typed = type_node.is_some();
             self.parse_const_value(arena, value_required, typed, item_span)
         } } else { None };
+        if with_events && self.in_procedure && self.diagnostics.len() == reported {
+            // Among the declarations of a procedure the word is an attribute that does not
+            // belong there; where it has no meaning at all it is a syntax error.
+            let unknown = is_static || self.module_kind == ModuleKind::Standard;
+            self.diagnostics.push(if unknown { ERR_SYNTAX_ERROR } else { ERR_INVALID_ATTRIBUTE_IN_PROCEDURE }, item_span);
+        }
         let id = arena.alloc(ExprNode::DimItem { name: name_id, is_const, is_static, is_new, with_events, bounds, type_node, init });
         self.set_span(id, name.span);
         id
@@ -3684,10 +3873,8 @@ impl<'src> Parser<'src> {
             && self.peek().kind == TokenKind::Kw(Kw::WithEvents)
             && !matches!(self.peek2().kind, TokenKind::Kw(Kw::As) | TokenKind::Kw(Kw::LParen));
         if with_events {
-            self.reject_in_standard_module();
-            if self.in_procedure {
-                let span = self.current_span();
-                self.diagnostics.push(ERR_INVALID_IN_PROCEDURE, span);
+            if !self.in_procedure {
+                self.reject_in_standard_module();
             }
             self.advance();
         }
@@ -3958,7 +4145,7 @@ impl<'src> Parser<'src> {
             self.reject_reserved_word();
         }
         let var   = self.parse_target_expr(arena);
-        let var_sym = self.for_variable(arena, var, var_span);
+        let control = self.for_variable(arena, var, var_span);
         self.expect(TokenKind::Kw(Kw::Eq), ERR_EXPECTED_EQ);
         let start = self.parse_expr(arena, 0);
         self.expect(TokenKind::Kw(Kw::To), ERR_EXPECTED_TO);
@@ -3982,10 +4169,7 @@ impl<'src> Parser<'src> {
             let body = self.parse_block(arena);
             return arena.alloc(ExprNode::For { var, start, end, step, body, next_var: None });
         }
-        self.blocks.push(Block::For(var_sym));
-        let body = self.parse_block(arena);
-        let next_var = self.finish_next(arena);
-        self.blocks.pop();
+        let (body, next_var) = self.parse_for_body(arena, control);
         arena.alloc(ExprNode::For { var, start, end, step, body, next_var })
     }
 
@@ -3995,7 +4179,7 @@ impl<'src> Parser<'src> {
             self.reject_reserved_word();
         }
         let var = self.parse_target_expr(arena);
-        let var_sym = self.for_variable(arena, var, var_span);
+        let control = self.for_variable(arena, var, var_span);
         self.expect(TokenKind::Kw(Kw::In), ERR_EXPECTED_IN);
         // The collection is a target expression: a name or a chain of members, indexes and calls.
         let collection = self.parse_target_expr(arena);
@@ -4004,31 +4188,71 @@ impl<'src> Parser<'src> {
             let body = self.parse_block(arena);
             return arena.alloc(ExprNode::ForEach { var, collection, body, next_var: None });
         }
-        self.blocks.push(Block::For(var_sym));
-        let body = self.parse_block(arena);
-        let next_var = self.finish_next(arena);
-        self.blocks.pop();
+        let (body, next_var) = self.parse_for_body(arena, control);
         arena.alloc(ExprNode::ForEach { var, collection, body, next_var })
     }
 
-    /// The symbol of a `For` control variable written as a plain name; reports
-    /// a variable already controlling an enclosing `For`.
-    fn for_variable(&mut self, arena: &ExprArena, var: NodeId, span: Span) -> Option<u32> {
-        let ExprNode::NameRef { sym, .. } = arena.get(var) else { return None };
-        let sym = *sym;
-        if self.blocks.contains(&Block::For(Some(sym))) {
+    /// The body of a `For` whose control variable is `control`, and the variable of its `Next`.
+    fn parse_for_body(&mut self, arena: &mut ExprArena, control: Option<ControlVariable>) -> (NodeId, Option<NodeId>) {
+        self.blocks.push(Block::For);
+        self.for_variables.push(control);
+        let body = self.parse_block(arena);
+        let next_var = self.finish_next(arena);
+        self.for_variables.pop();
+        self.blocks.pop();
+        (body, next_var)
+    }
+
+    /// The control variable of a `For`; reports a variable already controlling an enclosing
+    /// `For`.
+    fn for_variable(&mut self, arena: &ExprArena, var: NodeId, span: Span) -> Option<ControlVariable> {
+        let control = control_variable(arena, var)?;
+        if self.for_variables.iter().flatten().any(|open| self.same_variable(open, &control) == Some(true)) {
             self.diagnostics.push(ERR_FOR_VARIABLE_IN_USE, span);
         }
-        Some(sym)
+        Some(control)
+    }
+
+    /// Whether the variable of a `For` and another one are the same, as far as the text of the
+    /// module tells: `None` when that depends on what the names stand for elsewhere.
+    fn same_variable(&self, control: &ControlVariable, other: &ControlVariable) -> Option<bool> {
+        use VariableOwner::*;
+        if control.name != other.name {
+            return Some(false);
+        }
+        if other.indexed && !control.indexed {
+            return Some(false);
+        }
+        let same = match (&control.owner, &other.owner) {
+            (Unknown, _) | (_, Unknown) => return None,
+            (a, b) if a == b => true,
+            (Plain, WithObject(_)) | (WithObject(_), Plain) => return Some(false),
+            (Plain, Names(owner)) | (Names(owner), Plain) => self.names_own_variable(control.name, owner)?,
+            _ => return None,
+        };
+        // An array and an element of it: which of them is meant is not for the text to say.
+        (!same || control.indexed == other.indexed).then_some(same)
+    }
+
+    /// Whether `owner.name` is the variable that `name` alone is: it is when `owner` is this
+    /// module and the procedure declares no variable of that name.
+    fn names_own_variable(&self, name: u32, owner: &[u32]) -> Option<bool> {
+        let declared = |sym: &u32| self.local_names.contains(sym) || self.module_level_names.contains(sym);
+        let (module, project) = owner.split_last()?;
+        if self.local_names.contains(&name) || declared(project.first().unwrap_or(module)) {
+            return Some(false);
+        }
+        let own = self.own_module_name.as_deref().is_some_and(|own| self.scanner.sym_name(*module).eq_ignore_ascii_case(own));
+        (own && project.len() < 2 && self.module_kind == ModuleKind::Standard).then_some(true)
     }
 
     /// End of a `For` body: `Next [var [, var]…]`, or a variable carried over
     /// from an inner `Next a, b`. Names are matched innermost loop first.
     fn finish_next(&mut self, arena: &mut ExprArena) -> Option<NodeId> {
         if !self.next_carry.is_empty() {
-            let (name, span, node) = self.next_carry.remove(0);
-            self.check_next_variable(name, span);
-            return Some(node);
+            let next = self.next_carry.remove(0);
+            self.check_next_variable(&next);
+            return Some(next.2);
         }
         if self.peek().kind != TokenKind::Kw(Kw::Next) {
             self.report_unclosed(ERR_FOR_WITHOUT_NEXT);
@@ -4045,22 +4269,17 @@ impl<'src> Parser<'src> {
         self.close_next_names(names)
     }
 
-    /// The variables after `Next`: each with its symbol (when it is a plain name), its span and
-    /// its node.
-    fn parse_next_variables(&mut self, arena: &mut ExprArena) -> Vec<(Option<u32>, Span, NodeId)> {
-        let mut names: Vec<(Option<u32>, Span, NodeId)> = Vec::new();
+    /// The variables after `Next`.
+    fn parse_next_variables(&mut self, arena: &mut ExprArena) -> Vec<NextVariable> {
+        let mut names: Vec<NextVariable> = Vec::new();
         while !self.peek().is_stmt_end() {
             if matches!(self.peek().kind, TokenKind::Kw(Kw::Rem) | TokenKind::Kw(Kw::Colon) | TokenKind::Kw(Kw::Else)) {
                 break;
             }
-            // Each variable is a target expression; only a plain name can be a control variable.
+            // Each variable is a target expression.
             let span = self.current_span();
             let var = self.parse_target_expr(arena);
-            let name = match arena.get(var) {
-                ExprNode::NameRef { sym, .. } => Some(*sym),
-                _ => None,
-            };
-            names.push((name, span, var));
+            names.push((control_variable(arena, var), span, var));
             if !self.eat(TokenKind::Kw(Kw::Comma)) { break; }
             if self.peek().is_stmt_end() {
                 // A comma needs another variable after it.
@@ -4073,30 +4292,35 @@ impl<'src> Parser<'src> {
 
     /// The first name closes this loop; each further name closes the next enclosing `For`,
     /// provided the `For` blocks are directly nested. Returns the node of the first name.
-    fn close_next_names(&mut self, names: Vec<(Option<u32>, Span, NodeId)>) -> Option<NodeId> {
-        let directly_nested = self.blocks.iter().rev().take_while(|b| matches!(b, Block::For(_))).count();
+    fn close_next_names(&mut self, names: Vec<NextVariable>) -> Option<NodeId> {
+        let directly_nested = self.blocks.iter().rev().take_while(|b| **b == Block::For).count();
         let mut names = names.into_iter();
         let mut mine = None;
-        if let Some((name, span, node)) = names.next() {
-            self.check_next_variable(name, span);
-            mine = Some(node);
+        if let Some(next) = names.next() {
+            self.check_next_variable(&next);
+            mine = Some(next.2);
         }
-        for (i, (name, span, node)) in names.enumerate() {
+        for (i, next) in names.enumerate() {
             if i + 1 < directly_nested {
-                self.next_carry.push((name, span, node));
+                self.next_carry.push(next);
             } else {
-                self.diagnostics.push(ERR_NEXT_WITHOUT_FOR, span);
+                self.diagnostics.push(ERR_NEXT_WITHOUT_FOR, next.1);
             }
         }
         mine
     }
 
-    /// A name after `Next` must be the control variable of the loop it closes.
-    fn check_next_variable(&mut self, name: Option<u32>, span: Span) {
-        if let Some(Block::For(Some(var))) = self.blocks.last().copied() {
-            if name != Some(var) {
-                self.diagnostics.push(ERR_INVALID_NEXT_VARIABLE, span);
-            }
+    /// What follows `Next` must be the control variable of the loop it closes: a variable, and
+    /// not another one.
+    fn check_next_variable(&mut self, next: &NextVariable) {
+        let (Some(control), true) = (self.for_variables.last(), self.blocks.last() == Some(&Block::For)) else { return };
+        let wrong = match (control, &next.0) {
+            (_, None) => true,
+            (None, Some(_)) => false,
+            (Some(control), Some(next)) => self.same_variable(control, next) == Some(false),
+        };
+        if wrong {
+            self.diagnostics.push(ERR_INVALID_NEXT_VARIABLE, next.1);
         }
     }
 
@@ -4210,6 +4434,9 @@ impl<'src> Parser<'src> {
         if has_then {
             self.expect(TokenKind::Kw(Kw::Then), ERR_EXPECTED_THEN);
             self.check_statement_after_then();
+            if self.peek().kind == TokenKind::Kw(Kw::Rem) {
+                return self.parse_open_line_if(arena, cond);
+            }
         }
         // Single-line If: a `Then` followed immediately by a statement (not Eol),
         // or the legacy `GoTo` form.
@@ -4219,16 +4446,29 @@ impl<'src> Parser<'src> {
         self.parse_block_if(arena, cond, if_span, not_first_on_line)
     }
 
-    /// What follows `Then`: a `Dim` cannot be the statement after it, and a comment cannot
-    /// stand in for the statement.
+    /// `If … Then Rem …`: a remark is no statement, so the single-line `If` is left without one
+    /// and stays open to the end of the procedure, which reports it.
+    fn parse_open_line_if(&mut self, arena: &mut ExprArena, cond: NodeId) -> NodeId {
+        self.advance(); // Rem
+        self.end_stmt();
+        let was_inline = std::mem::replace(&mut self.in_inline_if, false);
+        let was_pending = std::mem::replace(&mut self.inline_else_pending, 0);
+        self.blocks.push(Block::OpenLineIf);
+        let then_body = self.parse_block(arena);
+        if !self.line_scan {
+            self.report_unclosed(ERR_SYNTAX_ERROR);
+        }
+        self.blocks.pop();
+        self.in_inline_if = was_inline;
+        self.inline_else_pending = was_pending;
+        arena.alloc(ExprNode::If { cond, then_body, else_body: None })
+    }
+
+    /// What follows `Then`: a `Dim` cannot be the statement after it.
     fn check_statement_after_then(&mut self) {
         if self.peek().kind == TokenKind::Kw(Kw::Dim) {
             let span = self.current_span();
             self.report_expected(span, "statement");
-        }
-        if self.peek().kind == TokenKind::Kw(Kw::Rem) {
-            let span = self.current_span();
-            self.diagnostics.push(ERR_SYNTAX_ERROR, span);
         }
     }
 
@@ -4423,8 +4663,11 @@ impl<'src> Parser<'src> {
             }
             arena.alloc(ExprNode::Block { stmts })
         };
+        let end = self.last_text_end;
         let else_body = self.parse_else_clause(arena);
-        arena.alloc(ExprNode::If { cond, then_body, else_body })
+        let clause = arena.alloc(ExprNode::If { cond, then_body, else_body });
+        self.set_span(clause, Span { start: elseif_span.start, len: end.saturating_sub(elseif_span.start) });
+        clause
     }
 
     /// Parses a Select Case statement.
@@ -4470,6 +4713,7 @@ impl<'src> Parser<'src> {
                     self.diagnostics.push(ERR_CASE_WITHOUT_SELECT, case_span);
                 }
                 let clause = self.parse_case_clause(arena);
+                self.set_text_span(clause, case_span.start);
                 *seen_else |= matches!(arena.get(clause), ExprNode::CaseElse { .. });
                 cases.push(clause);
                 true
@@ -4690,7 +4934,7 @@ impl<'src> Parser<'src> {
         }
         let (ok, code) = match kind {
             ExitKind::For => (
-                self.blocks.iter().any(|b| matches!(b, Block::For(_))),
+                self.blocks.contains(&Block::For),
                 ERR_EXIT_FOR_OUTSIDE_FOR,
             ),
             ExitKind::Do => (
@@ -6199,7 +6443,9 @@ impl<'src> Parser<'src> {
         self.advance(); // consume Sub / Function
         self.module_decl_seen = true;
         self.error_var_local = false;
+        self.local_names.clear();
         let name = self.expect_decl_name();
+        self.local_names.extend(name.sym.map(|sym| sym as u32));
         // Parameter list
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
             let p = self.parse_param_list(arena);
@@ -6275,15 +6521,7 @@ impl<'src> Parser<'src> {
         };
         let end_span = self.current_span();
         if self.peek().kind == TokenKind::Eof {
-            // The procedure ends with the last line of the text: that line is where its
-            // missing `End` is reported, the line the final line break ends included.
-            let end = self.src.len();
-            let break_len = if self.src.ends_with(b"\r\n") {
-                2
-            } else {
-                usize::from(self.src.ends_with(b"\n") || self.src.ends_with(b"\r"))
-            };
-            let at = Span { start: (end - break_len) as u32, len: 0 };
+            let at = self.end_of_last_line();
             self.diagnostics.push(expected_code, at);
             return body;
         }
@@ -6298,13 +6536,14 @@ impl<'src> Parser<'src> {
         let closes = self.peek().kind == TokenKind::Kw(closer)
             || (kind == ProcKind::PropGet
                 && matches!(self.peek().kind, TokenKind::Kw(Kw::Sub | Kw::Function | Kw::Property)));
-        if !closes {
+        self.advance(); // Sub / Function / Property
+        let after_colon = self.peek().kind == TokenKind::Kw(Kw::Colon) && self.peek2().kind == TokenKind::Kw(Kw::Rem);
+        if !closes && (self.peek().is_stmt_end() || after_colon) {
             self.diagnostics.push(expected_code, end_span);
         }
-        self.advance(); // Sub / Function / Property
         if self.peek().is_stmt_end() {
             self.eat_eol();
-        } else if self.peek().kind == TokenKind::Kw(Kw::Colon) && self.peek2().kind == TokenKind::Kw(Kw::Rem) {
+        } else if after_colon {
             // After a colon a remark is a statement, not a comment on the closing line.
             self.advance();
             self.error_and_skip_line(ERR_AFTER_END_OF_PROCEDURE);
@@ -6324,12 +6563,21 @@ impl<'src> Parser<'src> {
         self.labels_defined.push(label);
     }
 
-    /// Every label a jump names must be defined in the same procedure.
+    /// Every label a jump names must be defined in the same procedure. The label met last is
+    /// reported first.
     fn report_undefined_labels(&mut self) {
+        let mut undefined: Vec<(LabelRef, Vec<Span>)> = Vec::new();
         for (target, span) in std::mem::take(&mut self.label_refs) {
-            if !self.labels_defined.contains(&target) {
-                self.diagnostics.push(ERR_LABEL_NOT_DEFINED, span);
+            if self.labels_defined.contains(&target) {
+                continue;
             }
+            match undefined.iter_mut().find(|(label, _)| *label == target) {
+                Some((_, spans)) => spans.push(span),
+                None => undefined.push((target, vec![span])),
+            }
+        }
+        for span in undefined.into_iter().rev().flat_map(|(_, spans)| spans) {
+            self.diagnostics.push(ERR_LABEL_NOT_DEFINED, span);
         }
         self.labels_defined.clear();
     }
@@ -6339,6 +6587,7 @@ impl<'src> Parser<'src> {
         self.advance(); // consume Property
         self.module_decl_seen = true;
         self.error_var_local = false;
+        self.local_names.clear();
         let kind = match self.peek().kind {
             TokenKind::Kw(Kw::Get) => { self.advance(); ProcKind::PropGet }
             TokenKind::Kw(Kw::Let) => { self.advance(); ProcKind::PropLet }
@@ -6349,6 +6598,7 @@ impl<'src> Parser<'src> {
             }
         };
         let name = self.expect_decl_name();
+        self.local_names.extend(name.sym.map(|sym| sym as u32));
         let name_id = name.sym.map(|s| s as u32).unwrap_or(0);
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
             self.value_owner_params = kind != ProcKind::PropGet;
@@ -7013,7 +7263,7 @@ impl<'src> Parser<'src> {
             }
             TokenKind::Eof => {
                 // The file ended inside the block.
-                let span = self.current_span();
+                let span = self.end_of_last_line();
                 self.diagnostics.push(ERR_STATEMENT_IN_TYPE, span);
                 false
             }
@@ -7148,7 +7398,7 @@ impl<'src> Parser<'src> {
             }
             TokenKind::Eof => {
                 // The file ended inside the block.
-                let span = self.current_span();
+                let span = self.end_of_last_line();
                 self.diagnostics.push(ERR_INVALID_IN_ENUM, span);
                 return false;
             }
@@ -7931,8 +8181,6 @@ impl<'src> Parser<'src> {
 // 0x9c70 = 40048 "Syntax error"
 //
 // 0xdee1 = 57057 "Only valid in object module"
-/// Longest identifier, in bytes.
-const MAX_IDENTIFIER_LEN: usize = 255;
 /// Most `#If` blocks that may be open at once.
 const MAX_CC_NESTING: usize = 4079;
 /// Most dimensions an array declaration may list.

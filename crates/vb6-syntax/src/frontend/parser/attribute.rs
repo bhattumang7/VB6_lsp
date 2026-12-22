@@ -419,6 +419,11 @@ impl<'src> Parser<'src> {
                 {
                     self.class_exposed = true;
                 }
+                if target.is_none() && toks[word].kind == TokenKind::Kw(Kw::VbName) {
+                    if let Some(ExprNode::Literal { lit: AstLit::Str(own) }) = values.first().map(|v| arena.get(*v)) {
+                        self.own_module_name = Some(own.to_string());
+                    }
+                }
                 let id = arena.alloc(ExprNode::Attribute { target, name, values });
                 self.set_span(id, value_span);
                 id

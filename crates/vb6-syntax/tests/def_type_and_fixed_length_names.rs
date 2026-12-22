@@ -36,5 +36,5 @@ fn fixed_length_may_not_be_a_reserved_word() {
 fn new_object_in_a_parameter_names_no_class() {
     let text = "Property Set P(v As New Object)\nEnd Property\n";
     let p = parse(text);
-    assert!(p.found.iter().any(|d| d.0 == 0x9c6f && d.1 == offset_of(text, "Object", 0)), "{:?}", p.found);
+    assert_eq!(p.found, vec![(0x9c6f, offset_of(text, "New", 0), 3)]);
 }

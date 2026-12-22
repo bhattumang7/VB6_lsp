@@ -17,6 +17,7 @@
 
 use std::collections::HashMap;
 
+use super::double_byte::CodePage;
 use super::keyword_table::KEYWORD_TABLE;
 use super::line_reader::{self, LineLimits, ReadProblem};
 use super::token::{Kw, Lit, NumberFailure, Span, Token, TokenKind, TypeSuffix};
@@ -24,6 +25,9 @@ use super::token::{Kw, Lit, NumberFailure, Span, Token, TokenKind, TypeSuffix};
 /// `E_OUTOFMEMORY` — returned by `intern_keywords` when a symbol can't be
 /// allocated (`0x8007000e`).
 pub const E_OUTOFMEMORY: u32 = 0x8007_000e;
+
+/// Most characters of a name.
+pub const MAX_IDENTIFIER_LEN: usize = 255;
 
 /// Index of a [`Symbol`] within a [`ScannerContext`]'s symbol arena.
 pub type SymId = usize;
@@ -958,6 +962,10 @@ pub struct Scanner<'a> {
     tok_buf: String,
     /// The token returned last was a `.` or `!` that introduces a member name.
     after_member_operator: bool,
+    /// The name read last is longer than a name may be.
+    name_too_long: bool,
+    /// Where the names that are too long start in the source.
+    long_names: Vec<u32>,
 }
 
 impl<'a> Scanner<'a> {
@@ -1018,6 +1026,16 @@ impl<'a> Scanner<'a> {
         self.read_problem = self.limits.problem(header_end);
     }
 
+    /// The context the scanner works in.
+    pub fn context(&mut self) -> &mut ScannerContext {
+        &mut *self.ctx
+    }
+
+    /// Whether the name that starts at `offset` in the source is longer than a name may be.
+    pub fn is_long_name(&self, offset: u32) -> bool {
+        self.long_names.contains(&offset)
+    }
+
     /// Whether the NUL at `pos` is one that stands between two pieces of a line.
     fn is_separator(&self, pos: usize) -> bool {
         self.separators.binary_search(&(pos as u32)).is_ok()
@@ -1035,6 +1053,8 @@ impl<'a> Scanner<'a> {
             pos: 0,
             tok_buf: String::with_capacity(64),
             after_member_operator: false,
+            name_too_long: false,
+            long_names: Vec::new(),
         }
     }
 
@@ -1064,11 +1084,15 @@ impl<'a> Scanner<'a> {
 
     /// Return the next token from the source, advancing the position.
     pub fn next_token(&mut self) -> Token {
+        self.name_too_long = false;
         let mut tok = self.scan_token();
         if !self.separators.is_empty() {
             let start = line_reader::source_offset(&self.separators, tok.span.start as usize);
             let end = line_reader::source_offset(&self.separators, (tok.span.start + tok.span.len) as usize);
             tok.span = Span { start, len: end - start };
+        }
+        if self.name_too_long {
+            self.long_names.push(tok.span.start);
         }
         self.after_member_operator = matches!(tok.kind, TokenKind::Kw(Kw::Dot) | TokenKind::Kw(Kw::Bang));
         tok
@@ -1098,9 +1122,15 @@ impl<'a> Scanner<'a> {
                 }
                 None => b,
             };
-            // Another double-byte character starts a name.
-            if b == self.src[start] && self.double_byte_at(start) {
-                return self.scan_ident(b, start);
+            // Another double-byte character starts a name, or is no character of the language.
+            if let Some((page, code)) = self.double_byte_char(start) {
+                if page.begins_name(code) {
+                    return self.scan_ident(b, start);
+                }
+                if page.ascii_of(code).is_none() {
+                    self.pos = start + 2;
+                    return Token::error(self.span(start));
+                }
             }
             if let Some(tok) = self.scan_by_class(b, start) {
                 return tok;
@@ -1341,9 +1371,7 @@ impl<'a> Scanner<'a> {
         let mut has_decimal = first == b'.';
         let mut has_exp = false;
 
-        while let Some(&raw) = self.src.get(self.pos) {
-            // A full-width digit or point is the ASCII one.
-            let (b, width) = self.full_width_at(self.pos).unwrap_or((raw, 1));
+        while let Some((b, width)) = self.char_at(self.pos) {
             match b {
                 b'0'..=b'9' => {
                     self.tok_buf.push(b as char);
@@ -1352,11 +1380,11 @@ impl<'a> Scanner<'a> {
                 b'.' if !has_decimal && !has_exp => {
                     has_decimal = true;
                     self.tok_buf.push('.');
-                    self.pos += 1;
+                    self.pos += width;
                 }
                 b'e' | b'E' | b'd' | b'D' if !has_exp => {
-                    if !self.try_consume_exponent() {
-                        return self.bad_exponent(start);
+                    if !self.try_consume_exponent(width) {
+                        return self.bad_exponent(start, width);
                     }
                     has_exp = true;
                 }
@@ -1369,38 +1397,38 @@ impl<'a> Scanner<'a> {
         self.finish_number_literal(is_float, span)
     }
 
-    /// A number whose exponent mark is not followed by digits (after an optional sign). A sign
-    /// with no digits after it reads as an exponent too large to hold; a mark with no sign is
-    /// malformed.
-    fn bad_exponent(&mut self, start: usize) -> Token {
-        let signed = matches!(self.src.get(self.pos + 1), Some(b'+' | b'-'));
-        if signed {
-            self.pos += 2;
-        }
+    /// A number whose exponent mark (`width` bytes) is followed by neither a sign nor a digit:
+    /// it is malformed, together with the word it runs into.
+    fn bad_exponent(&mut self, start: usize, width: usize) -> Token {
+        self.pos += width;
         while matches!(self.src.get(self.pos), Some(b) if is_ident_continue(*b)) {
             self.pos += 1;
         }
-        let failure = if signed { NumberFailure::Overflow } else { NumberFailure::Malformed };
-        Token::number_failure(self.span(start), failure)
+        Token::number_failure(self.span(start), NumberFailure::Malformed)
     }
 
-    /// Try to consume an exponent marker plus optional sign at the current
-    /// position. Returns true (and advances) only if a digit follows.
-    fn try_consume_exponent(&mut self) -> bool {
-        let exp_start = self.pos + 1;
-        let sign_off = if self.src.get(exp_start)
-            .is_some_and(|&s| s == b'+' || s == b'-') { 1 } else { 0 };
-        if !self.src.get(exp_start + sign_off)
-            .is_some_and(|&d| d.is_ascii_digit())
-        {
+    /// Reads the exponent mark (`width` bytes) at the current position and the sign after it.
+    /// Returns false, reading nothing, when neither a sign nor a digit follows. The digits are
+    /// not read here: a sign without digits makes a number that has no value.
+    fn try_consume_exponent(&mut self, width: usize) -> bool {
+        let after = self.pos + width;
+        let next = self.src.get(after).copied();
+        // After a full-width mark only a plain sign or digit can follow; after a plain one a
+        // double-byte character is read on its own account.
+        let wide_next = width == 1 && self.double_byte_at(after);
+        let sign = match next {
+            Some(s @ (b'+' | b'-')) => Some((s, 1)),
+            _ if wide_next => self.full_width_at(after).filter(|(b, _)| matches!(b, b'+' | b'-')),
+            _ => None,
+        };
+        if sign.is_none() && !wide_next && !next.is_some_and(|d| d.is_ascii_digit()) {
             return false;
         }
         self.tok_buf.push('e');
-        self.pos += 1;
-        if sign_off > 0 {
-            let s = self.src[self.pos];
+        self.pos = after;
+        if let Some((s, sign_width)) = sign {
             self.tok_buf.push(s as char);
-            self.pos += 1;
+            self.pos += sign_width;
         }
         true
     }
@@ -1408,10 +1436,11 @@ impl<'a> Scanner<'a> {
     /// Resolve the accumulated `tok_buf` into a numeric token, honoring an
     /// optional type suffix.
     fn finish_number_literal(&mut self, is_float: bool, span: Span) -> Token {
-        match self.src.get(self.pos).copied() {
-            Some(b'%') => {
-                self.pos += 1;
-                let span = Span { len: span.len + 1, ..span };
+        let (suffix, width) = self.char_at(self.pos).unwrap_or((0, 0));
+        match suffix {
+            b'%' => {
+                self.pos += width;
+                let span = Span { len: span.len + width as u32, ..span };
                 match self.tok_buf.parse::<f64>() {
                     Ok(v) if !is_float && v >= i16::MIN as f64 && v <= i16::MAX as f64 => {
                         Token::lit(TokenKind::IntLit, Lit::Int(v as i32), span)
@@ -1419,11 +1448,11 @@ impl<'a> Scanner<'a> {
                     _ => self.number_error(span),
                 }
             }
-            Some(b'&') if !is_float => {
+            b'&' if !is_float => {
                 match self.tok_buf.parse::<i64>() {
                     Ok(v) if v >= i32::MIN as i64 && v <= i32::MAX as i64 => {
-                        self.pos += 1;
-                        let span = Span { len: span.len + 1, ..span };
+                        self.pos += width;
+                        let span = Span { len: span.len + width as u32, ..span };
                         Token::lit(TokenKind::LongLit, Lit::Long(v as i32), span)
                     }
                     // A whole number too large for a Long is a Double, and the `&` after it
@@ -1432,28 +1461,36 @@ impl<'a> Scanner<'a> {
                 }
             }
             // A number cannot take `$`: the whole of it is one unreadable token.
-            Some(b'$') => {
-                self.pos += 1;
-                let span = Span { len: span.len + 1, ..span };
+            b'$' => {
+                self.pos += width;
+                let span = Span { len: span.len + width as u32, ..span };
                 self.number_error(span)
             }
-            Some(b'!') => {
-                self.pos += 1;
-                let span = Span { len: span.len + 1, ..span };
+            b'!' => {
+                self.pos += width;
+                let span = Span { len: span.len + width as u32, ..span };
                 // The text becomes a Double first, and the Double a Single.
-                match self.tok_buf.parse::<f64>().map(|d| d as f32) {
-                    Ok(v) if v.is_finite() => Token::lit(TokenKind::SngLit, Lit::Single(v), span),
-                    _ => self.number_error(span),
+                match self.tok_buf.parse::<f64>() {
+                    Ok(d) if d.is_finite() => {
+                        let v = d as f32;
+                        if v.is_finite() {
+                            Token::lit(TokenKind::SngLit, Lit::Single(v), span)
+                        } else {
+                            self.number_error(span)
+                        }
+                    }
+                    // Not even a Double can hold it.
+                    _ => Token::number_failure(span, NumberFailure::Overflow),
                 }
             }
-            Some(b'#') => {
-                self.pos += 1;
-                let span = Span { len: span.len + 1, ..span };
+            b'#' => {
+                self.pos += width;
+                let span = Span { len: span.len + width as u32, ..span };
                 self.finish_double(span)
             }
-            Some(b'@') => {
-                self.pos += 1;
-                let span = Span { len: span.len + 1, ..span };
+            b'@' => {
+                self.pos += width;
+                let span = Span { len: span.len + width as u32, ..span };
                 match currency_units(&self.tok_buf) {
                     Some(v) => Token::lit(TokenKind::CurLit, Lit::Currency(v), span),
                     None => self.number_error(span),
@@ -1492,10 +1529,10 @@ impl<'a> Scanner<'a> {
         let save = self.pos;
         self.tok_buf.clear();
         self.tok_buf.push('#');
-        while let Some(&b) = self.src.get(self.pos) {
+        while let Some((b, width)) = self.char_at(self.pos) {
             if !is_ident_continue(b) { break; }
             self.tok_buf.push(b as char);
-            self.pos += 1;
+            self.pos += width;
         }
         // Blanks may separate the `#` from the directive word (`# If`).
         if self.tok_buf.len() == 1 {
@@ -1516,18 +1553,19 @@ impl<'a> Scanner<'a> {
     /// directive.
     fn join_spaced_directive(&mut self) {
         let mut p = self.pos;
-        while matches!(self.src.get(p), Some(b' ') | Some(b'\t')) {
-            p += 1;
+        while let Some((b' ' | b'\t' | 0x19, width)) = self.char_at(p) {
+            p += width;
         }
         let word_start = p;
-        while let Some(&b) = self.src.get(p) {
+        let mut word = String::new();
+        while let Some((b, width)) = self.char_at(p) {
             if !is_ident_continue(b) { break; }
-            p += 1;
+            word.push(b as char);
+            p += width;
         }
         if p <= word_start || word_start <= self.pos {
             return;
         }
-        let word: String = self.src[word_start..p].iter().map(|&b| b as char).collect();
         let key = format!("#{}", word.to_ascii_lowercase());
         if key == "#endif" || self.ctx.by_key.contains_key(&key) {
             self.tok_buf.push_str(&word);
@@ -1555,8 +1593,8 @@ impl<'a> Scanner<'a> {
         }
         let kw = Kw::from_token_id(token as u16)?;
         // Like any word, a directive word may carry one type-declaration character.
-        if matches!(self.src.get(self.pos), Some(b'%' | b'&' | b'!' | b'#' | b'@' | b'$')) {
-            self.pos += 1;
+        if let Some((b'%' | b'&' | b'!' | b'#' | b'@' | b'$', width)) = self.char_at(self.pos) {
+            self.pos += width;
         }
         let mut tok = Token::kw(kw, sym_id, self.span(start));
         if one_word {
@@ -1567,30 +1605,32 @@ impl<'a> Scanner<'a> {
 
     /// Scan a `#...#` date literal from the current position, if it closes.
     fn scan_hash_date_literal(&mut self, start: usize) -> Option<Token> {
-        let date_content_start = self.pos;
-        let found_close = loop {
-            match self.src.get(self.pos) {
-                None | Some(&0x00) | Some(&b'\n') | Some(&b'\r') => break false,
-                Some(&b'#') => { self.pos += 1; break true; }
-                Some(_) => { self.pos += 1; }
+        let mut text = String::new();
+        loop {
+            match self.char_at(self.pos) {
+                // The text of a date holds no quote and no character without an ASCII form.
+                None | Some((0x00 | b'\n' | b'\r' | b'"', _)) => return None,
+                Some((b'#', width)) => {
+                    self.pos += width;
+                    break;
+                }
+                Some((b, width)) => {
+                    text.push(ansi_char(b));
+                    self.pos += width;
+                }
             }
-        };
-        if !found_close {
-            return None;
         }
-        let content_bytes = &self.src[date_content_start..self.pos - 1];
         let span = self.span(start);
-        let s = std::str::from_utf8(content_bytes).ok()?;
         // Only commit to a date literal when the body is actually a date/time;
         // otherwise return `None` so the caller falls back to the `#` operator
         // (e.g. the two channels in `Close #1, #2`).
-        let serial = parse_vba_date_literal(s.trim())?;
+        let serial = parse_vba_date_literal(text.trim())?;
         Some(Token::lit(TokenKind::DateLit, Lit::Date(serial), span))
     }
 
     /// Handle `'.'`: float literal or Dot.
     fn scan_dot(&mut self, start: usize) -> Token {
-        if self.peek().is_some_and(|b| b.is_ascii_digit()) {
+        if self.char_at(self.pos).is_some_and(|(b, _)| b.is_ascii_digit()) {
             self.scan_number(b'.', start)
         } else {
             Token::op(Kw::Dot, self.span(start))
@@ -1599,19 +1639,20 @@ impl<'a> Scanner<'a> {
 
     /// Handle `&`: Amp operator, or `&H`/`&O` numeric prefixes.
     fn scan_amp(&mut self, start: usize) -> Token {
-        match self.peek() {
-            Some(b'H') | Some(b'h') => {
-                self.pos += 1;
+        let (next, width) = self.char_at(self.pos).unwrap_or((0, 0));
+        match next {
+            b'H' | b'h' => {
+                self.pos += width;
                 let val = self.scan_radix_digits(16);
                 self.radix_literal_or_amp(val, start)
             }
-            Some(b'O') | Some(b'o') => {
-                self.pos += 1;
+            b'O' | b'o' => {
+                self.pos += width;
                 let val = self.scan_radix_digits(8);
                 self.radix_literal_or_amp(val, start)
             }
             // `&` and an octal digit start an octal literal without the `O`, wherever they stand.
-            Some(b'0'..=b'7') => {
+            b'0'..=b'7' => {
                 let val = self.scan_radix_digits(8);
                 self.radix_literal_or_amp(val, start)
             }
@@ -1637,13 +1678,13 @@ impl<'a> Scanner<'a> {
         let mut val: u64 = 0;
         let mut count = 0usize;
         let mut overflow = false;
-        while let Some(&b) = self.src.get(self.pos) {
+        while let Some((b, width)) = self.char_at(self.pos) {
             let Some(d) = (b as char).to_digit(radix) else {
                 // Hexadecimal digits swallow an `H` or `O`, which spoils the literal; an 8 or
                 // a 9 spoils an octal one.
                 if (radix == 16 && matches!(b, b'h' | b'H' | b'o' | b'O')) || (radix == 8 && matches!(b, b'8' | b'9')) {
                     overflow = true;
-                    self.pos += 1;
+                    self.pos += width;
                     continue;
                 }
                 break;
@@ -1654,7 +1695,7 @@ impl<'a> Scanner<'a> {
                 val &= u32::MAX as u64;
             }
             count += 1;
-            self.pos += 1;
+            self.pos += width;
         }
         if count == 0 || overflow { None } else { Some(val as u32) }
     }
@@ -1666,7 +1707,8 @@ impl<'a> Scanner<'a> {
     /// text is then not a literal at all, the `&` is the operator, and what follows
     /// it is read again as ordinary tokens.
     fn finish_radix_literal(&mut self, val: Option<u32>, start: usize) -> Token {
-        let suffix = self.src.get(self.pos).copied();
+        let next = self.char_at(self.pos);
+        let suffix = next.map(|(b, _)| b);
         let cannot_take = match (suffix, val) {
             (Some(b'!' | b'#' | b'@' | b'$'), _) => true,
             (Some(b'%'), Some(v)) => v > 0xFFFF,
@@ -1677,7 +1719,7 @@ impl<'a> Scanner<'a> {
             return Token::op(Kw::Amp, self.span(start));
         }
         if suffix == Some(b'&') || suffix == Some(b'%') {
-            self.pos += 1;
+            self.pos += next.map_or(0, |(_, width)| width);
         }
         let span = self.span(start);
         let Some(val) = val else { return self.number_error(span) };
@@ -1784,25 +1826,17 @@ impl<'a> Scanner<'a> {
     /// Collect an identifier and resolve it to a keyword or user symbol.
     fn scan_ident(&mut self, first: u8, start: usize) -> Token {
         self.tok_buf.clear();
-        self.tok_buf.push(ansi_char(first));
-        if self.src[start] == first && self.double_byte_at(start) {
-            // A lead byte and the trail byte after it are one character of the name.
-            self.tok_buf.push(ansi_char(self.src[self.pos]));
-            self.pos += 1;
+        match self.double_byte_char(start) {
+            Some((page, code)) => {
+                self.push_double_byte(page, code);
+                self.pos = start + 2;
+            }
+            None => self.tok_buf.push(ansi_char(first)),
         }
         while let Some(&b) = self.src.get(self.pos) {
-            if let Some((ascii, width)) = self.full_width_at(self.pos) {
-                // Full-width letters, digits and the underscore continue the name as themselves.
-                if is_ident_continue(ascii) {
-                    self.tok_buf.push(ascii as char);
-                    self.pos += width;
-                    continue;
-                }
-                break;
-            }
-            if self.double_byte_at(self.pos) {
-                self.tok_buf.push(ansi_char(b));
-                self.tok_buf.push(ansi_char(self.src[self.pos + 1]));
+            if let Some((page, code)) = self.double_byte_char(self.pos) {
+                if !page.continues_name(code) { break; }
+                self.push_double_byte(page, code);
                 self.pos += 2;
                 continue;
             }
@@ -1810,6 +1844,8 @@ impl<'a> Scanner<'a> {
             self.tok_buf.push(ansi_char(b));
             self.pos += 1;
         }
+        // The length that counts is that of the name as written.
+        self.name_too_long = self.pos - start > MAX_IDENTIFIER_LEN;
 
         let type_suffix = self.resolve_type_suffix();
         let span = self.span(start);
@@ -1828,7 +1864,7 @@ impl<'a> Scanner<'a> {
     /// consuming it from the source. A suffix that folds the name into a
     /// keyword is appended to `tok_buf` instead and reported as `None`.
     fn resolve_type_suffix(&mut self) -> TypeSuffix {
-        let Some(&suffix) = self.src.get(self.pos) else {
+        let Some((suffix, width)) = self.char_at(self.pos) else {
             return TypeSuffix::None;
         };
         // The file statements take `#` as the channel mark, never as a suffix.
@@ -1846,17 +1882,24 @@ impl<'a> Scanner<'a> {
         };
         if folds_to_keyword {
             self.tok_buf.push(suffix as char);
-            self.pos += 1;
+            self.pos += width;
             return TypeSuffix::None;
         }
-        let is_bang_member = suffix == b'!'
-            && self.src.get(self.pos + 1).is_some_and(|&n| is_ident_start(n) && n != b'_');
+        let is_bang_member = suffix == b'!' && self.member_name_at(self.pos + width);
         let ts = TypeSuffix::from_byte(suffix);
         if ts != TypeSuffix::None && !is_bang_member {
-            self.pos += 1;
+            self.pos += width;
             ts
         } else {
             TypeSuffix::None
+        }
+    }
+
+    /// Adds a double-byte character to the name in `tok_buf`, in its half-width form when it
+    /// has one.
+    fn push_double_byte(&mut self, page: CodePage, code: u16) {
+        for b in page.half_width_of(code) {
+            self.tok_buf.push(ansi_char(b));
         }
     }
 
@@ -1879,25 +1922,39 @@ impl<'a> Scanner<'a> {
         // Brackets inside the name nest: the name ends at the `]` that closes the first.
         let mut depth = 0u32;
         loop {
-            match self.advance() {
-                None | Some(0x00) => return Token::error(self.span(start)),
-                // A bracketed name stops at the end of its line.
-                Some(b'\r') | Some(b'\n') => {
-                    self.pos -= 1;
-                    return Token::error(self.span(start));
+            let Some(&raw) = self.src.get(self.pos) else { return Token::error(self.span(start)) };
+            let double_byte = self.double_byte_at(self.pos);
+            let (b, width) = self.char_at(self.pos).unwrap_or((raw, 1));
+            // A bracketed name stops at the end of its line, or of the text of its piece.
+            if !double_byte && matches!(b, 0x00 | b'\r' | b'\n') {
+                if b == 0x00 {
+                    self.pos += 1;
                 }
-                Some(b']') if depth == 0 => break,
-                Some(b']') => {
-                    depth -= 1;
-                    self.tok_buf.push(']');
-                }
-                Some(b'[') => {
-                    depth += 1;
-                    self.tok_buf.push('[');
-                }
-                Some(b) => self.tok_buf.push(ansi_char(b)),
+                return Token::error(self.span(start));
             }
+            match b {
+                b']' if depth == 0 => {
+                    self.pos += width;
+                    break;
+                }
+                b']' => depth -= 1,
+                b'[' => depth += 1,
+                _ => {}
+            }
+            if double_byte {
+                // Both bytes are kept as they are.
+                self.tok_buf.push(ansi_char(raw));
+                self.tok_buf.push(ansi_char(self.src[self.pos + 1]));
+            } else if b == b'\t' {
+                // A tab is the blanks up to the next tab stop, as in a string.
+                let column = self.expanded_column(self.pos);
+                self.tok_buf.extend(std::iter::repeat_n(' ', 8 - column % 8));
+            } else {
+                self.tok_buf.push(ansi_char(b));
+            }
+            self.pos += width;
         }
+        self.name_too_long = self.tok_buf.chars().count() > MAX_IDENTIFIER_LEN;
         let span = self.span(start);
         let name: String = self.tok_buf.clone();
         match self.ctx.intern_ident(&name) {
@@ -1913,23 +1970,45 @@ impl<'a> Scanner<'a> {
 
     // ── low-level helpers ────────────────────────────────────────────────────
 
-    /// The ASCII character the full-width pair of bytes at `at` stands for, and how many
-    /// bytes it takes (always 2).
-    fn full_width_at(&self, at: usize) -> Option<(u8, usize)> {
+    /// The code of the double-byte character at `at` and the code page it is of.
+    fn double_byte_char(&self, at: usize) -> Option<(CodePage, u16)> {
         if !self.double_byte_at(at) {
             return None;
         }
-        let column = match self.ctx.dbcs_code_page()? {
-            932 => 0,
-            936 => 1,
-            950 => 2,
-            _ => 3,
-        };
-        let pair = (u16::from(self.src[at]) << 8) | u16::from(self.src[at + 1]);
-        FULL_WIDTH.iter().find_map(|&(ascii, count, codes)| {
-            let first = codes[column];
-            (first != 0 && pair >= first && pair < first + u16::from(count)).then(|| (ascii + (pair - first) as u8, 2))
-        })
+        let page = CodePage::from_number(self.ctx.dbcs_code_page()?)?;
+        Some((page, (u16::from(self.src[at]) << 8) | u16::from(self.src[at + 1])))
+    }
+
+    /// The ASCII character the full-width pair of bytes at `at` stands for, and how many
+    /// bytes it takes (always 2).
+    fn full_width_at(&self, at: usize) -> Option<(u8, usize)> {
+        let (page, code) = self.double_byte_char(at)?;
+        page.ascii_of(code).map(|ascii| (ascii, 2))
+    }
+
+    /// The character at `at` as ASCII, and how many bytes it takes: a plain byte as it is, a
+    /// full-width form as the character it stands for, another double-byte character as NUL.
+    fn char_at(&self, at: usize) -> Option<(u8, usize)> {
+        let raw = *self.src.get(at)?;
+        if self.double_byte_at(at) {
+            return Some((self.full_width_at(at).map_or(0, |(ascii, _)| ascii), 2));
+        }
+        Some((raw, 1))
+    }
+
+    /// Whether a member name (or its opening bracket) starts at `at`. A half-width katakana
+    /// letter does not count as one.
+    fn member_name_at(&self, at: usize) -> bool {
+        let Some(&raw) = self.src.get(at) else { return false };
+        if let Some((page, code)) = self.double_byte_char(at) {
+            return page.begins_name(code) || page.ascii_of(code) == Some(b'[');
+        }
+        let katakana = self
+            .ctx
+            .dbcs_code_page()
+            .and_then(CodePage::from_number)
+            .is_some_and(|page| page.is_half_width_katakana(raw));
+        is_ident_start(raw) && raw != b'_' && !katakana
     }
 
     /// Whether the byte at `at` leads a double-byte character of the module's code page and a
@@ -1989,42 +2068,3 @@ fn currency_units(text: &str) -> Option<i64> {
 /// measured as the number of names a module can add before the table is full (32436 members of
 /// user types beside 65 type names and one procedure name).
 const HOST_SYMBOLS: u32 = 10;
-
-/// The full-width spelling of ASCII characters in each double-byte code page, as
-/// (ASCII character, how many consecutive characters follow it, the code of its full-width
-/// form in code pages 932, 936, 950 and 949). A pair of source bytes with one of these codes
-/// stands for the ASCII character.
-const FULL_WIDTH: [(u8, u8, [u16; 4]); 32] = [
-    (b'>', 1, [0x8184, 0xa3be, 0xa1d6, 0xa3be]),
-    (b'<', 1, [0x8183, 0xa3bc, 0xa1d5, 0xa3bc]),
-    (b'=', 1, [0x8181, 0xa3bd, 0xa1d7, 0xa3bd]),
-    (b':', 1, [0x8146, 0xa3ba, 0xa147, 0xa3ba]),
-    (b' ', 1, [0x8140, 0xa1a1, 0xa140, 0xa1a1]),
-    (b'%', 1, [0x8193, 0xa3a5, 0xa248, 0xa3a5]),
-    (b'&', 1, [0x8195, 0xa3a6, 0xa1ae, 0xa3a6]),
-    (b'!', 1, [0x8149, 0xa3a1, 0xa149, 0xa3a1]),
-    (b'#', 1, [0x8194, 0xa3a3, 0xa1ad, 0xa3a3]),
-    (b'$', 1, [0x8190, 0xa3a4, 0xa243, 0xa3a4]),
-    (b'@', 1, [0x8197, 0xa3c0, 0xa249, 0xa3c0]),
-    (b'[', 1, [0x816d, 0xa3db, 0xa165, 0xa3db]),
-    (b']', 1, [0x816e, 0xa3dd, 0xa166, 0xa3dd]),
-    (b',', 1, [0x8143, 0xa3ac, 0xa141, 0xa3a7]),
-    (b'.', 1, [0x8144, 0xa3ae, 0xa144, 0xa3ae]),
-    (b'+', 1, [0x817b, 0xa3ab, 0xa1cf, 0xa3ab]),
-    (b'-', 1, [0x817c, 0xa3ad, 0xa1d0, 0xa3ad]),
-    (b'"', 1, [0x8167, 0xa3a2, 0xa1a7, 0xa3a2]),
-    (b'"', 1, [0x8168, 0xa3a2, 0xa1a8, 0xa3a2]),
-    (b'\'', 1, [0x8166, 0xa3a7, 0xa141, 0xa1af]),
-    (b'(', 1, [0x8169, 0xa3a8, 0xa15d, 0xa3a8]),
-    (b')', 1, [0x816a, 0xa3a9, 0xa15e, 0xa3a9]),
-    (b'/', 1, [0x815e, 0xa3af, 0xa1fe, 0xa3af]),
-    (b'?', 1, [0x8148, 0xa3bf, 0xa1ec, 0xa3bf]),
-    (b'?', 1, [0x8148, 0xa3bf, 0xa148, 0xa3bf]),
-    (b'^', 1, [0x814f, 0xa3de, 0x0000, 0xa3de]),
-    (b'*', 1, [0x8196, 0xa3aa, 0xa1af, 0xa3aa]),
-    (b'A', 26, [0x8260, 0xa3c1, 0xa2cf, 0xa3c1]),
-    (b'a', 26, [0x8281, 0xa3e1, 0xa2e9, 0xa3e1]),
-    (b'e', 1, [0x8285, 0xa3e5, 0xa2ed, 0xa3e5]),
-    (b'E', 1, [0x8264, 0xa3c5, 0xa2d3, 0xa3c5]),
-    (b'0', 10, [0x824f, 0xa3b0, 0xa2af, 0xa3b0]),
-];

@@ -110,5 +110,5 @@ fn only_a_literal_or_a_name_can_be_the_length() {
 fn const_without_a_value_after_a_fixed_length_string_needs_equals() {
     let src = "Const c As String * 3\n";
     let p = parse(src);
-    assert_eq!(p.found, vec![(0x9c6f, 21, 0), (0x9c6f, 21, 0)]);
+    assert_eq!(p.found, vec![(0x9c6f, 21, 0)]);
 }

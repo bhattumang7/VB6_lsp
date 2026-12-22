@@ -70,8 +70,8 @@ fn a_bracketed_statement_word_starts_that_statement() {
     assert_eq!(p.messages, vec!["Expected: Then", "Block If without End If"]);
     assert_eq!(p.found, vec![(0x9c6f, 29, 0), (0x9c92, 30, 3)]);
     let p = body("[Dim] 1");
-    assert_eq!(p.messages, vec!["Expected: identifier", "Expected: end of statement"]);
-    assert_eq!(p.found, vec![(0x9c6f, 29, 1), (0x9c6f, 29, 1)]);
+    assert_eq!(p.messages, vec!["Expected: identifier"]);
+    assert_eq!(p.found, vec![(0x9c6f, 29, 1)]);
     // A bracketed remark word makes the rest of the line a comment.
     assert_eq!(body("[Rem] 1, 2").found, vec![]);
     assert_eq!(body("[a] 1").found, vec![]);

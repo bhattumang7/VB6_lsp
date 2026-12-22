@@ -29,17 +29,16 @@ fn parameter_list_without_trailing_comma_is_clean() {
 }
 
 #[test]
-fn new_before_a_built_in_type_is_expected_type_name() {
-    for (text, word) in [
-        ("Sub S(a As New Long)\nEnd Sub\n", "Long"),
-        ("Function F() As New String\nEnd Function\n", "String"),
-        ("Property Get P() As New Long\nEnd Property\n", "Long"),
-        ("Declare Function f Lib \"k\" (a As New Long) As Long\n", "Long"),
-        ("Declare Function f Lib \"k\" () As New Long\n", "Long"),
+fn new_before_a_built_in_type_is_expected_type_name_at_new() {
+    for text in [
+        "Sub S(a As New Long)\nEnd Sub\n",
+        "Function F() As New String\nEnd Function\n",
+        "Property Get P() As New Long\nEnd Property\n",
+        "Declare Function f Lib \"k\" (a As New Long) As Long\n",
+        "Declare Function f Lib \"k\" () As New Long\n",
     ] {
         let p = parse(text);
-        let at = offset_of(text, word, 0);
-        assert!(p.found.iter().any(|d| d.0 == ERR_EXPECTED && d.1 == at), "{text}: {:?}", p.found);
+        assert_eq!(p.found, vec![(ERR_EXPECTED, offset_of(text, "New", 0), 3)], "{text}");
     }
 }
 

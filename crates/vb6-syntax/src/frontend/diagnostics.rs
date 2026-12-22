@@ -387,6 +387,22 @@ impl Diagnostics {
         self.items.push(kept);
     }
 
+    /// The reading of a line stops at its first syntax error: drops the syntax errors that
+    /// follow another one in the same logical line. `line_ends` says where the lines end.
+    pub fn keep_first_syntax_error_of_lines(&mut self, line_ends: &[u32]) {
+        let mut stopped = std::collections::HashSet::new();
+        self.items.retain(|d| {
+            let line = line_ends.partition_point(|end| *end < d.span.start);
+            let syntax = is_syntax_error(d.code);
+            if !(syntax || d.code == ERR_OVERFLOW) {
+                return true;
+            }
+            let first = !stopped.contains(&line);
+            stopped.insert(line);
+            first || !syntax
+        });
+    }
+
     pub fn has_errors(&self) -> bool {
         !self.is_empty()
     }
@@ -404,3 +420,9 @@ impl Diagnostics {
 #[cfg(test)]
 #[path = "tests/diagnostics.rs"]
 mod tests;
+
+/// Whether `code` says that a line cannot be read, as opposed to what is wrong with a line that
+/// can.
+pub fn is_syntax_error(code: u32) -> bool {
+    matches!(code, 0x9c6c | 0x9c6d | 0x9c6f | 0x9c70)
+}

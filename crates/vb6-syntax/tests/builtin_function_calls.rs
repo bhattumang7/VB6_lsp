@@ -50,12 +50,13 @@ fn wrong_arity_is_one_diagnostic_at_the_name() {
 
 #[test]
 fn empty_and_named_arguments_are_rejected() {
-    for text in ["Len(, a)", "Abs(1, )", "Len(a:=1)"] {
+    // The first thing wrong with the line is the one reported.
+    for (text, at) in [("Len(, a)", ","), ("Abs(1, )", "Abs"), ("Len(a:=1)", "Len")] {
         let s = src(text);
         let p = parse(&s);
-        assert!(!p.found.is_empty(), "{text}");
-        let name_at = offset_of(&s, text.split('(').next().unwrap(), 0);
-        assert!(p.found.iter().any(|d| d.0 == 0x9c70 && d.1 == name_at), "{text}: {:?}", p.found);
+        let at = s.find(text).unwrap() + text.find(at).unwrap();
+        assert_eq!(p.found.iter().map(|d| d.1).collect::<Vec<_>>(), vec![at as u32], "{text}");
+        assert!(matches!(p.found[0].0, 0x9c6f | 0x9c70), "{text}: {:?}", p.found);
     }
 }
 

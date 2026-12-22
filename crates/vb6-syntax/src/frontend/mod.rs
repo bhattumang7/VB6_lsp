@@ -11,6 +11,7 @@ pub mod const_value;
 pub mod declarations;
 pub mod declared_names;
 pub mod diagnostics;
+pub mod double_byte;
 pub mod keyword_table;
 pub mod line_reader;
 pub mod line_size;

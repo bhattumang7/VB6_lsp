@@ -35,6 +35,12 @@ impl KeywordEntry {
     pub const fn token(&self) -> u16 {
         (self.w0 & 0xffff) as u16
     }
+
+    /// The word is that of a built-in function with an argument grammar of its own.
+    #[inline]
+    pub const fn is_function(&self) -> bool {
+        self.w1 >> 6 & 3 != 0
+    }
 }
 
 /// The keyword/operator name string for token id `token`

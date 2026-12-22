@@ -132,10 +132,10 @@ fn a_limit_broken_while_the_text_is_read_is_the_first_error_and_the_text_is_stil
     src.push_str("\nEnd Sub\n");
     let p = parse(&src);
     let start_of_26th = src.rfind(" 1\nEnd Sub").unwrap() as u32;
-    // The `*` after the `+` and the `2` after it are found as the statement is read.
+    // The line stops being read at the `*` after the `+`.
     assert_eq!(
         p.found,
-        vec![(ERR_TOO_MANY_PIECES, start_of_26th, 0), (ERR_EXPECTED, 8 + 11, 1), (ERR_EXPECTED, 8 + 13, 1)]
+        vec![(ERR_TOO_MANY_PIECES, start_of_26th, 0), (ERR_EXPECTED, 8 + 11, 1)]
     );
     assert_eq!(body_shapes(&p).len(), 2);
 }

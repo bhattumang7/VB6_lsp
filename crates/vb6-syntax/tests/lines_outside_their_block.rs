@@ -84,7 +84,7 @@ fn in_procedure(line: &str, code: u32) {
 fn declarations_a_procedure_cannot_hold() {
     in_procedure("Declare Sub D Lib \"k\" ()", AFTER_END_OF_PROCEDURE);
     in_procedure("Private Declare Sub D Lib \"k\" ()", AFTER_END_OF_PROCEDURE);
-    in_procedure("Public Event E()", INSIDE_PROCEDURE);
+    in_procedure("Public Event E()", SYNTAX_ERROR);
     in_procedure("Static Private q", ATTRIBUTE_IN_PROCEDURE);
     in_procedure("Private q", ATTRIBUTE_IN_PROCEDURE);
     in_procedure("End Enum", INSIDE_PROCEDURE);

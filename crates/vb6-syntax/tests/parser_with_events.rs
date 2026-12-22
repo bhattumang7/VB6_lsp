@@ -127,15 +127,17 @@ fn with_events_in_standard_module_is_rejected_and_still_recorded() {
     assert_eq!(items(&p), vec![var("m_First", true, "Clock"), var("m_Second", true, "Clock")]);
 }
 
-/// "Invalid inside procedure".
-const ERR_INVALID_IN_PROCEDURE: u32 = 0x9c74;
+/// "Invalid attribute in Sub or Function".
+const ERR_INVALID_ATTRIBUTE: u32 = 0x9cd3;
+/// "Syntax error".
+const ERR_SYNTAX: u32 = 0x9c70;
 
 #[test]
 fn with_events_inside_a_procedure_is_rejected() {
     let src = "Sub Go()\n    Dim WithEvents c As Clock\n    Dim n As Long\nEnd Sub\n";
     let p = parse(src, ModuleKind::Class);
     let at = src.find("WithEvents").unwrap() as u32;
-    assert_eq!(p.diags, vec![(ERR_INVALID_IN_PROCEDURE, at, "WithEvents".len() as u32)]);
+    assert_eq!(p.diags, vec![(ERR_INVALID_ATTRIBUTE, at, "WithEvents".len() as u32)]);
 }
 
 #[test]
@@ -148,22 +150,44 @@ fn with_events_inside_a_property_and_a_function_is_rejected() {
     let len = "WithEvents".len() as u32;
     assert_eq!(
         p.diags,
-        vec![(ERR_INVALID_IN_PROCEDURE, first, len), (ERR_INVALID_IN_PROCEDURE, second, len)]
+        vec![(ERR_INVALID_ATTRIBUTE, first, len), (ERR_INVALID_ATTRIBUTE, second, len)]
     );
 }
 
 #[test]
-fn with_events_after_a_procedure_is_rejected_like_any_declaration() {
+fn with_events_after_a_procedure_is_an_attribute_out_of_place() {
     let src = "Sub Go()\nEnd Sub\nPrivate WithEvents m As Clock\n";
     let p = parse(src, ModuleKind::Class);
-    assert_eq!(p.diags, vec![(0x9c91, src.find("Private").unwrap() as u32, 7)]);
+    assert_eq!(p.diags, vec![(ERR_INVALID_ATTRIBUTE, src.find("Private").unwrap() as u32, 7)]);
 }
 
 #[test]
-fn with_events_in_a_standard_module_procedure_reports_both() {
+fn with_events_in_a_standard_module_procedure_is_a_syntax_error() {
     let src = "Sub Go()\n    Dim WithEvents c As Clock\nEnd Sub\n";
     let p = parse(src, ModuleKind::Standard);
     let at = src.find("WithEvents").unwrap() as u32;
     let len = "WithEvents".len() as u32;
-    assert_eq!(p.diags, vec![(ERR_OBJECT_MODULE_ONLY, at, len), (ERR_INVALID_IN_PROCEDURE, at, len)]);
+    assert_eq!(p.diags, vec![(ERR_SYNTAX, at, len)]);
+}
+
+#[test]
+fn an_access_word_before_with_events_in_a_procedure() {
+    let src = "Sub Go()\n    Public WithEvents c As Clock\nEnd Sub\n";
+    let at = src.find("Public").unwrap() as u32;
+    assert_eq!(parse(src, ModuleKind::Class).diags, vec![(ERR_INVALID_ATTRIBUTE, at, 6)]);
+    assert_eq!(parse(src, ModuleKind::Standard).diags, vec![(ERR_SYNTAX, at, 6)]);
+}
+
+#[test]
+fn static_with_events_is_a_syntax_error() {
+    let src = "Sub Go()\n    Static WithEvents c As Clock\nEnd Sub\n";
+    let at = src.find("WithEvents").unwrap() as u32;
+    assert_eq!(parse(src, ModuleKind::Class).diags, vec![(ERR_SYNTAX, at, 10)]);
+}
+
+#[test]
+fn an_event_source_that_does_not_read_is_reported_for_that_alone() {
+    let src = "Sub Go()\n    Dim WithEvents c As Object\nEnd Sub\n";
+    let p = parse(src, ModuleKind::Class);
+    assert_eq!(p.diags, vec![(ERR_SYNTAX, src.find("Object").unwrap() as u32, 6)]);
 }
