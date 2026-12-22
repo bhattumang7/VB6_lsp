@@ -13,6 +13,7 @@
 
 pub mod class;
 mod format;
+mod number;
 mod record;
 pub mod scale;
 pub mod shortcut;
@@ -229,9 +230,12 @@ fn localize(block: &mut BeginBlock, symbol: char) -> Result<(), FormError> {
                     value: text.clone(),
                 })?;
             }
-            // The numbers of a font block that are not whole.
+            // The numbers of a font or data format block that are not whole.
             PropValue::Bag(members)
-                if class.is_some() && property.name.eq_ignore_ascii_case("Font") =>
+                if class.is_some()
+                    && ["Font", "DataFormat"]
+                        .iter()
+                        .any(|n| property.name.eq_ignore_ascii_case(n)) =>
             {
                 for member in members {
                     if let PropValue::Scalar(text) = &mut member.value {

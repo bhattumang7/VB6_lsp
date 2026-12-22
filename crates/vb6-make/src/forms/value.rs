@@ -1,5 +1,6 @@
 //! Reading designer values and the companion records they point at.
 
+use super::number::Number;
 use vb6_formats::frm::{BeginBlock, PropValue, Property};
 use vb6_formats::frx::records::{
     ItemDataRecord, LenPrefixedBytes, ListRecord, PictureRecord, PropertyPagesRecord,
@@ -228,43 +229,47 @@ pub fn ansi(text: &str) -> Result<Vec<u8>, FormError> {
 pub(super) enum Member {
     Text,
     Whole(i32),
-    /// A number with a sign, a fraction or an exponent: its digits.
-    Real(Decimal),
-}
-
-pub(super) struct Decimal {
-    negative: bool,
-    whole: String,
-    fraction: String,
-    exponent: bool,
+    /// A number with a fraction or an exponent, or too large for [`Member::Whole`].
+    Real(Number),
 }
 
 /// A real number as a property block writes it: an optional minus sign, digits with
-/// an optional point, and an optional exponent, with nothing around them.
-fn decimal(text: &str) -> Option<Decimal> {
+/// an optional point, and an optional exponent after `E` or `D`, with nothing around
+/// them.
+fn decimal(text: &str) -> Option<Number> {
     let (negative, rest) = match text.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, text),
     };
-    let (number, exponent) = match rest.split_once(['e', 'E']) {
+    let (number, exponent) = match rest.split_once(['e', 'E', 'd', 'D']) {
         Some((number, exponent)) => (number, Some(exponent)),
         None => (rest, None),
     };
     let (whole, fraction) = number.split_once('.').unwrap_or((number, ""));
     let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
-    let exponent_read = exponent.is_none_or(|e| {
-        let e = e.strip_prefix(['+', '-']).unwrap_or(e);
-        !e.is_empty() && digits(e)
-    });
     if !digits(whole) || !digits(fraction) || (whole.is_empty() && fraction.is_empty()) {
         return None;
     }
-    exponent_read.then(|| Decimal {
-        negative,
-        whole: whole.to_string(),
-        fraction: fraction.to_string(),
-        exponent: exponent.is_some(),
-    })
+    let power = match exponent {
+        None => 0,
+        Some(e) => {
+            let (down, e) = match e.strip_prefix('-') {
+                Some(e) => (true, e),
+                None => (false, e.strip_prefix('+').unwrap_or(e)),
+            };
+            if e.is_empty() || !digits(e) {
+                return None;
+            }
+            // Digits that do not fit are beyond every type, whatever their value.
+            let power = e.parse::<i64>().unwrap_or(i64::MAX);
+            if down {
+                -power
+            } else {
+                power
+            }
+        }
+    };
+    Some(Number::new(negative, whole, fraction, power))
 }
 
 impl<'a> Value<'a> {
@@ -281,9 +286,6 @@ impl<'a> Value<'a> {
         if let Some(number) = decimal(self.text) {
             return Ok(Member::Real(number));
         }
-        if self.text.contains(['d', 'D']) && self.text.starts_with(|c: char| c.is_ascii_digit()) {
-            unimplemented!("a number with a `D` exponent in a property block");
-        }
         // Anything else is a load error.
         Err(self.refused())
     }
@@ -293,10 +295,8 @@ impl<'a> Value<'a> {
     fn member_flag(&self) -> Result<Option<bool>, FormError> {
         Ok(match self.member()? {
             Member::Whole(n) => Some(n != 0),
-            Member::Real(d) if !d.exponent => {
-                Some(d.whole.bytes().chain(d.fraction.bytes()).any(|b| b != b'0'))
-            }
-            _ => unimplemented!("conversion of {} to a Boolean member", self.text),
+            Member::Real(n) => Some(!n.is_zero()),
+            Member::Text => unimplemented!("conversion of {} to a Boolean member", self.text),
         })
     }
 
@@ -304,11 +304,8 @@ impl<'a> Value<'a> {
     fn member_short(&self) -> Result<Option<i16>, FormError> {
         Ok(match self.member()? {
             Member::Whole(n) => i16::try_from(n).ok(),
-            Member::Real(d) if !d.exponent && d.fraction.bytes().all(|b| b == b'0') => {
-                let sign = if d.negative { "-" } else { "" };
-                format!("{sign}0{}", d.whole).parse().ok()
-            }
-            _ => unimplemented!("conversion of {} to a 16-bit member", self.text),
+            Member::Real(n) => n.whole().and_then(|n| i16::try_from(n).ok()),
+            Member::Text => unimplemented!("conversion of {} to a 16-bit member", self.text),
         })
     }
 
@@ -329,11 +326,8 @@ impl<'a> Value<'a> {
     fn member_size(&self, dpi: u64) -> Result<u32, FormError> {
         let ten_thousandths = match self.member()? {
             Member::Whole(n) => u64::try_from(n).ok().map(|n| n * 10_000),
-            Member::Real(d) if !d.exponent && d.fraction.len() <= 4 => {
-                let digits = format!("0{}{:0<4}", d.whole, d.fraction);
-                digits.parse::<u64>().ok().filter(|_| !d.negative)
-            }
-            _ => unimplemented!("conversion of {} to a font size", self.text),
+            Member::Real(n) => n.currency().and_then(|n| u64::try_from(n).ok()),
+            Member::Text => unimplemented!("conversion of {} to a font size", self.text),
         };
         ten_thousandths
             .filter(|&n| takes_size(n, dpi))

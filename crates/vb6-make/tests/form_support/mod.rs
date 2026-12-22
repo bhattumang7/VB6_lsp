@@ -40,6 +40,7 @@ pub fn environment() -> Environment {
         list_windows: Vec::new(),
         window_border: (1, 1),
         decimal_symbol: '.',
+        thread_locale: 1033,
         picture_sizes: Vec::new(),
         old_default_font: StdFontRecord {
             charset: 0,

@@ -424,3 +424,39 @@ fn every_member_of_every_font_block_has_to_read() {
         );
     }
 }
+
+#[test]
+fn font_members_with_fractions_and_exponents_are_converted() {
+    for (members, expected) in [
+        // A size keeps four decimal places, halves going to the even one.
+        ("Size = 8.25005", (400, 82_500)),
+        ("Size = 8.25015", (400, 82_502)),
+        ("Size = 8.250050001", (400, 82_501)),
+        ("Size = 1.2e1", (400, 120_000)),
+        ("Size = 1D1", (400, 100_000)),
+        ("Size = 825d-2", (400, 82_500)),
+        // A 16-bit member is rounded the same way.
+        ("Weight = 100.5", (100, 82_500)),
+        ("Weight = 101.5", (102, 82_500)),
+        ("Weight = 2.5E2", (250, 82_500)),
+        ("Weight = 100.500001", (101, 82_500)),
+        // Out of the 16-bit range, it does not convert.
+        ("Weight = 4e4", (400, 82_500)),
+    ] {
+        let lines = format!(
+            "BeginProperty Font\n Name = \"Arial\"\n {members}\n EndProperty"
+        );
+        let start = if members.starts_with("Size") {
+            "Weight = 400"
+        } else {
+            "Size = 8.25"
+        };
+        let lines = lines.replace("\n EndProperty", &format!("\n {start}\n EndProperty"));
+        let (weight, size) = expected;
+        assert_eq!(
+            stored(&lines),
+            form_font("Arial", 0, weight, 0, size),
+            "{members}"
+        );
+    }
+}

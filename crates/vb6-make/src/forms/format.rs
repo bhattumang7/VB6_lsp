@@ -3,8 +3,9 @@
 
 use vb6_formats::frm::{Property, PropValue};
 
+use super::number::Number;
 use super::value::{self, Companions, Member, Value};
-use super::FormError;
+use super::{Environment, FormError};
 
 const SIGNATURE: u32 = 0x6B26_3850;
 const VERSION: u32 = 0x0006_0002;
@@ -16,13 +17,29 @@ struct DataFormat {
     format_type: i32,
     format: Vec<u16>,
     has_values: i32,
-    /// True, False and Null. `None` if the block ends the reading by lacking one of them.
-    values: Option<[Vec<u16>; 3]>,
+    /// True, False and Null.
+    values: [Stored; 3],
+    /// Whether the block gave at least the first of them.
+    has_read_values: bool,
     first_day: i32,
     first_week: i32,
-    /// `None` is the locale of the thread that loads the form.
-    locale: Option<i32>,
+    locale: u32,
     sub_format: i32,
+}
+
+/// One of the three values as the object keeps it.
+#[derive(Clone)]
+enum Stored {
+    /// The Boolean or the empty string a new object has.
+    Boolean(bool),
+    Text(Vec<u16>),
+    Number(StoredNumber),
+}
+
+#[derive(Clone, Copy)]
+enum StoredNumber {
+    Whole(i32),
+    Real(Number),
 }
 
 /// The stored object for the members of a block on a control of class `class`, or
@@ -32,18 +49,19 @@ pub(super) fn save(
     class: &str,
     members: &[Property],
     companions: &Companions<'_>,
+    environment: &Environment,
 ) -> Result<Option<Vec<u8>>, FormError> {
-    let object = load(control, members, companions)?;
+    let object = load(control, members, companions, environment)?;
     let default_type = match class {
         "PictureBox" | "Image" => 2,
         "CheckBox" => 4,
         _ => 0,
     };
-    // The locale and the sub-format type do not count. Values that were read are
-    // strings, which never equal the Boolean values of a new object.
+    // The locale and the sub-format type do not count. A value that was read is a
+    // string or a number, neither of which equals the Boolean a new object has.
     let is_default = object.format_type == default_type
         && object.format.is_empty()
-        && (object.has_values == 0 || object.values.is_none())
+        && !object.has_read_values
         && object.first_day == 0
         && object.first_week == 0;
     if is_default {
@@ -56,6 +74,7 @@ fn load(
     control: &str,
     members: &[Property],
     companions: &Companions<'_>,
+    environment: &Environment,
 ) -> Result<DataFormat, FormError> {
     // Of two members with one name, the first is read.
     let member = |name: &str| {
@@ -64,70 +83,125 @@ fn load(
             .find(|p| p.name.eq_ignore_ascii_case(name) && matches!(p.value, PropValue::Scalar(_)))
             .and_then(|p| value::find_in(control, std::slice::from_ref(p), name, companions))
     };
-    let number = |name: &str| member(name).map(|v| long(&v)).transpose();
+    // A number the object cannot take counts as not given.
+    let number = |name: &str| -> Result<Option<i32>, FormError> {
+        Ok(match member(name) {
+            Some(v) => long(&v)?,
+            None => None,
+        })
+    };
     let mut object = DataFormat {
         format_type: number("Type")?.unwrap_or(0),
-        format: member("Format").map(|v| text(&v)).transpose()?.unwrap_or_default(),
+        format: member("Format")
+            .map(|v| text(&v, environment.decimal_symbol))
+            .transpose()?
+            .unwrap_or_default(),
         has_values: number("HaveTrueFalseNull")?.unwrap_or(0),
-        values: None,
+        values: [
+            Stored::Boolean(true),
+            Stored::Boolean(false),
+            Stored::Text(Vec::new()),
+        ],
+        has_read_values: false,
         first_day: 0,
         first_week: 0,
-        locale: None,
+        locale: environment.thread_locale,
         sub_format: 0,
     };
     if object.has_values != 0 {
-        let mut values: [Vec<u16>; 3] = Default::default();
-        for (value, name) in values
-            .iter_mut()
-            .zip(["TrueValue", "FalseValue", "NullValue"])
-        {
-            // The object stops reading here, and keeps what a new one has.
+        for (slot, name) in ["TrueValue", "FalseValue", "NullValue"].iter().enumerate() {
+            // The object stops reading here, and keeps what it has.
             let Some(line) = member(name) else {
                 return Ok(object);
             };
-            *value = text(&line)?;
+            object.values[slot] = stored(&line)?;
+            object.has_read_values = true;
         }
-        object.values = Some(values);
     }
     object.first_day = number("FirstDayOfWeek")?.unwrap_or(0);
     object.first_week = number("FirstWeekOfYear")?.unwrap_or(0);
-    object.locale = number("LCID")?;
+    if let Some(locale) = number("LCID")? {
+        object.locale = locale as u32;
+    }
     match number("SubFormatType")? {
         Some(n) => object.sub_format = n,
         // Without this last member the object sets its locale to zero.
-        None => object.locale = Some(0),
+        None => object.locale = 0,
     }
     Ok(object)
 }
 
-fn long(v: &Value<'_>) -> Result<i32, FormError> {
-    match v.member()? {
-        Member::Whole(n) => Ok(n),
-        _ => unimplemented!("conversion of a data format member to a whole number"),
-    }
+fn long(v: &Value<'_>) -> Result<Option<i32>, FormError> {
+    Ok(match v.member()? {
+        Member::Whole(n) => Some(n),
+        Member::Real(n) => n.whole().and_then(|n| i32::try_from(n).ok()),
+        Member::Text => unimplemented!("conversion of a string data format member to a number"),
+    })
 }
 
-fn text(v: &Value<'_>) -> Result<Vec<u16>, FormError> {
-    let Member::Text = v.member()? else {
-        unimplemented!("conversion of a number to a data format string");
+fn text(v: &Value<'_>, point: char) -> Result<Vec<u16>, FormError> {
+    Ok(match v.member()? {
+        Member::Text => v.characters()?.encode_utf16().collect(),
+        Member::Whole(n) => n.to_string().encode_utf16().collect(),
+        Member::Real(n) => n.text(point).encode_utf16().collect(),
+    })
+}
+
+fn stored(v: &Value<'_>) -> Result<Stored, FormError> {
+    Ok(match v.member()? {
+        Member::Text => Stored::Text(v.characters()?.encode_utf16().collect()),
+        Member::Whole(n) => Stored::Number(StoredNumber::Whole(n)),
+        Member::Real(n) => Stored::Number(StoredNumber::Real(n)),
+    })
+}
+
+/// The sixteen bytes of a value: its type, then what the type holds. A string is
+/// written after them, and the parts a type does not use are zero.
+fn variant(value: &Stored) -> [u8; 16] {
+    let mut out = [0; 16];
+    let (kind, data): (u16, Vec<u8>) = match *value {
+        Stored::Boolean(true) => (11, vec![0xFF; 4]),
+        Stored::Boolean(false) => (11, Vec::new()),
+        Stored::Text(_) => (8, Vec::new()),
+        Stored::Number(StoredNumber::Whole(n)) => match i16::try_from(n) {
+            Ok(n) => (2, n.to_le_bytes().to_vec()),
+            Err(_) => (3, n.to_le_bytes().to_vec()),
+        },
+        Stored::Number(StoredNumber::Real(Number::Single(n))) => (4, n.to_le_bytes().to_vec()),
+        Stored::Number(StoredNumber::Real(Number::Double(n))) => (5, n.to_le_bytes().to_vec()),
+        Stored::Number(StoredNumber::Real(Number::Currency(n))) => (6, n.to_le_bytes().to_vec()),
+        Stored::Number(StoredNumber::Real(Number::Decimal {
+            negative,
+            mantissa,
+            scale,
+        })) => {
+            // A decimal fills the whole value: scale, sign, high part, low part.
+            out[2] = scale;
+            out[3] = if negative { 0x80 } else { 0 };
+            out[4..8].copy_from_slice(&((mantissa >> 64) as u32).to_le_bytes());
+            out[8..].copy_from_slice(&(mantissa as u64).to_le_bytes());
+            (14, Vec::new())
+        }
     };
-    Ok(v.characters()?.encode_utf16().collect())
+    out[..2].copy_from_slice(&kind.to_le_bytes());
+    if kind != 14 {
+        out[8..8 + data.len()].copy_from_slice(&data);
+    }
+    out
 }
 
 /// Ten numbers, the format, for a Boolean format the three values, the locale and the
 /// sub-format type. What the object never sets (the string lengths it has no string
 /// for, and the unused parts of a value) is zero.
 fn write(object: &DataFormat) -> Result<Vec<u8>, FormError> {
-    let Some(locale) = object.locale else {
-        unimplemented!("the locale of the thread for a data format without `LCID`");
-    };
     let length = |s: &[u16]| u32::try_from(s.len()).map_err(|_| FormError::TooLong);
-    let values = object.values.as_ref();
     let stores_values = object.has_values != 0 && object.format_type == BOOLEAN_FORMAT;
     let mut lengths = [0; 3];
-    if let Some(values) = values {
-        for (stored, value) in lengths.iter_mut().zip(values) {
-            *stored = length(value)?;
+    if object.has_values != 0 {
+        for (stored, value) in lengths.iter_mut().zip(&object.values) {
+            if let Stored::Text(text) = value {
+                *stored = length(text)?;
+            }
         }
     }
     let mut out = Vec::new();
@@ -146,17 +220,15 @@ fn write(object: &DataFormat) -> Result<Vec<u8>, FormError> {
         out.extend_from_slice(&number.to_le_bytes());
     }
     out.extend(object.format.iter().flat_map(|u| u.to_le_bytes()));
-    if let Some(values) = values.filter(|_| stores_values) {
-        for value in values {
-            // A string value: its type, then the string. The reader takes nothing else
-            // from these sixteen bytes.
-            let mut variant = [0; 16];
-            variant[0] = 8;
-            out.extend_from_slice(&variant);
-            out.extend(value.iter().flat_map(|u| u.to_le_bytes()));
+    if stores_values {
+        for value in &object.values {
+            out.extend_from_slice(&variant(value));
+            if let Stored::Text(text) = value {
+                out.extend(text.iter().flat_map(|u| u.to_le_bytes()));
+            }
         }
     }
-    out.extend_from_slice(&locale.to_le_bytes());
+    out.extend_from_slice(&object.locale.to_le_bytes());
     out.extend_from_slice(&object.sub_format.to_le_bytes());
     Ok(out)
 }

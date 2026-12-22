@@ -3,6 +3,8 @@
 mod form_support;
 
 use form_support::*;
+use vb6_formats::frm::parse_frm;
+use vb6_make::forms::encode_form;
 
 /// The data of a form whose only control `T` stores `tail` after its position.
 fn expected(type_code: u8, position: &[u8], tail: &[u8]) -> Vec<u8> {
@@ -198,27 +200,220 @@ fn the_first_of_two_members_and_the_last_of_two_blocks_hold() {
     assert_eq!(encode_control("TextBox", &lines), text_box_with(&object));
 }
 
-#[test]
-#[should_panic(expected = "the locale of the thread")]
-fn a_stored_format_without_a_locale_is_not_written_yet() {
-    encode_control("TextBox", &block(&["Type = 1", "SubFormatType = 0"]));
+/// The sixteen bytes of a value: its type and, from the ninth byte, its data.
+fn variant(kind: u8, data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0; 16];
+    out[0] = kind;
+    out[8..8 + data.len()].copy_from_slice(data);
+    out
+}
+
+/// The values a new object has: True, False and an empty string.
+fn new_values() -> Vec<u8> {
+    [
+        variant(11, &[0xFF; 4]),
+        variant(11, &[]),
+        variant(8, &[]),
+    ]
+    .concat()
 }
 
 #[test]
-#[should_panic(expected = "the locale of the thread")]
-fn a_missing_value_after_others_is_not_written_yet() {
+fn a_format_without_a_locale_has_the_one_of_the_thread() {
+    let members = block(&["Type = 1", "SubFormatType = 2"]);
+    let object = [header([1, 0, 0, 0, 0, 0, 0, 0]), footer(1033, 2)].concat();
+    assert_eq!(encode_control("TextBox", &members), text_box_with(&object));
+}
+
+#[test]
+fn a_locale_that_is_no_whole_number_of_32_bits_is_the_one_of_the_thread() {
+    let members = block(&["Type = 1", "LCID = 3000000000", "SubFormatType = 2"]);
+    let object = [header([1, 0, 0, 0, 0, 0, 0, 0]), footer(1033, 2)].concat();
+    assert_eq!(encode_control("TextBox", &members), text_box_with(&object));
+}
+
+#[test]
+fn a_boolean_format_without_values_stores_the_ones_a_new_object_has() {
+    let members = block(&["Type = 5", "HaveTrueFalseNull = -1", "FirstDayOfWeek = 4"]);
+    // Nothing after the missing value is read.
+    let object = [
+        header([5, 0, 0, 0, 1, 0, 0, 0]),
+        new_values(),
+        footer(1033, 0),
+    ]
+    .concat();
+    assert_eq!(encode_control("TextBox", &members), text_box_with(&object));
+}
+
+#[test]
+fn a_missing_value_leaves_it_and_the_ones_after_it() {
     let members = block(&["Type = 5", "HaveTrueFalseNull = 1", "TrueValue = \"a\""]);
-    encode_control("TextBox", &members);
+    let object = [
+        header([5, 0, 0, 0, 1, 1, 0, 0]),
+        variant(8, &[]),
+        wide("a"),
+        variant(11, &[]),
+        variant(8, &[]),
+        footer(1033, 0),
+    ]
+    .concat();
+    assert_eq!(encode_control("TextBox", &members), text_box_with(&object));
 }
 
 #[test]
-#[should_panic(expected = "conversion of a number to a data format string")]
-fn a_number_for_a_string_is_not_converted_yet() {
-    encode_control("TextBox", &block(&["Format = 1"]));
+fn values_that_are_numbers_keep_the_type_of_the_number() {
+    for (line, kind, data) in [
+        ("-1", 2, (-1i16).to_le_bytes().to_vec()),
+        ("32768", 3, 32768i32.to_le_bytes().to_vec()),
+        ("1.0", 4, 1f32.to_le_bytes().to_vec()),
+        ("1D3", 4, 1000f32.to_le_bytes().to_vec()),
+        ("1.5E8", 5, 150_000_000f64.to_le_bytes().to_vec()),
+        ("3000000000", 5, 3e9f64.to_le_bytes().to_vec()),
+        ("-2.50", 6, (-25000i64).to_le_bytes().to_vec()),
+        ("0.0", 6, vec![0; 8]),
+    ] {
+        let members = block(&[
+            "Type = 5",
+            "HaveTrueFalseNull = 1",
+            &format!("TrueValue = {line}"),
+            "FalseValue = \"\"",
+            "NullValue = \"\"",
+            "LCID = 7",
+            "SubFormatType = 0",
+        ]);
+        let object = [
+            header([5, 0, 0, 0, 1, 0, 0, 0]),
+            variant(kind, &data),
+            variant(8, &[]),
+            variant(8, &[]),
+            footer(7, 0),
+        ]
+        .concat();
+        assert_eq!(
+            encode_control("TextBox", &members),
+            text_box_with(&object),
+            "{line}"
+        );
+    }
 }
 
 #[test]
-#[should_panic(expected = "conversion of a data format member to a whole number")]
+fn a_long_decimal_fills_the_whole_value() {
+    // Scale, sign, then the high and low parts of the digits.
+    for (line, decimal) in [
+        (
+            "-0.00001",
+            [14, 0, 5, 0x80, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+        ),
+        (
+            "18446744073709551617",
+            [14, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0],
+        ),
+    ] {
+        let members = block(&[
+            "Type = 5",
+            "HaveTrueFalseNull = 1",
+            "TrueValue = \"\"",
+            "FalseValue = \"\"",
+            &format!("NullValue = {line}"),
+        ]);
+        let object = [
+            header([5, 0, 0, 0, 1, 0, 0, 0]),
+            variant(8, &[]),
+            variant(8, &[]),
+            decimal.to_vec(),
+            footer(0, 0),
+        ]
+        .concat();
+        assert_eq!(
+            encode_control("TextBox", &members),
+            text_box_with(&object),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_number_that_is_not_whole_is_rounded_half_to_even() {
+    for (line, stored) in [
+        ("2.5", 2),
+        ("3.5", 4),
+        ("1.4999", 1),
+        ("2.50001", 3),
+        ("0.3e1", 3),
+    ] {
+        let members = block(&[&format!("Type = {line}"), "LCID = 9", "SubFormatType = 0"]);
+        let object = [header([stored, 0, 0, 0, 0, 0, 0, 0]), footer(9, 0)].concat();
+        assert_eq!(
+            encode_control("TextBox", &members),
+            text_box_with(&object),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+fn a_number_for_the_format_is_written_out_as_a_string() {
+    for (line, format) in [
+        ("1", "1"),
+        ("-40000", "-40000"),
+        ("12.50", "12.5"),
+        ("-1.000001", "-1.000001"),
+        ("2e9", "2000000000"),
+        ("7.0", "7"),
+    ] {
+        let members = block(&[&format!("Format = {line}")]);
+        let length = format.len() as u32;
+        let object = [
+            header([0, 0, 0, length, 0, 0, 0, 0]),
+            wide(format),
+            footer(0, 0),
+        ]
+        .concat();
+        assert_eq!(
+            encode_control("TextBox", &members),
+            text_box_with(&object),
+            "{line}"
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "as the user's locale does")]
+fn a_fraction_below_one_for_the_format_is_not_written_yet() {
+    encode_control("TextBox", &block(&["Format = 0.5"]));
+}
+
+#[test]
+#[should_panic(expected = "more than 28 digits")]
+fn a_number_longer_than_a_decimal_is_not_typed_yet() {
+    encode_control("TextBox", &block(&["Type = 1e40"]));
+}
+
+#[test]
+#[should_panic(expected = "conversion of a string data format member to a number")]
 fn a_string_for_a_number_is_not_converted_yet() {
     encode_control("TextBox", &block(&["Type = \"1\""]));
+}
+
+#[test]
+fn the_decimal_symbol_of_the_locale_reads_and_writes_the_numbers() {
+    let members = block(&["Type = 2,5", "Format = 12,50"]);
+    let source = form(&control("TextBox", "T", &members));
+    let mut environment = environment();
+    environment.decimal_symbol = ',';
+    let out = encode_form(
+        &parse_frm(&source).unwrap(),
+        &identity(),
+        &environment,
+        &|_: &str| None,
+    )
+    .unwrap();
+    let object = [
+        header([2, 0, 0, 4, 0, 0, 0, 0]),
+        wide("12,5"),
+        footer(0, 0),
+    ]
+    .concat();
+    assert_eq!(out, text_box_with(&object));
 }

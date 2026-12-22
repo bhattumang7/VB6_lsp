@@ -28,6 +28,8 @@ pub struct Environment {
     pub list_windows: Vec<ListWindow>,
     /// The decimal symbol of the user's locale; `.` when it cannot be read.
     pub decimal_symbol: char,
+    /// The locale of the thread that loads the forms.
+    pub thread_locale: u32,
     /// The width and height in pixels of a thin window border.
     pub window_border: (i32, i32),
     /// The sizes of the pictures that give a picture box or an image its size and

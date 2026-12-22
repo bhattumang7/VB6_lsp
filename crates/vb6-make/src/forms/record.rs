@@ -615,7 +615,13 @@ fn write_property(
                 _ => None,
             });
             if let Some(members) = members {
-                if let Some(object) = format::save(&block.name, class.name, members, companions)? {
+                if let Some(object) = format::save(
+                    &block.name,
+                    class.name,
+                    members,
+                    companions,
+                    context.environment,
+                )? {
                     out.push(code);
                     out.extend_from_slice(&object);
                 }
