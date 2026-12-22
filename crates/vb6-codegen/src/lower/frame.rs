@@ -1,0 +1,115 @@
+//! What a procedure's descriptor needs to know about its frame.
+
+use vb6_sema::frontend::ast::ProcKind;
+use vb6_sema::sema::{BoundProc, VbaType};
+use vb6_syntax::frontend::ast::LabelRef;
+
+use super::{LowerCtx, LowerError};
+use crate::bind::{LocalVar, UdtLocal};
+
+/// The frame of one procedure of a module.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcedureFrame {
+    /// A `Declare`: no code and no frame.
+    External,
+    Laid(FrameInfo),
+    /// A `Function` or `Property Get`: the slots of its result are not laid
+    /// out, so neither is the frame around them.
+    ResultNotLaidOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameInfo {
+    /// Frame offset just past the parameters.
+    pub parameters_end: i16,
+    /// The lowest frame offset in use.
+    pub frame_low: i16,
+    /// The local variables held in the frame, in declaration order.
+    pub locals: Vec<FrameVariable>,
+    /// The frame also holds temporaries, which are not listed here.
+    pub unlisted_temporaries: bool,
+    /// Numeric labels: the one first mentioned last comes first.
+    pub line_labels: Vec<LineLabel>,
+    /// The values that operands too wide for their instruction index.
+    pub wide_operands: Vec<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FrameVariable {
+    /// Index into the procedure's declared locals.
+    pub local_idx: usize,
+    /// The variable's name.
+    pub sym_id: u32,
+    pub offset: i16,
+    pub vba_type: VbaType,
+    /// The length of a `String * n`.
+    pub fixed_string_len: Option<u16>,
+    /// The number of dimensions of a fixed-size array.
+    pub array_dims: Option<u16>,
+    /// Declared `As New`.
+    pub is_new: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineLabel {
+    pub line: u16,
+    /// Where the labelled code starts.
+    pub code_offset: u16,
+}
+
+/// The locals that own frame storage: all but `Static` and `Const` ones.
+pub(super) fn frame_variables(
+    proc: &BoundProc,
+    slots: &[LocalVar],
+    udts: &[Option<UdtLocal>],
+) -> Vec<FrameVariable> {
+    proc.locals
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| !v.is_static && !v.is_const)
+        .map(|(local_idx, v)| FrameVariable {
+            local_idx,
+            sym_id: v.sym_id,
+            offset: udts[local_idx]
+                .as_ref()
+                .map_or(slots[local_idx].frame_offset, |udt| udt.base_offset),
+            vba_type: v.vba_type.clone(),
+            fixed_string_len: v.fixed_string_len,
+            array_dims: v.array_dims,
+            is_new: v.is_new,
+        })
+        .collect()
+}
+
+/// Remember the first mention of a numeric label.
+pub(super) fn note_label(ctx: &LowerCtx, target: LabelRef) {
+    if let LabelRef::Line(_) = target {
+        let mut mentioned = ctx.numeric_labels.borrow_mut();
+        if !mentioned.contains(&target) {
+            mentioned.push(target);
+        }
+    }
+}
+
+/// Complete `info` with what emitting the body collected.
+pub(super) fn procedure_frame(
+    ctx: &LowerCtx,
+    mut info: FrameInfo,
+) -> Result<ProcedureFrame, LowerError> {
+    if matches!(ctx.proc.kind, ProcKind::Function | ProcKind::PropGet) {
+        return Ok(ProcedureFrame::ResultNotLaidOut);
+    }
+    let labels = ctx.labels.borrow();
+    for &target in ctx.numeric_labels.borrow().iter().rev() {
+        let LabelRef::Line(line) = target else { continue };
+        let line = u16::try_from(line).map_err(|_| LowerError::LineNumberOutOfRange)?;
+        let code_offset = labels
+            .iter()
+            .find(|(label, _)| *label == target)
+            .map(|&(_, offset)| offset)
+            .ok_or(LowerError::Unresolved)?;
+        info.line_labels.push(LineLabel { line, code_offset });
+    }
+    info.wide_operands = ctx.wide_operands.borrow().clone();
+    Ok(ProcedureFrame::Laid(info))
+}

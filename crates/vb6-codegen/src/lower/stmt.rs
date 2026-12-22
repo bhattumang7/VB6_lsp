@@ -2,6 +2,7 @@ use crate::constants::Code;
 use super::*;
 use super::assign::*;
 use super::decl::*;
+use super::frame;
 use super::expr::*;
 use super::file_io::lower_file_io;
 use super::intrinsics::*;
@@ -130,6 +131,7 @@ pub(super) fn lower_stmt(
         // A line label emits no code; it records the current byte offset as the
         // jump target for any `GoTo`/`Exit` referencing it.
         ExprNode::Label { target } => {
+            frame::note_label(ctx, *target);
             ctx.labels.borrow_mut().push((*target, out.len() as u16));
             Ok(())
         }
@@ -238,6 +240,7 @@ pub(super) fn lower_stmt(
 /// Emit a 2-byte placeholder and record it for backpatching to `target`'s
 /// byte offset at procedure end.
 fn push_label_patch(ctx: &LowerCtx, out: &mut Code, target: LabelRef) {
+    frame::note_label(ctx, target);
     let patch = out.len();
     out.extend_from_slice(&[0x00, 0x00]);
     ctx.goto_patches.borrow_mut().push((target, patch));

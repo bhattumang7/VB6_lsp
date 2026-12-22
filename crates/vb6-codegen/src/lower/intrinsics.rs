@@ -1,6 +1,5 @@
 use crate::constants::{Code, Constant};
 use super::*;
-use super::argcoerce::{coerce_argument, argument_class, ArgCoerceOutcome};
 use super::decl::*;
 use super::expr::*;
 
@@ -461,7 +460,7 @@ fn push_class_arg(
 ) -> Result<(), LowerError> {
     let is_plain_var = is_plain_var_arg(ctx, expr_arena, arg.node, arg.ty);
     if is_plain_var && !arg.needs_staging {
-        return push_plain_var_arg(ctx, expr_arena, arg, out);
+        return push_plain_var_arg(ctx, arg, out);
     }
     if let VbaType::Array(_) = arg.ty {
         return push_array_arg(ctx, arg, out);
@@ -472,20 +471,7 @@ fn push_class_arg(
         return Ok(());
     }
     let coerce = vba_type_to_node_tag(arg.ty);
-    let direct_bytes = emit_coerced_expr_bytes(ctx, arg.node, coerce, expr_arena)?;
-
-    // `coerce_argument`, Object-ByVal side: applies only to a plain same-type
-    // variable source. `Object` always stages, so this is where a plain Object
-    // variable ByVal argument lands. The `Value` node gives the bytes used, with a
-    // debug assertion against `direct_bytes`. Every other source shape
-    // (non-plain-variable, non-Object, or a literal/expression) goes through
-    // `lower_expr_coerced` + `coerce_assign_value`.
-    let coerced_object_bytes = if matches!(arg.ty, VbaType::Object) && arg.by_val && is_plain_var {
-        coerced_byval_bytes(ctx, expr_arena, arg.node, arg.ty, "Object-ByVal")
-    } else {
-        None
-    };
-    extend_checked(out, coerced_object_bytes, direct_bytes, "Object-ByVal");
+    out.extend(emit_coerced_expr_bytes(ctx, arg.node, coerce, expr_arena)?);
 
     if !arg.needs_staging {
         // ByVal, non-addressable source, scalar type: push the computed
@@ -496,123 +482,32 @@ fn push_class_arg(
     Ok(())
 }
 
-/// Render the byte sequence `coerce_argument` produces for a ByVal plain
-/// variable argument, or `None` (after a debug assertion) when it does not
-/// yield a value node.
-fn coerced_byval_bytes(
-    ctx: &LowerCtx,
-    expr_arena: &ExprArena,
-    arg: NodeId,
-    ty: &VbaType,
-    what: &str,
-) -> Option<Code> {
-    let mut scratch = NodeArena::new();
-    match coerce_argument(ctx, arg, ty, true, 0x10, expr_arena, &mut scratch) {
-        Ok(ArgCoerceOutcome::Value(node)) => {
-            let mut emitter = Emitter::new(&scratch);
-            emitter.emit_expr(node, 2);
-            Some(emitter.into_code())
-        }
-        other => {
-            debug_assert!(
-                false,
-                "coerce_argument disagreed with the direct {what} plain-variable path: {other:?}"
-            );
-            None
-        }
-    }
-}
-
-/// Append `coerced` when present, asserting in debug builds that it equals
-/// `direct`; otherwise append `direct`.
-fn extend_checked(out: &mut Code, coerced: Option<Code>, direct: Code, what: &str) {
-    match coerced {
-        Some(bytes) => {
-            debug_assert_eq!(
-                bytes, direct,
-                "coerce_argument's {what} output differs from the direct encoding"
-            );
-            out.extend(bytes);
-        }
-        None => out.extend(direct),
-    }
-}
-
 /// A plain same-type local-variable argument needing no staging: ByVal loads
 /// its own value directly, ByRef pushes its own address.
 fn push_plain_var_arg(
     ctx: &LowerCtx,
-    expr_arena: &ExprArena,
     arg: &ClassArg,
     out: &mut Code,
 ) -> Result<(), LowerError> {
     let off = arg_var_offset(ctx, arg.node).ok_or(LowerError::UnsupportedNode)?;
     if arg.by_val {
-        push_plain_var_byval(ctx, expr_arena, arg, off, out);
+        push_plain_var_byval(arg, off, out);
     } else {
-        push_plain_var_byref(ctx, expr_arena, arg, off, out);
+        push_plain_var_byref(off, out);
     }
     Ok(())
 }
 
-/// `coerce_argument` is the byte source for Integer ByVal: its `Value(node)` is
-/// rendered through the same `Emitter` and used directly. `Variant` has the same
-/// argument class but not the same load (`lower_expr_coerced` errors on a bare
-/// Variant reference; its bytes are `fc ed <offset>`, see
-/// `emit_sized_value_load`'s `16 =>` arm). `emit_sized_value_load` is used for
-/// every other type.
-fn push_plain_var_byval(
-    ctx: &LowerCtx,
-    expr_arena: &ExprArena,
-    arg: &ClassArg,
-    off: i16,
-    out: &mut Code,
-) {
-    let ty = arg.ty;
-    let coerced = if matches!(ty, VbaType::Integer)
-        && argument_class(ty, true) == Some(4)
-    {
-        coerced_byval_bytes(ctx, expr_arena, arg.node, ty, "ByVal")
-    } else {
-        None
-    };
-    let mut direct_bytes = Code::new();
-    emit_sized_value_load(static_var_size(ty), off, &mut direct_bytes);
-    extend_checked(out, coerced, direct_bytes, "ByVal");
+/// A `ByVal` variable is loaded by its size; `Variant` has its own form of the
+/// 16-byte load (see `emit_sized_value_load`).
+fn push_plain_var_byval(arg: &ClassArg, off: i16, out: &mut Code) {
+    emit_sized_value_load(static_var_size(arg.ty), off, out);
 }
 
-/// `coerce_argument` supplies the operand for the ByRef plain-variable case of
-/// Integer/String/Variant: its `AddressOfOriginal(offset)` carries the operand
-/// the `04 <offset>` sequence needs. Other types use the locally computed `off`.
-fn push_plain_var_byref(
-    ctx: &LowerCtx,
-    expr_arena: &ExprArena,
-    arg: &ClassArg,
-    off: i16,
-    out: &mut Code,
-) {
-    let coerced_off = if argument_class(arg.ty, false) == Some(7) {
-        let mut scratch = NodeArena::new();
-        match coerce_argument(ctx, arg.node, arg.ty, false, 0x10, expr_arena, &mut scratch) {
-            Ok(ArgCoerceOutcome::AddressOfOriginal(bound_off)) => Some(bound_off),
-            other => {
-                debug_assert!(
-                    false,
-                    "coerce_argument disagreed with the direct ByRef plain-variable path: {other:?}"
-                );
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let emit_off = coerced_off.unwrap_or(off);
-    debug_assert_eq!(
-        emit_off, off,
-        "coerce_argument's ByRef offset differs from the variable's offset"
-    );
+/// A `ByRef` variable is passed as its own address.
+fn push_plain_var_byref(off: i16, out: &mut Code) {
     out.push(0x04);
-    out.extend_from_slice(&emit_off.to_le_bytes());
+    out.extend_from_slice(&off.to_le_bytes());
 }
 
 /// An `Array` parameter's argument (always a plain array variable — VB6 has no

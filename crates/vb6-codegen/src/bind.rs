@@ -410,6 +410,11 @@ impl ProcFrame {
     }
 
     /// Total bytes used by locals so far (unsigned frame growth).
+    /// The lowest frame offset allocated so far.
+    pub fn low(&self) -> i16 {
+        self.cursor
+    }
+
     pub fn locals_frame_bytes(&self) -> u16 {
         (PROC_FRAME_BASE - self.cursor) as u16
     }
@@ -456,6 +461,9 @@ impl Default for ProcFrame {
 /// frame pointer: `ByVal p As Long` is loaded from
 /// frame offset +12.
 pub const PROC_PARAM_BASE: i16 = 12;
+
+/// A `ByRef` parameter is the address of the argument, whatever its type.
+const POINTER_SLOT: i16 = 4;
 
 /// Stack step in bytes for a parameter of a given type context.  Parameters
 /// occupy at least one DWORD (4 bytes) of stack space; 8-byte types (Double,
@@ -533,11 +541,16 @@ impl ParamFrame {
 
     fn alloc_param(&mut self, type_ctx: usize, byref: bool) -> ParamVar {
         let offset = self.cursor;
-        self.cursor += param_step(type_ctx);
+        self.cursor += if byref { POINTER_SLOT } else { param_step(type_ctx) };
         ParamVar { type_ctx, frame_offset: offset, byref }
     }
 
     /// Resolve a declared parameter name to its `ParamVar`.
+    /// The offset just past the parameters declared so far.
+    pub fn end(&self) -> i16 {
+        self.cursor
+    }
+
     pub fn resolve(&self, name: &str) -> Option<ParamVar> {
         self.vars.get(name).copied()
     }

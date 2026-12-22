@@ -288,7 +288,7 @@ fn param_frame_from_types_two_longs() {
     // `Sub Foo(ByVal p As Long, ByVal q As Long)` → p at +12, q at +16.
     let types = [VbaType::Long, VbaType::Long];
     let byref = [false, false];
-    let slots = param_frame_from_types(&types, &byref).unwrap();
+    let slots = param_frame_from_types(&types, &byref).unwrap().0;
     assert_eq!(slots[0].frame_offset, 12);
     assert_eq!(slots[1].frame_offset, 16);
 }
@@ -298,7 +298,7 @@ fn emit_resolved_byval_param_load_by_index() {
     // Load the second ByVal Long param (index 1) → `6c 10 00`. ✓
     let types = [VbaType::Long, VbaType::Long];
     let byref = [false, false];
-    let slots = param_frame_from_types(&types, &byref).unwrap();
+    let slots = param_frame_from_types(&types, &byref).unwrap().0;
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     emit_resolved_param_load(&mut e, 1, &types, &slots).unwrap();
@@ -310,7 +310,7 @@ fn emit_resolved_byref_param_load_by_index() {
     // Load a ByRef Long param at index 0 → `80 0c 00`. ✓
     let types = [VbaType::Long];
     let byref = [true];
-    let slots = param_frame_from_types(&types, &byref).unwrap();
+    let slots = param_frame_from_types(&types, &byref).unwrap().0;
     let arena = NodeArena::new();
     let mut e = Emitter::new(&arena);
     emit_resolved_param_load(&mut e, 0, &types, &slots).unwrap();

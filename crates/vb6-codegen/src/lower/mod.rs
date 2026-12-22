@@ -27,17 +27,18 @@ use crate::emit::Emitter;
 use crate::node::{NodeArena, NodeRef};
 use crate::tables::RT_STORE_BY_CTX;
 
-mod argcoerce;
 mod assign;
 mod decl;
 mod expr;
 mod file_io;
+mod frame;
 mod intrinsics;
 mod objects;
 mod stmt;
 
 use decl::*;
 use stmt::*;
+pub use frame::{FrameInfo, FrameVariable, LineLabel, ProcedureFrame};
 
 /// Errors that can arise while lowering a proc.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,6 +52,10 @@ pub enum LowerError {
     UnsupportedNode,
     /// `proc_idx` exceeds `module.procs.len()`.
     ProcIndexOutOfRange,
+    /// The procedure does not fit the 16-bit offsets of its descriptor.
+    ProcedureTooLarge,
+    /// A numeric line label outside the range of line numbers.
+    LineNumberOutOfRange,
 }
 
 impl From<UnsupportedType> for LowerError {
@@ -188,6 +193,8 @@ pub struct ModuleCode {
     pub constants: Vec<Constant>,
     /// One entry per procedure, in declaration order. A `Declare` has no code.
     pub procs: Vec<ProcCode>,
+    /// The frame of each procedure, parallel to `procs`.
+    pub frames: Vec<ProcedureFrame>,
 }
 
 /// The p-code of one procedure.
@@ -223,20 +230,23 @@ pub fn lower_module_with_classes(
     let mut table = ConstantTable::default();
     let mut static_base: u16 = 0;
     let mut procs = Vec::with_capacity(module.procs.len());
+    let mut frames = Vec::with_capacity(module.procs.len());
     for idx in 0..module.procs.len() {
         // A `Declare` (external DLL function) is collected as a callable
         // procedure with no body (`body == u32::MAX`). Keeping an entry for it
         // keeps every other procedure's index.
         if module.procs[idx].body == u32::MAX {
             procs.push(ProcCode::default());
+            frames.push(ProcedureFrame::External);
             continue;
         }
-        let (code, next_static) = lower_body(module, idx, expr_arena, module_desc, static_base)?;
-        static_base = next_static;
-        let (code, constants) = table.number(code);
+        let body = lower_body(module, idx, expr_arena, module_desc, static_base)?;
+        static_base = body.static_cursor;
+        frames.push(body.frame);
+        let (code, constants) = table.number(body.code);
         procs.push(ProcCode { code, constants });
     }
-    Ok(ModuleCode { constants: table.into_entries(), procs })
+    Ok(ModuleCode { constants: table.into_entries(), procs, frames })
 }
 
 /// Lower one procedure as if it were the only one of its module: its constant
@@ -260,12 +270,18 @@ pub fn lower_proc_with_classes(
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<Vec<u8>, LowerError> {
-    let (code, _static) = lower_body(module, proc_idx, expr_arena, module_desc, 0)?;
-    Ok(ConstantTable::default().number(code).0)
+    let body = lower_body(module, proc_idx, expr_arena, module_desc, 0)?;
+    Ok(ConstantTable::default().number(body.code).0)
 }
 
-/// Lower one procedure's body. Returns its code and the static-block cursor
-/// after its `Static` locals.
+struct LoweredBody {
+    code: Code,
+    /// The static-block cursor after the procedure's `Static` locals.
+    static_cursor: u16,
+    frame: ProcedureFrame,
+}
+
+/// Lower one procedure's body.
 ///
 /// Frame layout: locals at negative offsets from -136 downward (4 bytes per
 /// Integer/Long/Single/Object, 8 bytes per Double/Currency), parameters at
@@ -280,7 +296,7 @@ fn lower_body(
     expr_arena: &ExprArena,
     module_desc: u16,
     static_base: u16,
-) -> Result<(Code, u16), LowerError> {
+) -> Result<LoweredBody, LowerError> {
     let proc = module.procs.get(proc_idx).ok_or(LowerError::ProcIndexOutOfRange)?;
 
     let user_local_count = proc.locals.len();
@@ -293,6 +309,8 @@ fn lower_body(
     let mut frame = ProcFrame::new();
     let LocalLayout { slots: mut local_slots, udts, classes, static_offsets, static_cursor } =
         layout_user_locals(module, proc, &mut frame, static_base)?;
+    let locals = frame::frame_variables(proc, &local_slots, &udts);
+    let locals_low = frame.low();
 
     // 2 Long hidden slots per For loop.
     let for_count = count_for_loops(NodeId(proc.body), expr_arena);
@@ -358,8 +376,11 @@ fn lower_body(
     let global_types: Vec<VbaType> =
         module.module_vars.iter().map(|v| v.vba_type.clone()).collect();
 
-    let param_slots = param_frame_from_types(&param_types, &param_byref)?;
+    let (param_slots, parameters_end) = param_frame_from_types(&param_types, &param_byref)?;
     let global_slots = global_frame_from_types(&global_types, module_desc)?;
+
+    let frame_low = frame.low();
+    let unlisted_temporaries = frame_low != locals_low;
 
     let ctx = LowerCtx {
         module,
@@ -385,6 +406,8 @@ fn lower_body(
         redimmed_arrays: RefCell::new(std::collections::HashSet::new()),
         labels: RefCell::new(Vec::new()),
         goto_patches: RefCell::new(Vec::new()),
+        numeric_labels: RefCell::new(Vec::new()),
+        wide_operands: RefCell::new(Vec::new()),
         exit_stack: RefCell::new(Vec::new()),
         module_desc,
         static_offsets,
@@ -414,20 +437,48 @@ fn lower_body(
     // whatever the last statement is: after an explicit `Exit Sub` there are
     // two (`Sub Main() : Exit Sub : End Sub` is `14 14`).
     out.push(0x14);
-    Ok((out, static_cursor))
+
+    let frame = frame::procedure_frame(
+        &ctx,
+        FrameInfo {
+            parameters_end,
+            frame_low,
+            locals,
+            unlisted_temporaries,
+            line_labels: Vec::new(),
+            wide_operands: Vec::new(),
+        },
+    )?;
+    Ok(LoweredBody { code: out, static_cursor, frame })
 }
 
-/// Backpatch the line-table markers into a forward-delta chain: each marker's
-/// 1-byte operand is the byte distance to the next marker.
+/// A statement marker whose 1-byte operand is the distance to the next one.
+const LINE_MARKER: u8 = 0x00;
+/// A statement marker whose operand indexes the procedure's wide values, for
+/// a distance that does not fit in a byte.
+const WIDE_LINE_MARKER: u8 = 0x02;
+
+/// Backpatch the line-table markers into a forward-delta chain: each marker
+/// gives the byte distance to the next one.
 fn patch_line_markers(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
     let markers = ctx.line_markers.borrow();
     for w in markers.windows(2) {
-        // Marker = 0x00 opcode + 1-byte delta to the next marker.
+        debug_assert_eq!(out[w[0]], LINE_MARKER);
         let delta = w[1] - w[0];
-        if delta > 0xff {
-            return Err(LowerError::UnsupportedNode);
-        }
-        out[w[0] + 1] = delta as u8;
+        out[w[0] + 1] = match u8::try_from(delta) {
+            Ok(delta) => delta,
+            Err(_) => {
+                // A distance beyond 16 bits means a procedure too large to
+                // be described at all.
+                let delta = u16::try_from(delta).map_err(|_| LowerError::ProcedureTooLarge)?;
+                let mut wide = ctx.wide_operands.borrow_mut();
+                let index = wide.len();
+                wide.push(delta);
+                out[w[0]] = WIDE_LINE_MARKER;
+                // The operand keeps the low byte of the index.
+                index as u8
+            }
+        };
     }
     Ok(())
 }
@@ -646,6 +697,10 @@ struct LowerCtx<'m> {
     labels: RefCell<Vec<(LabelRef, u16)>>,
     /// Pending `GoTo` jumps: `(target label, patch offset)`, patched at proc end.
     goto_patches: RefCell<Vec<(LabelRef, usize)>>,
+    /// Numeric labels in the order the code first mentions them.
+    numeric_labels: RefCell<Vec<LabelRef>>,
+    /// Values of operands too wide for their instruction, by index.
+    wide_operands: RefCell<Vec<u16>>,
     /// Stack of `Exit For`/`Exit Do` patch lists — one per active loop; each entry
     /// is a byte offset to backpatch with the loop-end offset.
     exit_stack: RefCell<Vec<Vec<usize>>>,

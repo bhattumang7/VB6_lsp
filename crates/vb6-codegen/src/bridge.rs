@@ -219,7 +219,7 @@ pub fn emit_byref_param_store(
 pub fn param_frame_from_types(
     types: &[VbaType],
     byref_flags: &[bool],
-) -> Result<Vec<ParamVar>, UnsupportedType> {
+) -> Result<(Vec<ParamVar>, i16), UnsupportedType> {
     debug_assert_eq!(types.len(), byref_flags.len());
     let mut frame = ParamFrame::new();
     let mut out = Vec::with_capacity(types.len());
@@ -227,7 +227,7 @@ pub fn param_frame_from_types(
         let ctx = type_ctx(ty).ok_or(UnsupportedType)?;
         out.push(frame.declare_anon_param(ctx, byref));
     }
-    Ok(out)
+    Ok((out, frame.end()))
 }
 
 /// Emit a load of the parameter resolved to `param_idx`.
