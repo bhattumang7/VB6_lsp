@@ -13,6 +13,17 @@ pub struct Class {
     pub properties: &'static [Property],
     /// Every property name the class knows, saved or not.
     pub names: &'static [&'static str],
+    /// The properties that refuse some designer values.
+    pub limits: &'static [(&'static str, Limit)],
+}
+
+/// What a property accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// A number from zero to this one.
+    Value(u8),
+    /// Text of at most this many bytes.
+    Length(u16),
 }
 
 impl Class {
@@ -30,6 +41,14 @@ impl Class {
     /// Whether the class has a property of this name.
     pub fn knows(&self, property: &str) -> bool {
         self.names.iter().any(|n| n.eq_ignore_ascii_case(property))
+    }
+
+    /// What the property of this name accepts, if it refuses anything.
+    pub fn limit(&self, property: &str) -> Option<Limit> {
+        self.limits
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(property))
+            .map(|&(_, limit)| limit)
     }
 
     /// Whether controls of this class have no window of their own.

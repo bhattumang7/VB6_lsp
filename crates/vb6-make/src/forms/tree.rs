@@ -94,10 +94,10 @@ fn is_menu(block: &BeginBlock) -> bool {
 }
 
 /// The tab index each control ends up with. The controls are loaded in the order of
-/// the designer section and first hold their place in that order. A line then sets the
-/// number, except that a number already taken, or none at all, leaves the control without
-/// one; a negative number is refused, so that the control keeps its place. Once all are
-/// loaded, those without a number, or with one past the last, get the free ones in turn.
+/// the designer section. A line sets the number, except that a number already taken, or
+/// none at all, leaves the control without one; a negative number is refused. Once all
+/// are loaded, those without a number, or with one past the last, get the free ones in
+/// turn.
 fn tab_order(
     root: &BeginBlock,
     companions: &Companions<'_>,
@@ -113,10 +113,9 @@ fn tab_order(
     ) -> Result<(), FormError> {
         for child in &block.children {
             if class_of(child).knows("TabIndex") {
-                let place = i16::try_from(order.len()).map_err(|_| FormError::TooManyControls)?;
                 let index = match value::find(child, "TabIndex", companions) {
                     Some(v) => match v.short()? {
-                        n if n < 0 => place,
+                        n if n < 0 => return Err(v.refused()),
                         n if n != UNNUMBERED && taken.insert(n) => n,
                         _ => UNNUMBERED,
                     },
@@ -134,6 +133,7 @@ fn tab_order(
     load(root, companions, &mut taken, &mut order)?;
 
     let count = order.len();
+    i16::try_from(count).map_err(|_| FormError::TooManyControls)?;
     let mut free = (0..).filter(|n| !taken.contains(n));
     Ok(order
         .into_iter()

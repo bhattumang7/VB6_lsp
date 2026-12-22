@@ -21,7 +21,8 @@ pub struct Value<'a> {
     companions: &'a Companions<'a>,
 }
 
-/// The plain (not `BeginProperty`) line named `name`, if the block has one.
+/// The plain (not `BeginProperty`) line named `name`, if the block has one. Of a repeated
+/// line the last one holds.
 pub fn find<'a>(
     block: &'a BeginBlock,
     name: &str,
@@ -37,7 +38,7 @@ pub fn find_in<'a>(
     name: &str,
     companions: &'a Companions<'a>,
 ) -> Option<Value<'a>> {
-    properties.iter().find_map(|p| match &p.value {
+    properties.iter().rev().find_map(|p| match &p.value {
         PropValue::Scalar(text) if p.name.eq_ignore_ascii_case(name) => Some(Value {
             control,
             property: p.name.as_str(),
@@ -51,6 +52,14 @@ pub fn find_in<'a>(
 impl<'a> Value<'a> {
     pub fn bad(&self) -> FormError {
         FormError::BadValue {
+            control: self.control.to_string(),
+            property: self.property.to_string(),
+            value: self.text.to_string(),
+        }
+    }
+
+    pub fn refused(&self) -> FormError {
+        FormError::Refused {
             control: self.control.to_string(),
             property: self.property.to_string(),
             value: self.text.to_string(),

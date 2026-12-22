@@ -51,6 +51,13 @@ pub enum FormError {
         property: String,
         value: String,
     },
+    /// A value the control refuses. The line is logged as a load error, and a program
+    /// with a load error is not made.
+    Refused {
+        control: String,
+        property: String,
+        value: String,
+    },
     MissingCompanion(String),
     Companion(FrxError),
     /// Text with a character the code page does not have.
@@ -78,6 +85,13 @@ impl fmt::Display for FormError {
                 value,
             } => {
                 write!(f, "bad value for {property} of {control}: {value}")
+            }
+            FormError::Refused {
+                control,
+                property,
+                value,
+            } => {
+                write!(f, "{control} refuses {value} for {property}")
             }
             FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
             FormError::Companion(e) => write!(f, "companion file: {e}"),

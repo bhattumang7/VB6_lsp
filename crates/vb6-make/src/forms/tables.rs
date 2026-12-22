@@ -1,6 +1,6 @@
 //! Property tables of the built-in classes. Generated; do not edit by hand.
 
-use super::class::{Class, DefaultValue, Kind, Property};
+use super::class::{Class, DefaultValue, Kind, Limit, Property};
 
 const PICTUREBOX: Class = Class {
     name: "PictureBox",
@@ -348,6 +348,18 @@ const PICTUREBOX: Class = Class {
         "DataFormat",
         "HasDC",
     ],
+    limits: &[
+        ("DrawStyle", Limit::Value(6)),
+        ("FillStyle", Limit::Value(7)),
+        ("BorderStyle", Limit::Value(1)),
+        ("LinkMode", Limit::Value(3)),
+        ("DragMode", Limit::Value(1)),
+        ("Align", Limit::Value(4)),
+        ("IMEMode", Limit::Value(10)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDragMode", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(2)),
+    ],
 };
 
 const LABEL: Class = Class {
@@ -607,6 +619,15 @@ const LABEL: Class = Class {
         "OLEDropMode",
         "DataMember",
         "DataFormat",
+    ],
+    limits: &[
+        ("BorderStyle", Limit::Value(1)),
+        ("Alignment", Limit::Value(2)),
+        ("LinkMode", Limit::Value(3)),
+        ("DragMode", Limit::Value(1)),
+        ("BackStyle", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
     ],
 };
 
@@ -921,6 +942,17 @@ const TEXTBOX: Class = Class {
         "DataMember",
         "DataFormat",
     ],
+    limits: &[
+        ("BorderStyle", Limit::Value(1)),
+        ("LinkMode", Limit::Value(3)),
+        ("ScrollBars", Limit::Value(3)),
+        ("DragMode", Limit::Value(1)),
+        ("Alignment", Limit::Value(2)),
+        ("IMEMode", Limit::Value(10)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDragMode", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(2)),
+    ],
 };
 
 const FRAME: Class = Class {
@@ -1103,6 +1135,12 @@ const FRAME: Class = Class {
         "ToolTipText",
         "OLEDropMode",
         "BorderStyle",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+        ("BorderStyle", Limit::Value(1)),
     ],
 };
 
@@ -1336,6 +1374,12 @@ const COMMANDBUTTON: Class = Class {
         "UseMaskColor",
         "Style",
         "CausesValidation",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+        ("Style", Limit::Value(1)),
     ],
 };
 
@@ -1605,6 +1649,14 @@ const CHECKBOX: Class = Class {
         "DataMember",
         "DataFormat",
     ],
+    limits: &[
+        ("Value", Limit::Value(2)),
+        ("DragMode", Limit::Value(1)),
+        ("Alignment", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("Style", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+    ],
 };
 
 const OPTIONBUTTON: Class = Class {
@@ -1843,6 +1895,13 @@ const OPTIONBUTTON: Class = Class {
         "MaskColor",
         "UseMaskColor",
         "CausesValidation",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("Alignment", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("Style", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
     ],
 };
 
@@ -2119,6 +2178,14 @@ const COMBOBOX: Class = Class {
         "DataMember",
         "DataFormat",
     ],
+    limits: &[
+        ("Style", Limit::Value(2)),
+        ("DragMode", Limit::Value(1)),
+        ("IMEMode", Limit::Value(10)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDragMode", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+    ],
 };
 
 const LISTBOX: Class = Class {
@@ -2394,6 +2461,15 @@ const LISTBOX: Class = Class {
         "DataMember",
         "DataFormat",
     ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("MultiSelect", Limit::Value(2)),
+        ("IMEMode", Limit::Value(10)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDragMode", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+        ("Style", Limit::Value(1)),
+    ],
 };
 
 const HSCROLLBAR: Class = Class {
@@ -2551,6 +2627,7 @@ const HSCROLLBAR: Class = Class {
         "RightToLeft",
         "CausesValidation",
     ],
+    limits: &[("DragMode", Limit::Value(1))],
 };
 
 const VSCROLLBAR: Class = Class {
@@ -2708,6 +2785,7 @@ const VSCROLLBAR: Class = Class {
         "RightToLeft",
         "CausesValidation",
     ],
+    limits: &[("DragMode", Limit::Value(1))],
 };
 
 const TIMER: Class = Class {
@@ -2755,6 +2833,7 @@ const TIMER: Class = Class {
     names: &[
         "Name", "Index", "Enabled", "Interval", "Parent", "Tag", "Left", "Top",
     ],
+    limits: &[],
 };
 
 const FORM: Class = Class {
@@ -3099,6 +3178,17 @@ const FORM: Class = Class {
         "PaletteMode",
         "Moveable",
     ],
+    limits: &[
+        ("WindowState", Limit::Value(2)),
+        ("DrawStyle", Limit::Value(6)),
+        ("FillStyle", Limit::Value(7)),
+        ("BorderStyle", Limit::Value(5)),
+        ("LinkMode", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("StartUpPosition", Limit::Value(3)),
+        ("OLEDropMode", Limit::Value(1)),
+        ("PaletteMode", Limit::Value(2)),
+    ],
 };
 
 const DRIVELISTBOX: Class = Class {
@@ -3272,6 +3362,11 @@ const DRIVELISTBOX: Class = Class {
         "OLEDropMode",
         "TopIndex",
         "CausesValidation",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
     ],
 };
 
@@ -3460,6 +3555,13 @@ const DIRLISTBOX: Class = Class {
         "OLEDropMode",
         "TopIndex",
         "CausesValidation",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("IMEMode", Limit::Value(10)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDragMode", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
     ],
 };
 
@@ -3700,6 +3802,14 @@ const FILELISTBOX: Class = Class {
         "OLEDropMode",
         "CausesValidation",
     ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("MultiSelect", Limit::Value(2)),
+        ("IMEMode", Limit::Value(10)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDragMode", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+    ],
 };
 
 const MENU: Class = Class {
@@ -3793,6 +3903,10 @@ const MENU: Class = Class {
         "WindowList",
         "HelpContextID",
         "NegotiatePosition",
+    ],
+    limits: &[
+        ("Caption", Limit::Length(235)),
+        ("NegotiatePosition", Limit::Value(3)),
     ],
 };
 
@@ -3993,6 +4107,13 @@ const MDIFORM: Class = Class {
         "OLEDropMode",
         "Moveable",
     ],
+    limits: &[
+        ("WindowState", Limit::Value(2)),
+        ("LinkMode", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("StartUpPosition", Limit::Value(3)),
+        ("OLEDropMode", Limit::Value(1)),
+    ],
 };
 
 const SHAPE: Class = Class {
@@ -4100,6 +4221,12 @@ const SHAPE: Class = Class {
         "FillStyle",
         "Container",
     ],
+    limits: &[
+        ("Shape", Limit::Value(5)),
+        ("BorderStyle", Limit::Value(6)),
+        ("BackStyle", Limit::Value(1)),
+        ("FillStyle", Limit::Value(7)),
+    ],
 };
 
 const LINE: Class = Class {
@@ -4190,6 +4317,7 @@ const LINE: Class = Class {
         "BorderWidth",
         "Container",
     ],
+    limits: &[("BorderStyle", Limit::Value(6))],
 };
 
 const IMAGE: Class = Class {
@@ -4353,6 +4481,13 @@ const IMAGE: Class = Class {
         "OLEDropMode",
         "DataMember",
         "DataFormat",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("BorderStyle", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDragMode", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(2)),
     ],
 };
 
@@ -4600,6 +4735,17 @@ const DATA: Class = Class {
         "ToolTipText",
         "DefaultType",
         "DefaultCursorType",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("Align", Limit::Value(4)),
+        ("BOFAction", Limit::Value(1)),
+        ("EOFAction", Limit::Value(2)),
+        ("RecordsetType", Limit::Value(2)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+        ("DefaultType", Limit::Value(2)),
+        ("DefaultCursorType", Limit::Value(3)),
     ],
 };
 
@@ -4882,6 +5028,17 @@ const OLE: Class = Class {
         "WhatsThisHelpID",
         "Container",
         "Appearance",
+    ],
+    limits: &[
+        ("DragMode", Limit::Value(1)),
+        ("BorderStyle", Limit::Value(1)),
+        ("UpdateOptions", Limit::Value(2)),
+        ("SizeMode", Limit::Value(3)),
+        ("AutoActivate", Limit::Value(3)),
+        ("OLETypeAllowed", Limit::Value(2)),
+        ("DisplayType", Limit::Value(1)),
+        ("BackStyle", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
     ],
 };
 
@@ -5176,6 +5333,20 @@ const USERCONTROL: Class = Class {
         "EditAtDesignTime",
         "HyperLink",
     ],
+    limits: &[
+        ("DrawStyle", Limit::Value(6)),
+        ("FillStyle", Limit::Value(7)),
+        ("DataBindingBehavior", Limit::Value(2)),
+        ("ClipBehavior", Limit::Value(1)),
+        ("Appearance", Limit::Value(1)),
+        ("DataSourceBehavior", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+        ("PaletteMode", Limit::Value(4)),
+        ("HitBehavior", Limit::Value(2)),
+        ("BackStyle", Limit::Value(1)),
+        ("BorderStyle", Limit::Value(1)),
+        ("AccessKeys", Limit::Length(256)),
+    ],
 };
 
 const PROPERTYPAGE: Class = Class {
@@ -5395,6 +5566,12 @@ const PROPERTYPAGE: Class = Class {
         "SelectedControls",
         "Changed",
         "StandardSize",
+    ],
+    limits: &[
+        ("DrawStyle", Limit::Value(6)),
+        ("FillStyle", Limit::Value(7)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
     ],
 };
 
@@ -5635,6 +5812,13 @@ const USERDOCUMENT: Class = Class {
         "ViewportWidth",
         "HyperLink",
         "Icon",
+    ],
+    limits: &[
+        ("DrawStyle", Limit::Value(6)),
+        ("FillStyle", Limit::Value(7)),
+        ("Appearance", Limit::Value(1)),
+        ("OLEDropMode", Limit::Value(1)),
+        ("ScrollBars", Limit::Value(3)),
     ],
 };
 

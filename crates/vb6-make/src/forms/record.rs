@@ -3,7 +3,7 @@
 use vb6_formats::frm::{BeginBlock, PropKind, PropValue};
 use vb6_formats::frx::records::StdFontRecord;
 
-use super::class::{Class, DefaultValue, Kind, Property};
+use super::class::{Class, DefaultValue, Kind, Limit, Property};
 use super::scale::{Axis, Environment, Scale};
 use super::value::{self, Companions, Value};
 use super::FormError;
@@ -36,6 +36,7 @@ pub fn write(
     context: &Context<'_>,
 ) -> Result<(), FormError> {
     check_properties(class, block)?;
+    check_refusals(class, block, context)?;
     let index = match value::find(block, "Index", context.companions) {
         Some(v) if !class.is_form() => Some(v.short()?).filter(|&i| i != -1),
         _ => None,
@@ -78,6 +79,43 @@ fn check_properties(class: &Class, block: &BeginBlock) -> Result<(), FormError> 
                 control: block.name.clone(),
                 property: property.name.clone(),
             });
+        }
+    }
+    Ok(())
+}
+
+/// Reject the values the control refuses to take.
+fn check_refusals(
+    class: &Class,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    for property in &block.properties {
+        let Some(v) = value::find(block, &property.name, context.companions) else {
+            continue;
+        };
+        let refused = match class.limit(&property.name) {
+            // The number is read as 16 unsigned bits, so that a negative one is too large.
+            Some(Limit::Value(maximum)) => v.integer()? as u16 > u16::from(maximum),
+            Some(Limit::Length(maximum)) => v.string()?.len() > usize::from(maximum),
+            None => match property.name.to_ascii_lowercase().as_str() {
+                "mousepointer" => {
+                    let pointer = v.integer()? as u16;
+                    pointer > 15 && pointer != 99
+                }
+                "width" => context
+                    .container
+                    .size(Axis::Horizontal, v.single()?)
+                    .is_none(),
+                "height" => context
+                    .container
+                    .size(Axis::Vertical, v.single()?)
+                    .is_none(),
+                _ => false,
+            },
+        };
+        if refused {
+            return Err(v.refused());
         }
     }
     Ok(())
@@ -302,8 +340,10 @@ fn write_position(
             .transpose()
     };
     let size = |name, axis| -> Result<i32, FormError> {
-        Ok(match line(name)? {
-            Some(n) => container.size(axis, n),
+        Ok(match value::find(block, name, context.companions) {
+            Some(v) => container
+                .size(axis, v.single()?)
+                .ok_or_else(|| v.refused())?,
             None => default_extent(class, name, context.environment).unwrap_or_else(|| {
                 unimplemented!(
                     "the {name} a new {} has when {} does not set it",

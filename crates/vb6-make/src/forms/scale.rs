@@ -90,14 +90,14 @@ impl Scale {
 
     /// The twips stored for a `Width` or `Height` line, read like [`Scale::position`]
     /// except that a container with units of its own takes the size without its sign.
-    /// A control refuses a size below zero, which leaves it the zero it started with.
-    pub fn size(self, axis: Axis, value: f32) -> i32 {
+    /// `None` for a size below zero, which a control refuses.
+    pub fn size(self, axis: Axis, value: f32) -> Option<i32> {
         let twips = if self == Scale::TWIPS {
             to_long(value)
         } else {
             self.twips(axis, self.units_of(axis, value).abs())
         };
-        twips.max(0)
+        (twips >= 0).then_some(twips)
     }
 
     /// The whole twips of `value`, in this container's units.

@@ -1,133 +1,10 @@
 //! Whole-output tests of the compiled form data: every expected byte is written out.
 
-use vb6_formats::frm::parse_frm;
-use vb6_formats::frx::records::StdFontRecord;
+mod form_support;
+
+use form_support::*;
 use vb6_formats::frx::{FrxError, FrxValue, PropKind};
-use vb6_make::forms::{
-    encode_form, Axis, Environment, FormError, FormIdentity, Scale, ScrollBarMetrics,
-};
-
-fn environment() -> Environment {
-    Environment {
-        twips_per_pixel_x: 15,
-        twips_per_pixel_y: 12,
-        default_font: StdFontRecord {
-            charset: 0,
-            flags: 0,
-            weight: 400,
-            size_times_10k: 82500,
-            name: b"MS Sans Serif".to_vec(),
-        },
-        scroll_bars: ScrollBarMetrics {
-            vertical_width: 17,
-            vertical_arrow_height: 18,
-            horizontal_height: 19,
-            horizontal_arrow_width: 21,
-        },
-    }
-}
-
-fn identity() -> FormIdentity {
-    FormIdentity {
-        identifiers: [[0x11; 16], [0x22; 16], [0x33; 16]],
-        project_value: 0x0409,
-    }
-}
-
-fn encode_with(source: &str, companion: &[u8]) -> Result<Vec<u8>, FormError> {
-    let form = parse_frm(source).unwrap();
-    let files = |name: &str| (name == "F.frx").then(|| companion.to_vec());
-    encode_form(&form, &identity(), &environment(), &files)
-}
-
-fn encode(source: &str) -> Vec<u8> {
-    encode_with(source, &[]).unwrap()
-}
-
-/// A designer file with `lines` inside the form's block.
-fn form(lines: &str) -> String {
-    format!(
-        "VERSION 5.00\nBegin VB.Form F\n ClientLeft = 60\n ClientTop = 345\n \
-         ClientWidth = 4680\n ClientHeight = 3090\n{lines}\nEnd\n"
-    )
-}
-
-/// A counted, NUL-terminated string.
-fn text(s: &str) -> Vec<u8> {
-    let mut out = (s.len() as u16).to_le_bytes().to_vec();
-    out.extend_from_slice(s.as_bytes());
-    out.push(0);
-    out
-}
-
-/// A record: length, number, array index, name, type, properties, terminator.
-fn record(id: u8, index: Option<i16>, name: &str, type_code: u8, properties: &[u8]) -> Vec<u8> {
-    let mut body = vec![id];
-    if let Some(index) = index {
-        body.extend_from_slice(&index.to_le_bytes());
-    }
-    body.extend(text(name));
-    body.push(type_code);
-    body.extend_from_slice(properties);
-    body.push(0xFF);
-    let mut length = body.len() as u32 + 4;
-    if index.is_some() {
-        length |= 0x8000_0000;
-    }
-    [length.to_le_bytes().to_vec(), body].concat()
-}
-
-/// The client rectangle of [`form`], as the form stores it.
-const CLIENT: [u8; 17] = [
-    53, 60, 0, 0, 0, 0x59, 1, 0, 0, 0x48, 0x12, 0, 0, 0x12, 0x0C, 0, 0,
-];
-/// Scale mode twips, transparent text.
-const SCALE: [u8; 5] = [25, 1, 0, 2, 0];
-
-/// The record of the empty form, with `before` ahead of the scale mode, `between` after it.
-fn form_record(before: &[u8], between: &[u8]) -> Vec<u8> {
-    record(
-        0,
-        None,
-        "F",
-        13,
-        &[before, &SCALE, between, &CLIENT].concat(),
-    )
-}
-
-/// The whole data around a body.
-fn program_data(highest_id: u8, body: &[u8]) -> Vec<u8> {
-    let mut out = vec![0xFF, 0xCC, 0x31, 0x00, highest_id];
-    out.extend([0x11; 16]);
-    out.extend([0x22; 16]);
-    out.extend([0x33; 16]);
-    out.extend([0; 32]);
-    out.extend([0x09, 0x04, 0, 0]);
-    out.extend((body.len() as u32 + 4).to_le_bytes());
-    out.extend_from_slice(body);
-    out
-}
-
-/// The body of a form with these controls directly on it.
-fn body_with(children: &[Vec<u8>]) -> Vec<u8> {
-    let mut body = form_record(&[], &[]);
-    body.push(1);
-    body.extend(children.join(&3u8));
-    body.extend([2, 4]);
-    body
-}
-
-/// The records-and-markers part of the output.
-fn body_of(output: &[u8]) -> &[u8] {
-    &output[93..]
-}
-
-const POSITION: &str = "Left = 120\n Top = 240\n Width = 1215\n Height = 495";
-const POSITION_BYTES: [u8; 8] = [120, 0, 240, 0, 0xBF, 4, 0xEF, 1];
-
-fn control(class: &str, name: &str, lines: &str) -> String {
-    format!("Begin VB.{class} {name}\n {lines}\n {POSITION}\n End")
-}
+use vb6_make::forms::{Axis, FormError, Scale};
 
 #[test]
 fn empty_form() {
@@ -303,7 +180,7 @@ fn placement_lines_stay_twips_in_a_scaled_container() {
 #[test]
 fn a_scaled_container_drops_the_fraction_that_a_twips_container_rounds() {
     let inner = "Begin VB.Frame B\n TabIndex = 0\n Left = 1.5\n Top = 2.7\n \
-                 Width = -3.5\n Height = 4.4\n End\n \
+                 Width = 3.5\n Height = 4.4\n End\n \
                  Begin VB.Timer T\n Left = 7.9\n Top = 8.5\n End";
     let frame = |v: [i16; 4]| {
         let mut p = vec![5];
@@ -313,12 +190,11 @@ fn a_scaled_container_drops_the_fraction_that_a_twips_container_rounds() {
     };
     let timer = |x: u8, y: u8| record(2, None, "T", 11, &[7, x, 0, 0, 0, 8, y, 0, 0, 0]);
 
-    // The frame has a window, so it comes before the timer. In twips the number is rounded,
-    // and the negative width is refused, which leaves the frame without one.
-    let expected = body_with(&[frame([2, 3, 0, 4]), timer(8, 8)]);
+    // The frame has a window, so it comes before the timer. In twips the number is rounded.
+    let expected = body_with(&[frame([2, 3, 4, 4]), timer(8, 8)]);
     assert_eq!(body_of(&encode(&form(inner))), expected);
 
-    // In pixels the fraction is dropped and the size loses its sign.
+    // In pixels the fraction is dropped.
     let mut body = record(0, None, "F", 13, &[&[25, 3, 0, 3, 0][..], &CLIENT].concat());
     body.push(1);
     body.extend(frame([1, 2, 3, 4]));
@@ -330,9 +206,9 @@ fn a_scaled_container_drops_the_fraction_that_a_twips_container_rounds() {
 }
 
 #[test]
-fn only_a_size_that_stays_below_zero_is_refused_in_twips() {
+fn a_size_that_rounds_to_zero_is_taken_in_twips() {
     let inner = "Begin VB.Frame B\n TabIndex = 0\n Left = -1.5\n Top = -2.5\n \
-                 Width = -0.4\n Height = -0.6\n End";
+                 Width = -0.4\n Height = -0.5\n End";
     let mut properties = vec![5];
     properties.extend([-2i16, -2, 0, 0].iter().flat_map(|n| n.to_le_bytes()));
     properties.extend([18, 0, 0]);
@@ -344,9 +220,10 @@ fn only_a_size_that_stays_below_zero_is_refused_in_twips() {
 fn positions_keep_their_sign_and_sizes_lose_it_in_units_of_the_container() {
     let pixels = Scale::Pixels { x: 15.0, y: 12.0 };
     assert_eq!(pixels.position(Axis::Horizontal, -31.9), -31);
-    assert_eq!(pixels.size(Axis::Horizontal, -31.9), 31);
+    assert_eq!(pixels.size(Axis::Horizontal, -31.9), Some(31));
     assert_eq!(pixels.position(Axis::Vertical, 25.5), 25);
-    assert_eq!(pixels.size(Axis::Vertical, -0.9), 0);
+    assert_eq!(pixels.size(Axis::Vertical, -0.9), Some(0));
+    assert_eq!(Scale::TWIPS.size(Axis::Vertical, -0.6), None);
 
     // Every whole number of twips comes back from the units of each fixed scale.
     for mode in 1..=7 {
@@ -355,7 +232,7 @@ fn positions_keep_their_sign_and_sizes_lose_it_in_units_of_the_container() {
             let value = n as f32;
             for axis in [Axis::Horizontal, Axis::Vertical] {
                 assert_eq!(scale.position(axis, value), n, "mode {mode}");
-                let size = if mode == 1 { n.max(0) } else { n.abs() };
+                let size = (mode != 1 || n >= 0).then_some(n.abs());
                 assert_eq!(scale.size(axis, value), size, "mode {mode}");
             }
         }
@@ -368,7 +245,7 @@ fn numbers_too_large_for_the_units_of_the_container() {
     assert_eq!(Scale::TWIPS.position(Axis::Horizontal, 2.5), 2);
     assert_eq!(Scale::TWIPS.position(Axis::Horizontal, 3.5), 4);
     assert_eq!(Scale::TWIPS.position(Axis::Vertical, 3e9), i32::MIN);
-    assert_eq!(Scale::TWIPS.size(Axis::Vertical, 3e9), 0);
+    assert_eq!(Scale::TWIPS.size(Axis::Vertical, 3e9), None);
     // Only the low 32 bits of the whole number reach a scaled container.
     let points = Scale::of_mode(2, &environment()).unwrap();
     assert_eq!(points.position(Axis::Horizontal, 4_294_967_296.0), 0);
@@ -686,7 +563,10 @@ fn errors() {
         }
     );
     assert_eq!(error(" DrawWidth = 40000"), bad("F", "DrawWidth", "40000"));
-    assert_eq!(error(" DrawStyle = 256"), bad("F", "DrawStyle", "256"));
+    assert_eq!(
+        error(" DrawStyle = -2147483649"),
+        bad("F", "DrawStyle", "-2147483649")
+    );
     assert_eq!(error(" ScaleMode = 9"), bad("F", "ScaleMode", "9"));
     assert_eq!(error(" Caption = nothing"), bad("F", "Caption", "nothing"));
     assert_eq!(
@@ -805,10 +685,6 @@ fn tab_indexes_become_a_full_order() {
     // The first control to take a number keeps it.
     assert_eq!(order(&["1", "1", "1"]), [1, 0, 2]);
     assert_eq!(tab_indexes(&[None, Some("0"), None]), [1, 0, 2]);
-    // A negative number is refused: the control keeps its place in the load order, which
-    // does not take the number from the others.
-    assert_eq!(order(&["2", "-1", "1"]), [2, 1, 1]);
-    assert_eq!(order(&["-1", "0"]), [0, 0]);
 }
 
 #[test]
@@ -817,7 +693,10 @@ fn tab_indexes_run_over_all_containers_in_load_order() {
                  Begin VB.Label L\n Width = 0\n Height = 0\n End\n End\n \
                  Begin VB.Timer T\n End\n \
                  Begin VB.Frame C\n TabIndex = 0\n Width = 0\n Height = 0\n End";
-    let zero = [0i16; 4].iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+    let zero = [0i16; 4]
+        .iter()
+        .flat_map(|n| n.to_le_bytes())
+        .collect::<Vec<u8>>();
     let with = |code: u8, tail: &[u8]| [&[code][..], &zero, tail].concat();
     let mut body = record(0, None, "F", 13, &[&[25, 1, 0, 2, 0][..], &CLIENT].concat());
     body.push(1);
