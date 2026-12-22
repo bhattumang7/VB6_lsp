@@ -224,7 +224,7 @@ fn a_class_with_a_public_variable_holds_it_in_each_instance() {
 
 #[test]
 fn a_class_with_a_member_is_refused() {
-    let class = format!("{HEADER}{ATTRIBUTES}Public n As Object\r\n");
+    let class = format!("{HEADER}{ATTRIBUTES}Public n As String * 4\r\n");
     let error = refused("member", PROJECT, &class);
     assert!(matches!(
         error,

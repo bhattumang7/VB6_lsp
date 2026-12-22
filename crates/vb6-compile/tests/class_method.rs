@@ -45,6 +45,40 @@ fn public_procedures_follow_the_variables_and_the_others_come_last() {
 }
 
 #[test]
+fn an_object_variable_takes_three_entries_ahead_of_the_procedures() {
+    let variables = [variable("Item", VbaType::Object, 0)];
+    let subs = [sub("Hidden", false, Vec::new()), sub("Go", true, Vec::new())];
+    let places = method_places(&variables, &subs).unwrap();
+    assert_eq!(
+        places,
+        [
+            MethodPlace { id: 0x6003_0000, slot: 0x2C },
+            MethodPlace { id: 0x6003_0001, slot: 0x28 },
+        ]
+    );
+}
+
+#[test]
+fn an_object_parameter_has_its_element_marked_when_passed_by_reference() {
+    let parameters = vec![
+        parameter("a", VbaType::Object, true),
+        parameter("b", VbaType::Object, false),
+    ];
+    let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
+    let method = method_description(&sub("Go", true, parameters), place, &[at(1), at(2)]).unwrap();
+
+    let mut expected = vec![0; 0x20];
+    expected[0x00] = 2 << 2;
+    expected[0x02] = 0x1D;
+    expected[0x04..0x06].copy_from_slice(&[0xFF, 0xFF]);
+    expected[0x0C..0x10].copy_from_slice(&[0x00, 0x00, 0x03, 0x60]);
+    expected.extend([0x1E, 0x1B, 0x3B]);
+    assert_eq!(method.data, expected);
+    assert_eq!(method.parameters, [Some(at(1)), Some(at(2))]);
+    assert!(method.element_links.is_empty());
+}
+
+#[test]
 fn a_private_procedure_of_a_class_without_variables_takes_the_first_entry() {
     let places = method_places(&[], &[sub("Class_Initialize", false, Vec::new())]).unwrap();
     assert_eq!(places, [MethodPlace { id: 0x6003_0000, slot: 0x1C }]);

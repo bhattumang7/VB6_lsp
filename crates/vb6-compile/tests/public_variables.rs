@@ -183,6 +183,7 @@ fn each_type_has_its_element_and_routines() {
         ("String", 0x10, &[303, 309]),
         ("Variant", 0x0F, &[304, 310, 312]),
         ("Byte", 0x05, &[317, 318]),
+        ("Object", 0x1B, &[305, 311, 313]),
     ] {
         let class = format!("{HEADER}Public x As {declared}\n");
         let object = read(&compiled("Sub Main()\nEnd Sub\n", &class).unwrap());
@@ -203,8 +204,32 @@ fn each_type_has_its_element_and_routines() {
 }
 
 #[test]
+fn a_public_enum_variable_is_described_and_accessed_as_a_long() {
+    let class = format!("{HEADER}Public x As Colour\nPublic y As COLOUR\n");
+    let main = "Public Enum Colour\n    Red\nEnd Enum\nSub Main()\nEnd Sub\n";
+    let object = read(&compiled(main, &class).unwrap());
+    let text = &object.section(".text").data;
+    let private = text.len() - 0x40;
+    let array = target(&object, private + 0x20);
+    for (item, id, slot, offset) in [(0, 0x4003_0000, 0x1C, 0x34), (1, 0x4003_0001, 0x24, 0x38)] {
+        let at = target(&object, array + 4 * item);
+        assert_eq!(&text[at..at + 0x19], description(id, slot, offset, 0x08));
+    }
+    let info = target(&object, private + 4);
+    assert_eq!(&text[info + 0x60..info + 0x64], hex("04 00 00 00"));
+    let entries = target(&object, info + 0x68);
+    for (i, (offset, ordinal)) in
+        [(0x34, 301), (0x34, 307), (0x38, 301), (0x38, 307)].into_iter().enumerate()
+    {
+        let at = target(&object, entries + 4 * i);
+        assert_eq!(&text[at..at + 15], stub(offset), "stub {i}");
+        assert_eq!(routine(&object, at + 9), ordinal, "stub {i}");
+    }
+}
+
+#[test]
 fn a_public_variable_of_another_type_is_refused() {
-    for declared in ["x As Object", "x As String * 4", "x(3) As Long", "x() As Long"] {
+    for declared in ["x As String * 4", "x(3) As Long", "x() As Long"] {
         let class = format!("{HEADER}Public {declared}\n");
         let error = compiled("Sub Main()\nEnd Sub\n", &class).unwrap_err();
         let module = "Class1".to_owned();

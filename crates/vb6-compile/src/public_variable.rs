@@ -17,7 +17,7 @@ const PUBLIC: u16 = 2;
 /// The bytes of an accessor record ahead of its stubs, and past them.
 const STUBS_START: u32 = 8;
 const RECORD_EXTRA: u32 = 9;
-/// The length of each stub of a variable that holds no object or record.
+/// The length of each stub of a variable that is not of a class or record type.
 const STUB_LEN: u32 = 15;
 
 /// A type a `Public` variable can be described with.
@@ -29,7 +29,8 @@ pub struct PublicType {
     pub element: u8,
 }
 
-/// `None` for a type that is not implemented or cannot be `Public` in a class.
+/// `None` for a type that is not implemented or cannot be `Public` in a class. An `Enum` is
+/// described as the `Long` it is stored as.
 pub fn public_type(ty: &VbaType) -> Option<PublicType> {
     let (automation, element) = match ty {
         VbaType::Integer => (2, 0x06),
@@ -39,6 +40,7 @@ pub fn public_type(ty: &VbaType) -> Option<PublicType> {
         VbaType::Currency => (6, 0x0D),
         VbaType::Date => (7, 0x0C),
         VbaType::String => (8, 0x10),
+        VbaType::Object => (9, 0x1B),
         VbaType::Boolean => (11, 0x03),
         VbaType::Variant => (12, 0x0F),
         VbaType::Byte => (17, 0x05),
@@ -103,9 +105,9 @@ pub fn description(member: &PublicMember, place: MemberPlace, name: Ref) -> Vari
 }
 
 /// How many stubs, and so function table entries, a variable of `ty` has: one to read it, one
-/// to assign it and, for a `Variant`, one to `Set` it.
+/// to assign it and, for an `Object` or a `Variant`, one to `Set` it.
 fn stubs(ty: PublicType) -> u32 {
-    if ty.automation == 12 { 3 } else { 2 }
+    if matches!(ty.automation, 9 | 12) { 3 } else { 2 }
 }
 
 /// The record holding the stubs of `member`.

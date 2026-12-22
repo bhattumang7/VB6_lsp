@@ -18,7 +18,7 @@ use vb6_object::{ObjectBuilder, ObjectError, SectionFlags, SectionId};
 use vb6_sema::frontend::ast::{AstLit, ExprArena, ExprNode, NodeId, NodeSpans, ProcKind, UnOpKind};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{
-    bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, VbaType,
+    bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, ExternalDecl, VbaType,
 };
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
@@ -532,7 +532,8 @@ fn compile_module(
     // A class's variables are in its instances, everything else's in the module's data.
     let (instance, places, size) = match class {
         Some(_) => {
-            let ClassVariables { layout, places, public } = class_instance(source, bound, code)?;
+            let ClassVariables { layout, places, public } =
+                class_instance(source, bound, typed[index].named, code)?;
             let size = layout.size;
             (Some((layout, public)), places, size)
         }
@@ -832,6 +833,7 @@ struct ClassVariables {
 fn class_instance(
     source: &ModuleSource,
     bound: &BoundModule,
+    named: &NamedTypes,
     code: &ModuleCode,
 ) -> Result<ClassVariables, CompileError> {
     let mut declared: Vec<&ModuleVariable> = code.data.variables.iter().collect();
@@ -845,7 +847,17 @@ fn class_instance(
             }
             let fixed = var.array_dims.is_some() || var.fixed_string_len.is_some();
             let name = source.context.sym_name(var.sym_id as usize);
-            public_type(&var.vba_type).filter(|_| !fixed).map(|ty| Some((name, ty))).ok_or_else(|| {
+            let ty = match var.vba_type {
+                VbaType::UserDefined(written) if !bound.class_field_info.contains_key(&written) => {
+                    let written = source.context.sym_name(written as usize).to_lowercase();
+                    match named.get(&written) {
+                        Some((_, ExternalDecl::Enum(_))) => &VbaType::Long,
+                        _ => &var.vba_type,
+                    }
+                }
+                _ => &var.vba_type,
+            };
+            public_type(ty).filter(|_| !fixed).map(|ty| Some((name, ty))).ok_or_else(|| {
                 let (module, name) = (source.name.to_owned(), name.to_owned());
                 CompileError::from(Unsupported::PublicClassVariable { module, name })
             })

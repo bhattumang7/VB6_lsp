@@ -104,7 +104,7 @@ pub fn method_places(
     let variable_slots: u16 = variables
         .iter()
         .map(|variable| match variable.ty {
-            TypeDesc::Simple(12) => 3 * SLOT,
+            TypeDesc::Simple(9 | 12) => 3 * SLOT,
             _ => 2 * SLOT,
         })
         .sum();
