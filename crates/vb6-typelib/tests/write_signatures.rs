@@ -42,7 +42,12 @@ fn procedure(name: &str, kind: ProcedureKind, params: Vec<Parameter>) -> Procedu
 }
 
 fn variable(name: &str, ty: ProjectType, with_events: bool) -> VariableDeclaration {
-    VariableDeclaration { name: name.into(), ty, with_events, attributes: Attributes::default() }
+    let visibility = Visibility::Public;
+    VariableDeclaration { name: name.into(), visibility, ty, with_events, attributes: Attributes::default() }
+}
+
+fn private(name: &str, ty: ProjectType, with_events: bool) -> VariableDeclaration {
+    VariableDeclaration { visibility: Visibility::Private, ..variable(name, ty, with_events) }
 }
 
 fn signature(name: &str, id: i32, invoke: InvokeKind, params: Vec<(&str, Element<NamedType>)>, slot: u16) -> Member {
@@ -498,4 +503,58 @@ fn a_signature_that_cannot_be_published_is_reported_before_matching() {
         continued(&[], &[many], &[], &old),
         Err(ContinueError::Signature(SignatureError::TooManyParameters("F".into())))
     );
+}
+
+#[test]
+fn private_variables_take_numbers_but_no_slots() {
+    let mut given = private("g", I4, false);
+    given.attributes.member_id = Some(9);
+    let declared = [
+        private("p", I4, false),
+        private("w", class_name(), true),
+        variable("a", I4, false),
+        given,
+        private("q", VARIANT, false),
+        variable("x", class_name(), true),
+        variable("b", BSTR, false),
+        private("r", I4, false),
+    ];
+    let signatures = member_signatures(&declared, &[sub("S")], &[]).unwrap();
+    assert_eq!(
+        signatures.variables,
+        vec![
+            published_variable("a", 0x40030001, 28),
+            PublicVariable {
+                getter: signature("b", 0x40030003, InvokeKind::PropertyGet, vec![("", result(BSTR))], 48),
+            },
+        ]
+    );
+    // The `WithEvents` numbers follow those of all five ordinary variables without a given id.
+    assert_eq!(
+        signatures.with_events_variables,
+        vec![PublicVariable {
+            getter: signature("x", 0x40030006, InvokeKind::PropertyGet, vec![("", result(ptr(class_name())))], 36),
+        }]
+    );
+    assert_eq!(signatures.procedures, vec![published_sub("S", 0x60030000, 56)]);
+}
+
+#[test]
+fn a_continued_class_counts_private_variables_among_the_new_ones() {
+    let old = members(36, vec![old_get("a", 0x40030001, 28), old_let("a", 0x40030001, 32)]);
+    let declared = [
+        private("p", I4, false),
+        variable("a", I4, false),
+        private("q", I4, false),
+        variable("b", I4, false),
+    ];
+    let found = continued(&declared, &[], &[], &old).unwrap();
+    // New numbers follow the highest kept one, in declaration order.
+    assert_eq!(
+        found.signatures.variables,
+        vec![published_variable("a", 0x40030001, 28), published_variable("b", 0x40030004, 36)]
+    );
+    assert_eq!(found.signatures.with_events_variables, vec![]);
+    assert!(found.interface_grown);
+    assert!(!found.events_grown);
 }

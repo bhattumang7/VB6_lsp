@@ -25,6 +25,9 @@ pub(crate) struct Declarations<'a> {
 pub(crate) struct StandardModules<'a> {
     pub project_name: &'a str,
     pub modules: Vec<Declarations<'a>>,
+    /// The class modules. What they declare belongs to their instances, so their names stand
+    /// for nothing by themselves.
+    pub classes: BTreeSet<usize>,
     /// The modules that name a `Type` or `Enum` of a module listed after them.
     pub forward_types: RefCell<BTreeSet<usize>>,
     /// What each module's type names were found to stand for.
@@ -192,6 +195,9 @@ impl StandardModules<'_> {
 
     /// The public declaration `name` of one module that is a project-wide name.
     fn public(&self, module: usize, name: &str) -> Option<MemberHit> {
+        if self.classes.contains(&module) {
+            return None;
+        }
         let declarations = &self.modules[module];
         let bound = &declarations.bound;
         if let Some(index) =

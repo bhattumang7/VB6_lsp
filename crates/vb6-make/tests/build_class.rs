@@ -207,8 +207,25 @@ fn a_header_that_says_more_than_a_private_class_does_is_refused() {
 }
 
 #[test]
+fn a_class_with_a_public_variable_holds_it_in_each_instance() {
+    let folder = folder(
+        "public_variable",
+        PROJECT,
+        &format!("{HEADER}{ATTRIBUTES}Public n As Long\r\n"),
+    );
+    let image = built(&folder);
+    let header = dword(image.at(image.entry, 5), 1);
+    let object_table = image.dword(image.dword(header + 0x30) + 4);
+    let info = image.dword(image.dword(object_table + 0x30));
+    let private = image.dword(info + 0x0C);
+    // The 0x34 bytes every instance starts with, the Long and two pointers.
+    assert_eq!(image.dword(private + 0x38), 0x34 + 4 + 8);
+}
+
+#[test]
 fn a_class_with_a_member_is_refused() {
-    let error = refused("member", PROJECT, &format!("{HEADER}{ATTRIBUTES}Public n As Long\r\n"));
+    let class = format!("{HEADER}{ATTRIBUTES}Public n As Object\r\n");
+    let error = refused("member", PROJECT, &class);
     assert!(matches!(
         error,
         BuildError::Compile(CompileError::Unsupported(CompileUnsupported::PublicClassVariable { module, name }))

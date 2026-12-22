@@ -90,6 +90,7 @@ fn procedure(name: &str, kind: ProcedureKind, params: Vec<Parameter>) -> Procedu
 fn declared(name: &str, ty: ProjectType, with_events: bool) -> VariableDeclaration {
     VariableDeclaration {
         name: name.into(),
+        visibility: Visibility::Public,
         ty,
         with_events,
         attributes: Attributes::default(),

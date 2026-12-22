@@ -1,7 +1,7 @@
 //! A project of standard modules and empty class modules, from its bound modules to the bytes
 //! of its object file.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
 use encoding_rs::Encoding;
@@ -23,6 +23,9 @@ use vb6_sema::sema::{
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::class_object::CLASS_STORAGE;
+use crate::public_variable::{
+    accessors, description, entries as member_entries, member_places, public_type, PublicMember,
+};
 use crate::scope::{Declarations, StandardModules};
 use crate::variable::{Declared, KindError, Kinds, NamedTypes, TypedModule};
 use crate::{
@@ -83,7 +86,8 @@ pub enum Unsupported {
     /// A class module that declares something other than variables, or a `WithEvents`
     /// variable.
     ClassMember { module: String },
-    /// A `Public` variable of a class module.
+    /// A `Public` variable of a class module of a type that is not implemented for one, or
+    /// that cannot be `Public` there.
     PublicClassVariable { module: String, name: String },
     /// A class whose instances would take more than the language allows.
     InstanceTooLarge { module: String },
@@ -271,7 +275,7 @@ pub fn compile_project(
 }
 
 /// [`compile_project`] for a project in which the modules named by `classes` are class modules.
-/// A class module must declare nothing but variables that are not `Public`.
+/// A class module must declare nothing but variables.
 pub fn compile_project_with_classes(
     project: ProjectSource,
     classes: &[ClassModule],
@@ -295,7 +299,7 @@ pub fn compile_project_with_classes(
         .map(|module| encode(module.name, code_page))
         .collect::<Result<Vec<_>, _>>()?;
     let (project_name, _) = code_page.decode_without_bom_handling(&project.facts.name);
-    let (bound, named) = bind_modules(&project_name, &project.modules)?;
+    let (bound, named) = bind_modules(&project_name, &project.modules, checked.keys().copied().collect())?;
     let typed: Vec<TypedModule> = bound
         .iter()
         .zip(&project.modules)
@@ -392,6 +396,7 @@ pub fn compile_project_with_classes(
 fn bind_modules(
     project_name: &str,
     modules: &[ModuleSource],
+    classes: BTreeSet<usize>,
 ) -> Result<(Vec<BoundModule>, Vec<NamedTypes>), CompileError> {
     let declarations = modules
         .iter()
@@ -404,6 +409,7 @@ fn bind_modules(
     let scope = StandardModules {
         project_name,
         modules: declarations,
+        classes,
         forward_types: Default::default(),
         named_types: std::cell::RefCell::new(vec![NamedTypes::new(); modules.len()]),
         ambiguous_types: Default::default(),
@@ -523,17 +529,25 @@ fn compile_module(
             ClassFacts::intern(arenas, data, names, &class.identity, place.name, own.data_base);
         (facts, class.creatable)
     });
-    let mut kinds =
-        Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     // A class's variables are in its instances, everything else's in the module's data.
     let (instance, places, size) = match class {
         Some(_) => {
-            let (layout, places) = class_instance(source, bound, code)?;
+            let ClassVariables { layout, places, public } = class_instance(source, bound, code)?;
             let size = layout.size;
-            (Some(layout), places, size)
+            (Some((layout, public)), places, size)
         }
         None => (None, data_places(code), code.data.size),
     };
+    // A class's public variables are described before its data entries are recorded. Their
+    // names are converted first, so that a name that cannot be leaves no records.
+    let members: Vec<PublicMember> =
+        instance.iter().flat_map(|(_, public)| public.iter().flatten().cloned()).collect();
+    let mut spelled = Vec::with_capacity(members.len());
+    for member in &members {
+        spelled.push(names.intern(&mut shared.arenas, &encode(&member.name, place.code_page)?));
+    }
+    let mut kinds =
+        Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let variables = variables(source, bound, &places, &mut kinds)?;
     let data = shared.data.intern(&mut shared.arenas, size, &variables)?;
     let statics = match own.statics {
@@ -575,14 +589,27 @@ fn compile_module(
     }
     .object_info();
     let object_info = match (&class, private, &instance) {
-        (Some((class, creatable)), Some(private), Some(instance)) => {
+        (Some((class, creatable)), Some(private), Some((layout, public))) => {
             let at = Ref { arena: private, record: 0, offset: 0 };
-            // The variables fit in an instance, so their number fits.
-            let count = places.len() as u16;
-            let object = ClassFacts::private_object(info, *creatable, instance, count);
+            let mut described = members.iter().zip(member_places(&members)).zip(spelled);
+            let mut entries = Vec::new();
+            let variables = public
+                .iter()
+                .map(|variable| {
+                    variable.as_ref()?;
+                    let ((member, place), name) =
+                        described.next().expect("every public variable was listed");
+                    // The object information goes ahead of these records.
+                    let record = Ref { arena, record: records.len() + 1, offset: 0 };
+                    records.push(accessors(member));
+                    entries.extend(member_entries(member, record).map(Some));
+                    Some(description(member, place, name))
+                })
+                .collect();
+            let object = ClassFacts::private_object(info, *creatable, layout, variables);
             let body = Body::PrivateObject(Box::new(object));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
-            class.object_info(object_info, at)
+            class.object_info(object_info, at, entries)
         }
         _ => object_info,
     };
@@ -791,28 +818,45 @@ fn data_places(code: &ModuleCode) -> Vec<(usize, u16)> {
     places
 }
 
+/// The variables of a class.
+struct ClassVariables {
+    layout: InstanceLayout,
+    places: Vec<(usize, u16)>,
+    /// One item per variable in declaration order, set for those that are `Public`.
+    public: Vec<Option<PublicMember>>,
+}
+
 /// The layout of an instance of a class, and each of its variables with its offset there, in
 /// declaration order.
 ///
-/// `Public` variables are not implemented: they need their `Property` procedures and the
-/// descriptions of those.
 fn class_instance(
     source: &ModuleSource,
     bound: &BoundModule,
     code: &ModuleCode,
-) -> Result<(InstanceLayout, Vec<(usize, u16)>), CompileError> {
+) -> Result<ClassVariables, CompileError> {
     let mut declared: Vec<&ModuleVariable> = code.data.variables.iter().collect();
     declared.sort_by_key(|variable| variable.var_idx);
-    if let Some(public) =
-        declared.iter().map(|v| &bound.module_vars[v.var_idx]).find(|var| var.is_public)
-    {
-        let module = source.name.to_owned();
-        let name = source.context.sym_name(public.sym_id as usize).to_owned();
-        return Err(Unsupported::PublicClassVariable { module, name }.into());
-    }
+    let public_types = declared
+        .iter()
+        .map(|v| {
+            let var = &bound.module_vars[v.var_idx];
+            if !var.is_public {
+                return Ok(None);
+            }
+            let fixed = var.array_dims.is_some() || var.fixed_string_len.is_some();
+            let name = source.context.sym_name(var.sym_id as usize);
+            public_type(&var.vba_type).filter(|_| !fixed).map(|ty| Some((name, ty))).ok_or_else(|| {
+                let (module, name) = (source.name.to_owned(), name.to_owned());
+                CompileError::from(Unsupported::PublicClassVariable { module, name })
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let items: Vec<DataItem> = declared
         .iter()
-        .map(|variable| DataItem { kind: variable.kind.clone(), is_public: false })
+        .map(|variable| DataItem {
+            kind: variable.kind.clone(),
+            is_public: bound.module_vars[variable.var_idx].is_public,
+        })
         .collect();
     let layout = instance_layout(&items).map_err(|error| match error {
         LayoutError::TooLarge => Unsupported::InstanceTooLarge { module: source.name.to_owned() },
@@ -823,7 +867,18 @@ fn class_instance(
     let mut places: Vec<_> =
         layout.placements.iter().map(|&(i, offset)| (declared[i].var_idx, offset)).collect();
     places.sort_by_key(|&(var_idx, _)| var_idx);
-    Ok((layout, places))
+    // `places` and `public_types` are both in declaration order.
+    let public = public_types
+        .iter()
+        .zip(&places)
+        .enumerate()
+        .map(|(position, (public, &(_, offset)))| {
+            // The variables fit in an instance, so their positions fit.
+            let position = position as u16;
+            public.map(|(name, ty)| PublicMember { name: name.to_owned(), ty, position, offset })
+        })
+        .collect();
+    Ok(ClassVariables { layout, places, public })
 }
 
 /// The entries of the module's `Static` locals, in the order of their places.

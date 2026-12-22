@@ -97,10 +97,12 @@ pub struct ProcedureDeclaration {
     pub attributes: Attributes,
 }
 
-/// A `Public` variable, `WithEvents` or not.
+/// A module variable of a class, `WithEvents` or not. Only `Public` ones are members of the
+/// interface, but every one takes a number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VariableDeclaration {
     pub name: String,
+    pub visibility: Visibility,
     pub ty: ProjectType,
     pub with_events: bool,
     pub attributes: Attributes,
@@ -297,7 +299,9 @@ fn procedure_ids(procedures: &[ProcedureDeclaration], kept: &Kept, first: i32) -
         .collect()
 }
 
-/// The signatures of a class's members. Each list is in declaration order.
+/// The signatures of a class's members. Each list is in declaration order. `variables` are
+/// all of the module's variables: one that is not `Public` has no signature, yet the ids of
+/// those declared after it count it.
 ///
 /// The vtable holds the public variables first, then the public procedures. A variable takes a
 /// slot to read it, one to assign it and, if it can hold an object, one to `Set` it.
@@ -332,6 +336,9 @@ fn numbered_signatures(
             *number += 1;
             VARIABLE_ID | (*number - 1)
         });
+        if variable.visibility != Visibility::Public {
+            continue;
+        }
         let mut getter = member(&variable.name, id, InvokeKind::PropertyGet, &variable.attributes);
         getter.params = vec![returned(&variable.ty)];
         getter.vtable_offset = old.map_or_else(
@@ -451,12 +458,13 @@ pub fn continued_signatures(
 
     let mut functions = Vec::new();
     let (mut ordinary, mut with_events) = (draft.variables.iter(), draft.with_events_variables.iter());
-    for (index, variable) in variables.iter().enumerate() {
+    let public = variables.iter().enumerate().filter(|(_, v)| v.visibility == Visibility::Public);
+    for (index, variable) in public {
         let (published, list) = match variable.with_events {
             false => (ordinary.next(), VariableList::Ordinary),
             true => (with_events.next(), VariableList::WithEvents),
         };
-        let getter = &published.expect("every variable has a signature").getter;
+        let getter = &published.expect("every public variable has a signature").getter;
         let accessors = variable_accessors(getter, list).expect("a signature returns through a pointer");
         let explicit = variable.attributes.member_id.is_some();
         functions.extend(accessors.into_iter().map(|m| (Origin::Variable(index), m, explicit)));

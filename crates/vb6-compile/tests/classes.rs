@@ -233,16 +233,6 @@ fn a_class_that_declares_anything_is_refused() {
     }
 }
 
-#[test]
-fn a_public_variable_of_a_class_is_refused() {
-    let module = "Class1".to_owned();
-    let name = "Total".to_owned();
-    assert_eq!(
-        refusal("Private a As Long\nPublic Total As Long\n"),
-        Unsupported::PublicClassVariable { module, name }
-    );
-}
-
 const PRIVATE_VARIABLES: &str = "Attribute VB_Name = \"Class1\"\n\
 Private b As Byte\n\
 Private s As String, o As Object\n\

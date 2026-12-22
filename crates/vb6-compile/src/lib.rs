@@ -11,6 +11,7 @@ mod names;
 mod object_info;
 mod procedure;
 mod project_tables;
+mod public_variable;
 mod scope;
 mod stubs;
 mod variable;

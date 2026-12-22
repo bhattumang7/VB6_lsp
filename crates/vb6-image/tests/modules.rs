@@ -21,7 +21,7 @@ fn accessors(type_code: u16, constants: Option<Ref>) -> Record {
 
 #[test]
 fn short_accessors_by_type() {
-    let cases: [(u16, &[u16]); 10] = [
+    let cases: [(u16, &[u16]); 12] = [
         (2, &[300, 306]),
         (3, &[301, 307]),
         (4, &[301, 307]),
@@ -32,6 +32,8 @@ fn short_accessors_by_type() {
         (9, &[305, 311, 313]),
         (11, &[300, 306]),
         (2, &[300, 306]),
+        (12, &[304, 310, 312]),
+        (17, &[317, 318]),
     ];
     for (type_code, routines) in cases {
         let (out, events) = emit(false, vec![accessors(type_code, None)]);
@@ -65,7 +67,7 @@ fn accessors_that_use_the_constant_table() {
 
 #[test]
 fn accessor_errors() {
-    for type_code in [0, 1, 12, 13] {
+    for type_code in [0, 1, 13, 14, 15, 16, 18] {
         assert_eq!(
             emit_error(false, accessors(type_code, None)),
             "bad table record: no accessors exist for this variable type"

@@ -1,10 +1,10 @@
-//! The records of a class module that declares no more than private variables.
+//! The records of a class module that declares no more than variables.
 //!
 //! Such a class has one coclass identifier, one interface identifier, no source interface and
 //! one event source: the class itself, with its two events `Initialize` and `Terminate`.
 
 use vb6_image::{
-    Arenas, Body, BssSymbol, Control, OptionalInfo, PrivateObject, Record, Ref,
+    Arenas, Body, BssSymbol, Control, OptionalInfo, PrivateObject, Record, Ref, Variable,
 };
 
 use crate::{InstanceLayout, ModuleDataRecords, NameRecords};
@@ -95,28 +95,35 @@ impl ClassFacts {
 
     /// The object information of the class, from the record a module without the optional part
     /// would have.
-    pub(crate) fn object_info(&self, mut record: Record, private_object: Ref) -> Record {
+    pub(crate) fn object_info(
+        &self,
+        mut record: Record,
+        private_object: Ref,
+        entries: Vec<Option<Ref>>,
+    ) -> Record {
         let Body::ObjectInfo(info) = &mut record.body else {
             unreachable!("an object information record");
         };
         info.data.resize(LEN, 0);
-        info.optional = Some(self.optional_info(&mut info.data));
+        info.optional = Some(self.optional_info(&mut info.data, entries));
         info.private_object = Some(private_object);
         record
     }
 
     /// The private object of the class, whose object information is at `info`. `creatable` is
     /// what the class's `VB_Creatable` attribute says, false without one. `instance` is the
-    /// layout of its `variables` module variables, none of them `Public`.
+    /// layout of its module variables, and `variables` has one item for each of them in
+    /// declaration order, with the description of those that are `Public`.
     pub fn private_object(
         info: Ref,
         creatable: bool,
         instance: &InstanceLayout,
-        variables: u16,
+        variables: Vec<Option<Variable>>,
     ) -> PrivateObject {
         let mut data = vec![0; 0x40];
         data[0x08..0x0C].copy_from_slice(&NONE.to_le_bytes());
-        data[0x10..0x12].copy_from_slice(&variables.to_le_bytes());
+        // The variables fit in an instance, so their number fits.
+        data[0x10..0x12].copy_from_slice(&(variables.len() as u16).to_le_bytes());
         data[0x38..0x3C].copy_from_slice(&u32::from(instance.size).to_le_bytes());
         data[0x3C] = instance.alignment;
         data[0x3D] = u8::from(creatable);
@@ -124,25 +131,27 @@ impl ClassFacts {
             data,
             info,
             link_2c: None,
-            // Only a `Public` variable is described.
-            variables: (0..variables).map(|_| None).collect(),
+            variables,
             methods: Vec::new(),
             events: Vec::new(),
             links_28: Vec::new(),
         }
     }
-    /// Fills offsets 0x38 to 0x78 of `data` and returns what that part points at.
+    /// Fills offsets 0x38 to 0x78 of `data` and returns what that part points at. `entries`
+    /// are the functions of the class's own function table, after those every object has.
     ///
     /// # Panics
     ///
     /// If `data` is not the 0x78 bytes of a record with the optional part.
-    pub fn optional_info(&self, data: &mut [u8]) -> OptionalInfo {
+    pub fn optional_info(&self, data: &mut [u8], entries: Vec<Option<Ref>>) -> OptionalInfo {
         assert_eq!(data.len(), LEN, "the record has its optional part");
         data[0x38..].fill(0);
         for (at, value) in [
             (0x38, 1),
             (0x48, 1),
             (0x58, 1),
+            // An instance's size is limited, so the entries of its variables can be counted.
+            (0x60, entries.len() as u16),
             (0x64, INITIALIZE_OFFSET),
             (0x66, TERMINATE_OFFSET),
         ] {
@@ -155,7 +164,7 @@ impl ClassFacts {
             source_interfaces: Vec::new(),
             resource_name: self.module_name.clone(),
             controls: vec![self.event_source()],
-            event_links: Vec::new(),
+            event_links: entries,
             // Neither storage has a name of its own.
             event_link_name: None,
             data_symbol: BssSymbol { offset: self.storage + DATA_SYMBOL_OFFSET, name: None },

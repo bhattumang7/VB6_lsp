@@ -12,7 +12,7 @@ pub struct Accessors {
     pub len: u32,
     /// The variable's offset in the object.
     pub offset: u16,
-    /// The variable's type code, 2 to 11.
+    /// The variable's type code, its automation type.
     pub type_code: u16,
     /// Stored in the stubs of types that need it.
     pub extra: u16,
@@ -60,6 +60,8 @@ impl Accessors {
             8 => &[303, 309],
             9 => &[305, 311, 313],
             10 => &[314, 315, 316],
+            12 => &[304, 310, 312],
+            17 => &[317, 318],
             _ => return Err(ImageError::Record("no accessors exist for this variable type")),
         })
     }

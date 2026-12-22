@@ -25,7 +25,7 @@ fn facts() -> ClassFacts {
 #[test]
 fn a_class_without_members_has_one_interface_and_itself_as_event_source() {
     let mut data = vec![0xAB; 0x78];
-    let optional = facts().optional_info(&mut data);
+    let optional = facts().optional_info(&mut data, Vec::new());
 
     let mut expected = vec![0xAB; 0x38];
     expected.resize(0x78, 0);
@@ -83,7 +83,7 @@ fn the_descriptor_flags_of_a_class_follow_its_compare_option() {
 #[test]
 #[should_panic(expected = "the record has its optional part")]
 fn a_record_without_the_optional_part_is_refused() {
-    facts().optional_info(&mut [0; 0x38]);
+    facts().optional_info(&mut [0; 0x38], Vec::new());
 }
 
 #[test]
@@ -112,7 +112,7 @@ fn the_private_object_says_whether_the_class_is_creatable() {
 
 fn private_object(creatable: bool, items: &[DataItem], variables: u16) -> PrivateObject {
     let instance = instance_layout(items).unwrap();
-    ClassFacts::private_object(at(7), creatable, &instance, variables)
+    ClassFacts::private_object(at(7), creatable, &instance, (0..variables).map(|_| None).collect())
 }
 
 #[test]
