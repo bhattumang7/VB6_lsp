@@ -4,7 +4,7 @@
 <h1>Parser issues</h1>
 <p>Places where the scanner and parser in <code>crates/vb6-syntax</code> differ from VB6, as of 23 December 2026.</p>
 <table><thead><tr><th>State</th><th>Issues</th></tr></thead><tbody>
-<tr><td><a href="#fixed">Fixed</a></td><td>31, each with a test</td></tr>
+<tr><td><a href="#fixed">Fixed</a></td><td>32, each with a test</td></tr>
 <tr><td><a href="#open">Not fixed</a></td><td>None known</td></tr></tbody></table>
 <div id="fixed"><h2>Fixed</h2><section><h3>Named arguments of String and String$</h3><pre>x = String(Number:=3, Character:=&quot;a&quot;)
 x = String$(3, Character:=&quot;a&quot;)</pre><dl><dt>VB6</dt><dd>Accepts both arguments by name.</dd><dt>Our parser before the fix</dt><dd>Reported &quot;Syntax error&quot;.</dd><dt>Test</dt><dd><code>crates/vb6-syntax/tests/string_function_named_arguments.rs</code></dd></dl></section><section><h3>Named arguments of UBound, LBound, InStr and StrComp</h3><pre>x = UBound(a, Dimension:=1)</pre><dl><dt>VB6</dt><dd>Refuses a named later argument with &quot;Object doesn&#x27;t support named arguments&quot;. The first argument may not be named at all.</dd><dt>Our parser before the fix</dt><dd>Reported &quot;Syntax error&quot; at the function.</dd><dt>Test</dt><dd><code>crates/vb6-syntax/tests/string_function_named_arguments.rs</code></dd></dl></section><section><h3>ReDim through Me or a ! member</h3><pre>ReDim Me.Items(5)
@@ -39,6 +39,8 @@ x = 1E+#</pre><dl><dt>VB6</dt><dd>&quot;Overflow&quot; for the whole number, its
 x = &amp;ＨＡ
 x = ＃1/2/2000＃
 Dim ア, ｱ</pre><dl><dt>VB6</dt><dd>Full-width digits, points, signs, brackets and type characters stand for the plain ones. The two bytes of a character stay together inside brackets. A name is the same name in either width.</dd><dt>Our parser before the fix</dt><dd>Read 1．5 as 100000, stopped at full-width characters in hexadecimal numbers and dates, could end a bracketed name in the middle of a character, and took ア and ｱ for two names.</dd><dt>Test</dt><dd><code>crates/vb6-syntax/tests/double_byte_text.rs</code></dd></dl></section>
+<section><h3>Which names are the same in double-byte code pages</h3><pre>Dim あ, ア
+Dim 鄭, 殿</pre><dl><dt>VB6</dt><dd>In Japanese a hiragana letter and its katakana are one letter, so the first line declares one name twice. Different characters are different names whatever their bytes. In Korean, Greek letters match in either case. A Japanese name keeps its katakana in full width.</dd><dt>Our parser before the fix</dt><dd>Compared names byte by byte, ignoring case: it kept あ and ア apart, and took two characters for one when their second bytes were an upper-case and a lower-case letter.</dd><dt>Test</dt><dd><code>crates/vb6-syntax/tests/double_byte_text.rs</code></dd></dl></section>
 <section><h3>Next with a qualified variable</h3><pre>For i = 1 To 2
 Next Module1.i</pre><dl><dt>VB6</dt><dd>Accepts it when Module1 is this module and i is not a local variable.</dd><dt>Our parser before the fix</dt><dd>Reported &quot;Invalid Next control variable reference&quot;.</dd><dt>Test</dt><dd><code>crates/vb6-syntax/tests/control_variable_identity.rs</code></dd></dl></section>
 <section><h3>Loops over members and array elements</h3><pre>For a(1) = 1 To 2
@@ -73,5 +75,6 @@ End Sub</pre><dl><dt>VB6</dt><dd>Accepts it.</dd><dt>Our parser before the fix</
 <li>7,650 saved test modules were compared again after the fixes. The differences left are errors VB6 finds after parsing, more specific messages of ours inside procedures, and damaged records.</li>
 <li>Out of scope: errors VB6 finds after parsing, such as unknown types and names.</li>
 <li>In a procedure our messages are deliberately more specific than a plain "Syntax error". That is not counted as a difference.</li>
+<li>A voiced mark after a letter it cannot join, such as ワﾞ, is kept as written. What VB6 makes of it depends on the version of Windows.</li>
 <li>"Too many arguments" marks the first parameter past the limit. VB6 gives the last line of the header. This is deliberate too.</li></ul>
 </body></html>

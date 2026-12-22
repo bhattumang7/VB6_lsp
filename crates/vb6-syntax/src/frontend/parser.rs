@@ -24,7 +24,7 @@ use crate::frontend::ast::{
 use crate::frontend::keyword_table::KEYWORD_TABLE;
 use crate::frontend::diagnostics::*;
 use crate::frontend::ordinal::converts_to_integer;
-use crate::frontend::scanner::{fold_name, OrdinalStart, Scanner, ScannerContext};
+use crate::frontend::scanner::{OrdinalStart, Scanner, ScannerContext};
 use crate::frontend::token::{Kw, Lit, NumberFailure, Span, Token, TokenKind, TypeSuffix};
 
 mod graphics;
@@ -4242,7 +4242,7 @@ impl<'src> Parser<'src> {
         if self.local_names.contains(&name) || declared(project.first().unwrap_or(module)) {
             return Some(false);
         }
-        let own = self.own_module_name.as_deref().is_some_and(|own| self.scanner.sym_name(*module).eq_ignore_ascii_case(own));
+        let own = self.own_module_name.as_deref().is_some_and(|own| self.scanner.name_key(self.scanner.sym_name(*module)) == self.scanner.name_key(own));
         (own && project.len() < 2 && self.module_kind == ModuleKind::Standard).then_some(true)
     }
 
@@ -5270,7 +5270,8 @@ impl<'src> Parser<'src> {
     /// overrides them).
     pub fn set_conditional_constants(&mut self, defs: Vec<(String, CcValue)>) {
         for (name, value) in defs {
-            self.cc_set(&fold_name(&name), value);
+            let key = self.scanner.name_key(&name);
+            self.cc_set(&key, value);
         }
     }
 
@@ -5390,7 +5391,7 @@ impl<'src> Parser<'src> {
         self.cc_advance();
         let name = name_tok
             .sym
-            .map(|id| fold_name(self.scanner.sym_name(id as u32)))
+            .map(|id| self.scanner.name_key(self.scanner.sym_name(id as u32)))
             .unwrap_or_default();
         if self.cc_peek().kind == TokenKind::Kw(Kw::Eq) {
             self.cc_advance();
@@ -5700,7 +5701,7 @@ impl<'src> Parser<'src> {
             return Ok(CcValue::Empty);
         }
         self.cc_names_read += 1;
-        Ok(self.cc_lookup(&fold_name(&name)))
+        Ok(self.cc_lookup(&self.scanner.name_key(&name)))
     }
 
     /// A call: only the built-in conversion and numeric functions exist.

@@ -57,8 +57,8 @@ impl CodePage {
         self == Self::Japanese && matches!(b, 0xA5..=0xDF)
     }
 
-    /// The bytes a double-byte character of a name is kept as: its half-width form when it has
-    /// one, so that a name is the same name in either width.
+    /// The half-width form of a double-byte character of a name, or the character itself when it
+    /// has none. A name is the same name in either width; see also [`Self::kept_name`].
     pub fn half_width_of(self, code: u16) -> Vec<u8> {
         let table = match self {
             Self::Japanese => JAPANESE,
@@ -73,6 +73,101 @@ impl CodePage {
         kept.to_be_bytes().into_iter().skip_while(|b| *b == 0).collect()
     }
 }
+
+impl CodePage {
+    /// The bytes a name is kept as, given its bytes in half width. A Japanese name keeps its
+    /// katakana in full width, a voiced or half-voiced mark joined to the letter before it; the
+    /// other code pages keep the half width.
+    pub fn kept_name(self, half: &[u8]) -> Vec<u8> {
+        if self != Self::Japanese {
+            return half.to_vec();
+        }
+        let mut kept = Vec::with_capacity(half.len() * 2);
+        let mut rest = half;
+        while let Some((&b, after)) = rest.split_first() {
+            if self.is_lead_byte(b) && !after.is_empty() {
+                kept.extend_from_slice(&rest[..2]);
+                rest = &rest[2..];
+                continue;
+            }
+            rest = after;
+            if !self.is_half_width_katakana(b) {
+                kept.push(b);
+                continue;
+            }
+            let mut code = KATAKANA[usize::from(b - 0xA5)];
+            if let Some(joined) = after.first().and_then(|mark| with_mark(b, *mark, code)) {
+                code = joined;
+                rest = &after[1..];
+            }
+            kept.extend_from_slice(&code.to_be_bytes());
+        }
+        kept
+    }
+}
+
+impl CodePage {
+    /// The bytes that tell whether two names, as they are kept, are the same name. Latin letters
+    /// match in either case, a hiragana letter matches its katakana, and a Greek letter of the
+    /// Korean code page matches in either case; other characters match themselves alone.
+    pub fn name_key(self, name: &[u8]) -> Vec<u8> {
+        let mut key = Vec::with_capacity(name.len());
+        let mut rest = name;
+        while let Some((&b, after)) = rest.split_first() {
+            match after.first() {
+                Some(&trail) if self.is_lead_byte(b) => {
+                    let code = u16::from_be_bytes([b, trail]);
+                    key.extend_from_slice(&self.matching_form(code).to_be_bytes());
+                    rest = &after[1..];
+                }
+                _ => {
+                    key.push(b.to_ascii_lowercase());
+                    rest = after;
+                }
+            }
+        }
+        key
+    }
+
+    /// Whether `b` is the first byte of a double-byte character.
+    pub fn is_lead_byte(self, b: u8) -> bool {
+        match self {
+            Self::Japanese => matches!(b, 0x81..=0x9F | 0xE0..=0xFC),
+            _ => matches!(b, 0x81..=0xFE),
+        }
+    }
+
+    fn matching_form(self, code: u16) -> u16 {
+        match (self, code) {
+            // The trail byte 0x7F is not used, which leaves a gap in the katakana.
+            (Self::Japanese, 0x829F..=0x82DD) => code - 0x829F + 0x8340,
+            (Self::Japanese, 0x82DE..=0x82F1) => code - 0x82DE + 0x8380,
+            (Self::Korean, 0xA5C1..=0xA5D6 | 0xA5D8) => code + 0x20,
+            _ => code,
+        }
+    }
+}
+
+/// The full-width letter that the half-width katakana `letter`, whose full-width form is `code`,
+/// makes with the voiced (0xDE) or half-voiced (0xDF) `mark` after it, if there is one.
+fn with_mark(letter: u8, mark: u8, code: u16) -> Option<u16> {
+    match (letter, mark) {
+        (0xB3, 0xDE) => Some(0x8394),
+        (0xB6..=0xC4 | 0xCA..=0xCE, 0xDE) => Some(code + 1),
+        (0xCA..=0xCE, 0xDF) => Some(code + 2),
+        _ => None,
+    }
+}
+
+/// The full-width forms of the half-width katakana from 0xA5 to 0xDF.
+const KATAKANA: [u16; 59] = [
+    0x8145, 0x8392, 0x8340, 0x8342, 0x8344, 0x8346, 0x8348, 0x8383, 0x8385, 0x8387,
+    0x8362, 0x815B, 0x8341, 0x8343, 0x8345, 0x8347, 0x8349, 0x834A, 0x834C, 0x834E,
+    0x8350, 0x8352, 0x8354, 0x8356, 0x8358, 0x835A, 0x835C, 0x835E, 0x8360, 0x8363,
+    0x8365, 0x8367, 0x8369, 0x836A, 0x836B, 0x836C, 0x836D, 0x836E, 0x8371, 0x8374,
+    0x8377, 0x837A, 0x837D, 0x837E, 0x8380, 0x8381, 0x8382, 0x8384, 0x8386, 0x8388,
+    0x8389, 0x838A, 0x838B, 0x838C, 0x838D, 0x838F, 0x8393, 0x814A, 0x814B,
+];
 
 /// The rows of symbols and full-width forms of the simplified Chinese code page.
 fn in_simplified_chinese_symbols(code: u16) -> bool {
@@ -98,7 +193,7 @@ fn is_korean_letter(code: u16) -> bool {
 type HalfWidthRun = (u16, u16, u32, u32);
 
 const JAPANESE: &[HalfWidthRun] = &[
-    (0x8141, 1, 0xA4, 1), (0x8142, 1, 0xA1, 1), (0x8151, 1, 0x5F, 1), (0x8153, 1, 0x8152DE, 1), (0x815B, 1, 0xB0, 1),
+    (0x8141, 1, 0xA4, 1), (0x8142, 1, 0xA1, 1), (0x8151, 1, 0x5F, 1), (0x815B, 1, 0xB0, 1),
     (0x824F, 10, 0x30, 1), (0x8260, 26, 0x41, 1), (0x8281, 26, 0x61, 1), (0x8340, 1, 0xA7, 1), (0x8341, 1, 0xB1, 1),
     (0x8342, 1, 0xA8, 1), (0x8343, 1, 0xB2, 1), (0x8344, 1, 0xA9, 1), (0x8345, 1, 0xB3, 1), (0x8346, 1, 0xAA, 1),
     (0x8347, 1, 0xB4, 1), (0x8348, 1, 0xAB, 1), (0x8349, 2, 0xB5, 1), (0x834B, 1, 0xB6DE, 1), (0x834C, 1, 0xB7, 1),

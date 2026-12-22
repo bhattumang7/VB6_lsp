@@ -166,7 +166,7 @@ impl ScannerContext {
     /// Look up an interned symbol by name (case-insensitive).
     pub fn lookup(&self, name: &str) -> Option<&Symbol> {
         self.by_key
-            .get(&fold_name(name))
+            .get(&self.name_key(name))
             .map(|&id| &self.symbols[id])
     }
 
@@ -198,9 +198,17 @@ impl ScannerContext {
         Some(sym)
     }
 
+    /// What `name` is looked up by: names with the same key are the same name.
+    pub fn name_key(&self, name: &str) -> String {
+        match self.dbcs_code_page().and_then(CodePage::from_number) {
+            Some(page) => page.name_key(&ansi_bytes(name)).into_iter().map(ansi_char).collect(),
+            None => fold_name(name),
+        }
+    }
+
     /// Look up `name` returning the existing symbol, or allocate and link a new one.
     fn intern_core(&mut self, name: &str, param_4: u32) -> Option<SymId> {
-        let key = fold_name(name);
+        let key = self.name_key(name);
 
         // --- found path ---
         if let Some(&existing) = self.by_key.get(&key) {
@@ -316,7 +324,7 @@ impl ScannerContext {
 
     /// Intern a user-defined identifier name, returning its arena index.
     pub fn intern_ident(&mut self, name: &str) -> Option<SymId> {
-        let key = fold_name(name);
+        let key = self.name_key(name);
         if let Some(&existing) = self.by_key.get(&key) {
             // A name written again in other letter case takes the new spelling (unless it is
             // longer), which every use of the name then shows. Keywords keep theirs.
@@ -456,6 +464,19 @@ fn ansi_char(b: u8) -> char {
         0x80..=0x9F => char::from_u32(HIGH[(b - 0x80) as usize]).unwrap_or(b as char),
         _ => b as char,
     }
+}
+
+/// The source byte that the character `c` of a name stands for.
+fn ansi_byte(c: char) -> u8 {
+    u8::try_from(u32::from(c))
+        .ok()
+        .filter(|b| ansi_char(*b) == c)
+        .unwrap_or_else(|| (0x80u8..=0x9F).find(|b| ansi_char(*b) == c).unwrap_or(b'?'))
+}
+
+/// The source bytes that a name in the symbol table stands for.
+pub fn ansi_bytes(name: &str) -> Vec<u8> {
+    name.chars().map(ansi_byte).collect()
 }
 
 /// True when `c` is the character that some source byte from 0x80 up stands for: such a byte
@@ -972,6 +993,11 @@ impl<'a> Scanner<'a> {
     /// Return the canonical name for a symbol by id.
     pub fn sym_name(&self, id: u32) -> &str {
         self.ctx.sym_name(id as usize)
+    }
+
+    /// What a name is compared by; see [`ScannerContext::name_key`].
+    pub fn name_key(&self, name: &str) -> String {
+        self.ctx.name_key(name)
     }
 
     /// The keyword a symbol is the name of (a bracketed name carries the symbol of the word it
@@ -1844,6 +1870,10 @@ impl<'a> Scanner<'a> {
             self.tok_buf.push(ansi_char(b));
             self.pos += 1;
         }
+        if let Some(page) = self.ctx.dbcs_code_page().and_then(CodePage::from_number) {
+            let half: Vec<u8> = self.tok_buf.chars().map(ansi_byte).collect();
+            self.tok_buf = page.kept_name(&half).into_iter().map(ansi_char).collect();
+        }
         // The length that counts is that of the name as written.
         self.name_too_long = self.pos - start > MAX_IDENTIFIER_LEN;
 
@@ -1896,7 +1926,7 @@ impl<'a> Scanner<'a> {
     }
 
     /// Adds a double-byte character to the name in `tok_buf`, in its half-width form when it
-    /// has one.
+    /// has one, for [`CodePage::kept_name`] to finish.
     fn push_double_byte(&mut self, page: CodePage, code: u16) {
         for b in page.half_width_of(code) {
             self.tok_buf.push(ansi_char(b));
