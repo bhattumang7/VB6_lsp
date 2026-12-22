@@ -885,13 +885,23 @@ fn tab_indexes_run_over_all_containers_in_load_order() {
 }
 
 #[test]
-#[should_panic(expected = "object-valued property block Picture")]
-fn a_picture_given_as_a_block_is_not_written_yet() {
-    encode(&form(&control(
-        "PictureBox",
-        "P",
-        "BeginProperty Picture\n EndProperty",
-    )));
+fn a_picture_takes_no_block() {
+    for (class, property) in [
+        ("PictureBox", "Picture"),
+        ("PictureBox", "DragIcon"),
+        ("CommandButton", "DownPicture"),
+        ("CheckBox", "DisabledPicture"),
+        ("CommandButton", "MouseIcon"),
+    ] {
+        let lines = format!("BeginProperty {property}\n EndProperty");
+        assert_eq!(
+            encode_with(&form(&control(class, "C", &lines)), &[]),
+            Err(FormError::BlockForValue {
+                control: "C".to_string(),
+                property: property.to_string(),
+            })
+        );
+    }
 }
 
 #[test]

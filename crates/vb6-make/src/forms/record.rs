@@ -106,13 +106,8 @@ fn check_properties(
         if let PropKind::BeginProperty { .. } = property.kind {
             let data_format = property.name.eq_ignore_ascii_case("DataFormat")
                 && class.syntax(&property.name) == Some(Syntax::Other);
+            // A picture is taken only as a value: VB6 cannot load one given as a block.
             if !property.name.eq_ignore_ascii_case("Font") && !data_format {
-                if matches!(
-                    class.syntax(&property.name),
-                    Some(Syntax::Picture | Syntax::Other)
-                ) {
-                    unimplemented!("store the object-valued property block {}", property.name);
-                }
                 return Err(FormError::BlockForValue {
                     control: block.name.clone(),
                     property: property.name.clone(),
