@@ -100,9 +100,9 @@ fn a_bracketed_statement_word_in_an_enum_or_type_is_that_word() {
     [Dim]
 End Enum
 ");
-    assert_eq!(p.messages[0], "Invalid inside Enum");
-    assert_eq!(p.found[0].1, 11);
-    assert_eq!(p.found[0].2, 5);
+    // `Dim` needs a name after it.
+    assert_eq!(p.messages, ["Expected: identifier"]);
+    assert_eq!(p.found, vec![(0x9c6f, 16, 0)]);
     // A bracketed word as a value-assigned member is still a member name.
     assert_eq!(parse("Enum E
     [Dim] = 1
@@ -112,7 +112,9 @@ End Enum
     [Dim](1) As Long
 End Type
 ");
-    assert_eq!(p.messages[0], "Statement invalid inside Type block");
+    assert_eq!(p.messages[0], "Expected: identifier");
+    let at = "Type T\n    [Dim]".len() as u32;
+    assert_eq!((p.found[0].0, p.found[0].1), (0x9c6f, at));
     // A remark word is a comment, so nothing is left in the block.
     let p = parse("Enum E
     [Rem]

@@ -50,12 +50,8 @@ fn declarations_outside_a_procedure_stay_clean() {
 }
 
 #[test]
-fn procedure_declarations_inside_a_procedure_are_reported_and_skipped() {
+fn declarations_inside_a_procedure_are_reported_and_skipped() {
     for (decl, len) in [
-        ("Sub Inner()", 3),
-        ("Function Inner()", 8),
-        ("Property Get Inner()", 8),
-        ("Declare Sub D Lib \"k\" ()", 7),
         ("Event Ev()", 5),
         ("Option Explicit", 6),
         ("DefInt A-Z", 6),

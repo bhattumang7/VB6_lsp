@@ -103,8 +103,15 @@ fn statements_inside_a_type_are_reported_and_skipped() {
             "for {line:?}"
         );
         let ExprNode::TypeDecl { members, .. } = p.node(p.top[0]) else { panic!("expected Type") };
-        let count = if line == "x = 1" { 3 } else { 2 };
-        assert_eq!(members.len(), count, "for {line:?}");
+        // The line adds no member.
+        let names: Vec<&str> = members
+            .iter()
+            .map(|m| {
+                let ExprNode::DimItem { name, .. } = p.node(*m) else { panic!("expected a member") };
+                p.name(*name)
+            })
+            .collect();
+        assert_eq!(names, ["m", "n"], "for {line:?}");
     }
 }
 

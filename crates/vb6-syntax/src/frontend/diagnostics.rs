@@ -56,6 +56,7 @@ pub const ERR_CC_IF_NOT_TERMINATED: u32 = 0xdec0; // 57024
 pub const ERR_CC_DUPLICATE_DEFINITION: u32 = 0xdec7; // 57031
 pub const ERR_END_TYPE_OUTSIDE_TYPE: u32 = 0x9c75; // 40053
 pub const ERR_STATEMENT_IN_TYPE: u32 = 0x9c76; // 40054
+pub const ERR_END_ENUM_OUTSIDE_ENUM: u32 = 0xe356; // 58198
 pub const ERR_TYPE_WITHOUT_MEMBERS: u32 = 0x9cfc; // 40188
 pub const ERR_ENUM_WITHOUT_MEMBERS: u32 = 0xdf43; // 57155
 pub const ERR_IDENTIFIER_TOO_LONG: u32 = 0x9c6d; // 40045
@@ -238,6 +239,7 @@ pub fn message_for_code(code: u32) -> Option<&'static str> {
         ERR_INVALID_FIXED_STRING_LENGTH => "Invalid length for fixed-length string",
         ERR_END_TYPE_OUTSIDE_TYPE => "Statement invalid outside Type block",
         ERR_STATEMENT_IN_TYPE => "Statement invalid inside Type block",
+        ERR_END_ENUM_OUTSIDE_ENUM => "Invalid outside Enum",
         ERR_TYPE_WITHOUT_MEMBERS => "User-defined type without members not allowed",
         ERR_ENUM_WITHOUT_MEMBERS => "Enum without members not allowed",
         ERR_ARRAY_ALREADY_DIMENSIONED => "Array already dimensioned",

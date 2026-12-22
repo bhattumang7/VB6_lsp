@@ -117,7 +117,7 @@ fn shape_violation(arena: &ExprArena, param: NodeId, slot: &ParamSlot, section: 
         return optional_violation(slot, section);
     }
     if section != 0 && !slot.is_value_param() {
-        return Some((ERR_UNEXPECTED_TOKEN, Some(if section == 1 { "Optional" } else { ")" })));
+        return Some((ERR_UNEXPECTED_TOKEN, Some(if section == 1 && !slot.is_value_owner() { "Optional" } else { ")" })));
     }
     None
 }
@@ -143,6 +143,9 @@ fn optional_violation(slot: &ParamSlot, section: u8) -> Option<Violation> {
         return Some((ERR_UNEXPECTED_TOKEN, Some(")")));
     }
     if slot.is_array() {
+        if let Some(by_val) = by_val_array(slot) {
+            return Some(by_val);
+        }
         return Some((ERR_OPTIONAL_ARRAY, None));
     }
     None
