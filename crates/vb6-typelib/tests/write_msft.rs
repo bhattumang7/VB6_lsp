@@ -1102,14 +1102,3 @@ fn custom_data_set_again_is_replaced_and_variables_insert_at_their_index() {
         ]
     );
 }
-
-#[test]
-#[should_panic(expected = "store a date given as a value of its own")]
-fn a_date_given_as_a_whole_number_cannot_be_stored() {
-    let mut calls = vec![create("E", Kind::Enum)];
-    let variable = Variable::Constant {
-        value: Value::Integer(7, 1),
-    };
-    calls.push(on(0, TypeCall::AddVariable { index: 0, variable }));
-    let _ = file(calls);
-}

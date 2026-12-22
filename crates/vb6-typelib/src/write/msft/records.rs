@@ -204,8 +204,9 @@ pub(super) fn value_field(
                     _ => Err(MsftError::TypeMismatch(type_index)),
                 }
             }
-            VT_CY | VT_I8 | VT_UI8 => (*vt, number.to_le_bytes().to_vec()),
-            VT_DATE => unimplemented!("store a date given as a value of its own"),
+            // The number is the value's eight bytes: ten-thousandths for a `Currency`, the
+            // bits of the `Double` for a `Date`.
+            VT_CY | VT_DATE | VT_I8 | VT_UI8 => (*vt, number.to_le_bytes().to_vec()),
             other => return Err(MsftError::BadType(other)),
         },
         Value::Single(number) => {

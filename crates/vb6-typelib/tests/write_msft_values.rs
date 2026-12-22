@@ -97,6 +97,17 @@ fn values_are_packed_when_they_fit_and_shared_when_stored() {
 }
 
 #[test]
+fn a_date_constant_is_stored_as_the_double_its_number_carries() {
+    let bits = 1.5f64.to_bits() as i64;
+    let data = file(constants(&[Value::Integer(7, bits)]));
+    assert_eq!(int(&data, members(&data, 0) + 4 + 16), 0);
+    let mut stored = vec![7, 0];
+    stored.extend(1.5f64.to_le_bytes());
+    stored.extend([0x57, 0x57]);
+    assert_eq!(segment(&data, VALUES), stored);
+}
+
+#[test]
 fn constants_of_types_that_cannot_be_stored() {
     let refused = [
         (Value::Integer(9, 1), MsftError::TypeMismatch(0)),
@@ -282,6 +293,7 @@ fn kept(vt: u16, payload: &[u8]) -> (u32, Vec<u8>) {
 fn a_default_is_converted_to_the_type_of_its_parameter() {
     let real = Value::Double;
     let long = |n: i32| Value::Integer(3, n.into());
+    let date = |days: f64| Value::Integer(7, days.to_bits() as i64);
     let cases = [
         // `True` fills a byte.
         (17, Value::Integer(11, -1), packed(17, 255)),
@@ -306,6 +318,9 @@ fn a_default_is_converted_to_the_type_of_its_parameter() {
         (7, real(2.5), kept(7, &2.5f64.to_le_bytes())),
         (7, long(2), kept(7, &2.0f64.to_le_bytes())),
         (7, real(2_958_465.5), kept(7, &2_958_465.5f64.to_le_bytes())),
+        // A `Date` given as such carries the bits of its `Double`.
+        (7, date(36526.5), kept(7, &36526.5f64.to_le_bytes())),
+        (12, date(-1.25), kept(7, &(-1.25f64).to_le_bytes())),
         // Nothing for a string or an object is a zero, retagged.
         (8, long(0), kept(8, &(-1i32).to_le_bytes())),
         (8, real(0.4), kept(8, &(-1i32).to_le_bytes())),
