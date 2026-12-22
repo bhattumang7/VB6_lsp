@@ -3,7 +3,7 @@
 /// Entry point: [`parse_frm`].
 use std::fmt;
 
-use super::lexer::{Token, lex_line};
+use super::lexer::{Token, lex_line, lex_spans};
 
 // ---------------------------------------------------------------------------
 // Public types
@@ -156,6 +156,11 @@ impl<'src> Parser<'src> {
             }
         }
         None
+    }
+
+    /// The text of the 1-based line `ln`.
+    fn line(&self, ln: usize) -> &'src str {
+        self.lines[ln - 1].1
     }
 
     fn err(&self, ln: usize, msg: impl Into<String>) -> FrmError {
@@ -413,7 +418,7 @@ fn parse_begin_block_line<'src>(
         Some(Token::Word(kw)) => kw.to_ascii_uppercase(),
         // Non-keyword line — try as simple property.
         _ => {
-            if let Some(prop) = parse_simple_property(ln, toks)? {
+            if let Some(prop) = parse_simple_property(p.line(ln), toks)? {
                 properties.push(prop);
             }
             return Ok(false);
@@ -441,7 +446,7 @@ fn parse_begin_block_line<'src>(
         }
         // Simple property: PropName = value
         _ => {
-            if let Some(prop) = parse_simple_property(ln, toks)? {
+            if let Some(prop) = parse_simple_property(p.line(ln), toks)? {
                 properties.push(prop);
             }
         }
@@ -481,7 +486,7 @@ fn parse_begin_property<'src>(
                 sub.push(nested);
             }
             _ => {
-                if let Some(prop) = parse_simple_property(ln, &toks)? {
+                if let Some(prop) = parse_simple_property(p.line(ln), &toks)? {
                     sub.push(prop);
                 }
             }
@@ -494,7 +499,7 @@ fn parse_begin_property<'src>(
 /// Parse a `PropName = value` line.  Returns `None` for lines that don't
 /// match.
 fn parse_simple_property<'src>(
-    ln: usize,
+    line: &'src str,
     toks: &[Token<'src>],
 ) -> Result<Option<Property>, FrmError> {
     // Need at least [Word(name), Equals, <value>]
@@ -508,26 +513,20 @@ fn parse_simple_property<'src>(
     }
 
     // Collect everything after '=' as the scalar value string
-    let value = tokens_to_value_string(&toks[2..], ln);
+    let value = value_text(line).to_string();
     Ok(Some(Property { name, kind: PropKind::Simple, value: PropValue::Scalar(value) }))
 }
 
-/// Reconstitute a value from token slices, preserving the original text
-/// as closely as possible (VB6 IDE round-trips matter for property values).
-fn tokens_to_value_string(toks: &[Token<'_>], _ln: usize) -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for tok in toks {
-        match tok {
-            Token::Word(s) => parts.push(s.to_string()),
-            Token::Quoted(s) => parts.push(format!("\"{}\"", s)),
-            Token::DollarStr(s) => parts.push(format!("$\"{}\"", s)),
-            Token::Curly(s) => parts.push(format!("{{{}}}", s)),
-            Token::Equals => parts.push("=".into()),
-            Token::Semi => parts.push(";".into()),
-            Token::Colon => parts.push(":".into()),
+/// The value of a `name = value` line as written: everything after the `=`, without the
+/// blanks around it and without a trailing comment.
+fn value_text(line: &str) -> &str {
+    match lex_spans(line).get(2..) {
+        Some([(_, first), rest @ ..]) => {
+            let end = rest.last().map_or(first.end, |(_, last)| last.end);
+            &line[first.start..end]
         }
+        _ => "",
     }
-    parts.join(" ")
 }
 
 // ---------------------------------------------------------------------------

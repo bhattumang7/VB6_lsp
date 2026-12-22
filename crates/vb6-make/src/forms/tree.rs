@@ -225,7 +225,7 @@ impl Walk<'_> {
         };
         let mode = line.integer()?;
         if mode == 0 {
-            unimplemented!("place controls in the user-defined scale of {}", block.name);
+            return record::user_scale(block, self.environment, self.companions);
         }
         Scale::of_mode(mode, self.environment).ok_or_else(|| line.bad())
     }

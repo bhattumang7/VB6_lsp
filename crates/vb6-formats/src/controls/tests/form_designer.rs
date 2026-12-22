@@ -44,17 +44,17 @@ fn the_whole_designer_of_a_form() {
             name: "frmMain".to_string(),
             properties: vec![
                 prop("Caption", "\"Main Window\"", None),
-                prop("Icon", "\"frmMain.frx\" : 0000", reference("frmMain.frx", 0, false)),
+                prop("Icon", "\"frmMain.frx\":0000", reference("frmMain.frx", 0, false)),
             ],
             children: vec![
                 DesignerControl {
                     type_name: "VB.ListBox".to_string(),
                     name: "lstItems".to_string(),
                     properties: vec![
-                        prop("List", "\"frmMain.frx\" : 0C10", reference("frmMain.frx", 0xC10, false)),
+                        prop("List", "\"frmMain.frx\":0C10", reference("frmMain.frx", 0xC10, false)),
                         prop(
                             "ItemData",
-                            "\"frmMain.frx\" : 0C9A",
+                            "\"frmMain.frx\":0C9A",
                             reference("frmMain.frx", 0xC9A, false),
                         ),
                     ],
@@ -67,7 +67,7 @@ fn the_whole_designer_of_a_form() {
                         prop("_ExtentX", "100", None),
                         prop(
                             "Caption",
-                            "$\"frmMain.frx\" : 1000",
+                            "$\"frmMain.frx\":1000",
                             reference("frmMain.frx", 0x1000, true),
                         ),
                     ],
@@ -140,12 +140,12 @@ fn a_property_group_contributes_only_its_references_under_a_dotted_path() {
         vec![
             prop(
                 "Images.ListImage1.Picture",
-                "\"f.frx\" : 0010",
+                "\"f.frx\":0010",
                 reference("f.frx", 0x10, false)
             ),
             prop(
                 "Images.ListImage2.Picture",
-                "\"f.frx\" : 0030",
+                "\"f.frx\":0030",
                 reference("f.frx", 0x30, false)
             ),
             prop("Caption", "\"x\"", None),
@@ -226,6 +226,6 @@ fn lines_ended_by_a_carriage_return_alone_are_read() {
     let root = parse_designer(src).root.unwrap();
     assert_eq!(
         root.properties,
-        vec![prop("Icon", "\"f.frx\" : 0000", reference("f.frx", 0, false))]
+        vec![prop("Icon", "\"f.frx\":0000", reference("f.frx", 0, false))]
     );
 }

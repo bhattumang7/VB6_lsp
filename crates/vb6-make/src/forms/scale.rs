@@ -12,6 +12,19 @@ pub struct Environment {
     /// The installed font faces.
     pub installed_fonts: Vec<InstalledFont>,
     pub scroll_bars: ScrollBarMetrics,
+    /// The client areas of the windows whose contents are measured in a user-defined
+    /// scale with a `ScaleWidth` or `ScaleHeight`.
+    pub client_areas: Vec<ClientArea>,
+}
+
+/// The client area, in pixels, of the window of one control.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientArea {
+    pub control: String,
+    /// The place in a control array.
+    pub index: Option<i16>,
+    pub width: i32,
+    pub height: i32,
 }
 
 /// A font face of the system.
@@ -64,6 +77,14 @@ pub enum Scale {
         x: f32,
         y: f32,
     },
+    /// A scale of the designer's own: the number at the left and top edges, and the
+    /// twips per unit on each axis.
+    User {
+        left: f32,
+        top: f32,
+        x: f32,
+        y: f32,
+    },
 }
 
 impl Scale {
@@ -104,7 +125,7 @@ impl Scale {
         if self == Scale::TWIPS {
             to_long(value)
         } else {
-            self.twips(axis, self.units_of(axis, value))
+            self.coordinate(axis, self.units_of(axis, value) + self.origin(axis))
         }
     }
 
@@ -115,12 +136,12 @@ impl Scale {
         let twips = if self == Scale::TWIPS {
             to_long(value)
         } else {
-            self.twips(axis, self.units_of(axis, value).abs())
+            self.length(axis, self.units_of(axis, value).abs())
         };
         (twips >= 0).then_some(twips)
     }
 
-    /// The whole twips of `value`, in this container's units.
+    /// The whole twips of `value` as a length in this container's units.
     fn units_of(self, axis: Axis, value: f32) -> f32 {
         // Only the low 32 bits of the whole number are kept.
         let whole = f64::from(value as i64 as i32);
@@ -131,30 +152,55 @@ impl Scale {
             }
             (Scale::Pixels { x, .. }, Axis::Horizontal) => whole / f64::from(x),
             (Scale::Pixels { y, .. }, Axis::Vertical) => whole / f64::from(y),
+            (Scale::User { x, .. }, Axis::Horizontal) => whole / f64::from(x),
+            (Scale::User { y, .. }, Axis::Vertical) => whole / f64::from(y),
         };
         units as f32
     }
 
-    fn twips(self, axis: Axis, units: f32) -> i32 {
-        match axis {
-            Axis::Horizontal => self.x(units),
-            Axis::Vertical => self.y(units),
+    /// The number at the left or top edge.
+    fn origin(self, axis: Axis) -> f32 {
+        match (self, axis) {
+            (Scale::User { left, .. }, Axis::Horizontal) => left,
+            (Scale::User { top, .. }, Axis::Vertical) => top,
+            _ => 0.0,
         }
     }
 
-    /// A horizontal position or length in twips.
+    /// A position, given in this container's units, in twips.
+    pub fn coordinate(self, axis: Axis, value: f32) -> i32 {
+        match self {
+            Scale::User { left, top, x, y } => {
+                let (origin, factor) = match axis {
+                    Axis::Horizontal => (left, x),
+                    Axis::Vertical => (top, y),
+                };
+                let twips = (f64::from(value) - f64::from(origin)) * f64::from(factor);
+                to_long(twips as f32)
+            }
+            _ => self.length(axis, value),
+        }
+    }
+
+    /// A horizontal length in twips.
     pub fn x(self, value: f32) -> i32 {
-        match self {
-            Scale::Ratio { x, .. } => ratio(value, x),
-            Scale::Pixels { x, .. } => to_long(value * x),
-        }
+        self.length(Axis::Horizontal, value)
     }
 
-    /// A vertical position or length in twips.
+    /// A vertical length in twips.
     pub fn y(self, value: f32) -> i32 {
-        match self {
-            Scale::Ratio { y, .. } => ratio(value, y),
-            Scale::Pixels { y, .. } => to_long(value * y),
+        self.length(Axis::Vertical, value)
+    }
+
+    /// A length, given in this container's units, in twips.
+    pub fn length(self, axis: Axis, value: f32) -> i32 {
+        match (self, axis) {
+            (Scale::Ratio { x: fraction, .. }, Axis::Horizontal)
+            | (Scale::Ratio { y: fraction, .. }, Axis::Vertical) => ratio(value, fraction),
+            (Scale::Pixels { x: factor, .. }, Axis::Horizontal)
+            | (Scale::Pixels { y: factor, .. }, Axis::Vertical)
+            | (Scale::User { x: factor, .. }, Axis::Horizontal)
+            | (Scale::User { y: factor, .. }, Axis::Vertical) => to_long(value * factor),
         }
     }
 }

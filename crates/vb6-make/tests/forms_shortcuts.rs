@@ -119,3 +119,22 @@ fn a_menu_refuses_a_shortcut_that_does_not_exist() {
         })
     );
 }
+
+#[test]
+fn a_shortcut_is_spelled_without_blanks() {
+    for spelling in ["+^ {F1}", "^ A", "+ {DEL}"] {
+        assert_eq!(
+            encode_with(&menu(spelling), &[]),
+            Err(FormError::Refused {
+                control: "M".to_string(),
+                property: "Shortcut".to_string(),
+                value: spelling.to_string(),
+            })
+        );
+    }
+    // A comment after the spelling is no part of it.
+    assert_eq!(
+        encode_with(&menu("+^{F1}   'Ctrl+Shift+F1"), &[]),
+        encode_with(&menu("+^{F1}"), &[])
+    );
+}

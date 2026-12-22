@@ -4,6 +4,7 @@
 /// comments, handles `"..."` quoted strings, `$"..."` dollar-prefixed strings,
 /// and bare identifier tokens that stop at `=` / `;` / `:` / whitespace / `'`.
 use std::fmt;
+use std::ops::Range;
 
 /// A single lexed token from one logical line.
 #[derive(Debug, Clone, PartialEq)]
@@ -41,52 +42,62 @@ impl fmt::Display for Token<'_> {
 /// comment-only lines.  `'` starts a comment that consumes the rest of the
 /// line.
 pub fn lex_line(line: &str) -> Vec<Token<'_>> {
+    lex_spans(line).into_iter().map(|(token, _)| token).collect()
+}
+
+/// Like [`lex_line`], with the bytes of the line each token was written in.
+pub fn lex_spans(line: &str) -> Vec<(Token<'_>, Range<usize>)> {
     let mut tokens = Vec::new();
     let b = line.as_bytes();
     let mut pos = 0usize;
 
     while pos < b.len() {
-        match b[pos] {
+        let start = pos;
+        let token = match b[pos] {
             // Whitespace — skip
-            b' ' | b'\t' | b'\r' | b'\n' => pos += 1,
+            b' ' | b'\t' | b'\r' | b'\n' => {
+                pos += 1;
+                continue;
+            }
 
             // Comment — remainder of line ignored
             b'\'' => break,
 
-            b'=' => { tokens.push(Token::Equals); pos += 1; }
-            b';' => { tokens.push(Token::Semi);   pos += 1; }
-            b':' => { tokens.push(Token::Colon);  pos += 1; }
+            b'=' => { pos += 1; Token::Equals }
+            b';' => { pos += 1; Token::Semi }
+            b':' => { pos += 1; Token::Colon }
 
             // Dollar-prefixed string: $"..."
             b'$' if b.get(pos + 1) == Some(&b'"') => {
                 pos += 2; // skip $"
                 let (content, end) = read_quoted(line, pos);
-                tokens.push(Token::DollarStr(content));
                 pos = end;
+                Token::DollarStr(content)
             }
 
             // Quoted string: "..."
             b'"' => {
                 pos += 1; // skip opening "
                 let (content, end) = read_quoted(line, pos);
-                tokens.push(Token::Quoted(content));
                 pos = end;
+                Token::Quoted(content)
             }
 
             // GUID / ProgID in curly braces: {xxxxxxxx-...}
             b'{' => {
                 let (content, end) = read_curly(line, pos + 1);
-                tokens.push(Token::Curly(content));
                 pos = end;
+                Token::Curly(content)
             }
 
             // Word: identifier, keyword, number, hex literal, &H..., #...
             _ => {
                 let (content, end) = read_word(line, pos);
-                tokens.push(Token::Word(content));
                 pos = end;
+                Token::Word(content)
             }
-        }
+        };
+        tokens.push((token, start..pos));
     }
 
     tokens

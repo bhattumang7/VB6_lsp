@@ -142,7 +142,7 @@ fn a_pixel_scaled_container_converts_its_children() {
                  Left = 1\n Top = 2\n Width = 3\n Height = 4\n \
                  Begin VB.Line Ln\n X1 = 8\n Y1 = 8.5\n X2 = -2\n Y2 = 100\n End\n End";
     // The picture box sits on the form, so its own position is in twips.
-    let picture = [5, 1, 0, 2, 0, 3, 0, 4, 0, 18, 0, 0, 26, 3, 0, 1, 0];
+    let picture = [5, 1, 0, 2, 0, 3, 0, 4, 0, 18, 0, 0, 26, 3, 0, 0x41, 0];
     let mut line = vec![3];
     line.extend(120i32.to_le_bytes());
     line.push(4);
@@ -164,7 +164,7 @@ fn placement_lines_stay_twips_in_a_scaled_container() {
         " ScaleMode = 2\n{}",
         "Begin VB.Frame B\n TabIndex = 0\n Left = 1\n Top = 2\n Width = 3\n Height = 4\n End"
     );
-    let mut body = record(0, None, "F", 13, &[&[25, 2, 0, 2, 0][..], &CLIENT].concat());
+    let mut body = record(0, None, "F", 13, &[&[25, 2, 0, 0x42, 0][..], &CLIENT].concat());
     body.push(1);
     body.extend(record(
         1,
@@ -195,7 +195,7 @@ fn a_scaled_container_drops_the_fraction_that_a_twips_container_rounds() {
     assert_eq!(body_of(&encode(&form(inner))), expected);
 
     // In pixels the fraction is dropped.
-    let mut body = record(0, None, "F", 13, &[&[25, 3, 0, 3, 0][..], &CLIENT].concat());
+    let mut body = record(0, None, "F", 13, &[&[25, 3, 0, 0x43, 0][..], &CLIENT].concat());
     body.push(1);
     body.extend(frame([1, 2, 3, 4]));
     body.push(3);
@@ -717,7 +717,7 @@ fn tab_indexes_run_over_all_containers_in_load_order() {
         .flat_map(|n| n.to_le_bytes())
         .collect::<Vec<u8>>();
     let with = |code: u8, tail: &[u8]| [&[code][..], &zero, tail].concat();
-    let mut body = record(0, None, "F", 13, &[&[25, 1, 0, 2, 0][..], &CLIENT].concat());
+    let mut body = record(0, None, "F", 13, &[&[25, 1, 0, 0x42, 0][..], &CLIENT].concat());
     body.push(1);
     body.extend(record(1, None, "A", 3, &with(5, &[18, 1, 0])));
     body.push(1);
@@ -737,18 +737,6 @@ fn the_height_of_a_combo_box_has_to_be_set() {
     encode(&form(
         "Begin VB.ComboBox B\n TabIndex = 0\n Left = 0\n Top = 0\n End",
     ));
-}
-
-#[test]
-#[should_panic(expected = "user-defined scale")]
-fn user_defined_scales_are_not_written_yet() {
-    encode(&form(" ScaleMode = 0"));
-}
-
-#[test]
-#[should_panic(expected = "AutoRedraw")]
-fn auto_redraw_is_not_written_yet() {
-    encode(&form(" AutoRedraw = -1"));
 }
 
 #[test]

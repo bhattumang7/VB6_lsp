@@ -167,11 +167,12 @@ fn write_property(
                     missing()
                 };
                 let number = v.single()?;
-                let twips = if name.ends_with("Left") || name.ends_with("Width") {
-                    context.container.x(number)
+                let axis = if name.ends_with("Left") || name.ends_with("Width") {
+                    Axis::Horizontal
                 } else {
-                    context.container.y(number)
+                    Axis::Vertical
                 };
+                let twips = context.container.length(axis, number);
                 out.extend_from_slice(&twips.to_le_bytes());
             }
         }
@@ -339,8 +340,10 @@ fn write_number(
             let twips = match (property.name, property.kind) {
                 ("Left", _) => container.position(Axis::Horizontal, n),
                 ("Top", _) => container.position(Axis::Vertical, n),
-                (_, Kind::X | Kind::Width) => container.x(n),
-                _ => container.y(n),
+                (_, Kind::X) => container.coordinate(Axis::Horizontal, n),
+                (_, Kind::Y) => container.coordinate(Axis::Vertical, n),
+                (_, Kind::Width) => container.length(Axis::Horizontal, n),
+                _ => container.length(Axis::Vertical, n),
             };
             bytes.extend_from_slice(&twips.to_le_bytes());
             DefaultValue::Number(twips)
@@ -525,32 +528,89 @@ fn write_scale_mode(
     let mode = match line("ScaleMode") {
         Some(v) => {
             let mode = v.short()?;
-            if mode == 0 {
-                unimplemented!(
-                    "the origin and factors of the user-defined scale of {}",
-                    block.name
-                );
-            }
-            if Scale::of_mode(mode.into(), context.environment).is_none() {
+            if mode != 0 && Scale::of_mode(mode.into(), context.environment).is_none() {
                 return Err(v.bad());
             }
             mode
         }
         None => 1,
     };
-    if line("AutoRedraw").map(|v| v.boolean()).transpose()? == Some(true) {
-        unimplemented!("the drawing state of {} with AutoRedraw on", block.name);
+    // Read in every mode: a line that is no number is an error.
+    for name in ["ScaleLeft", "ScaleTop", "ScaleWidth", "ScaleHeight"] {
+        if let Some(v) = line(name) {
+            v.single()?;
+        }
     }
+    let auto_redraw = line("AutoRedraw")
+        .map(|v| v.boolean())
+        .transpose()?
+        .unwrap_or(false);
     let transparent = line("FontTransparent")
         .map(|v| v.boolean())
         .transpose()?
         .unwrap_or(true);
-    // Bit 0: the unit is a fractional factor (pixels). Bit 1: text is drawn transparently.
-    let state = u16::from(mode == 3) | u16::from(transparent) << 1;
+    // Bit 0: the unit is a fractional factor. Bit 1: text is drawn transparently.
+    // Bit 5: the drawing is kept in memory. Bit 6: that memory has not been made yet.
+    let state = 0x40
+        | u16::from(mode == 0 || mode == 3)
+        | u16::from(transparent) << 1
+        | u16::from(auto_redraw) << 5;
     out.push(code);
     out.extend_from_slice(&mode.to_le_bytes());
+    if mode == 0 {
+        let Scale::User { left, top, x, y } =
+            user_scale(block, context.environment, context.companions)?
+        else {
+            unreachable!("a user-defined scale");
+        };
+        for number in [left, top, x, y] {
+            out.extend_from_slice(&number.to_le_bytes());
+        }
+    }
     out.extend_from_slice(&state.to_le_bytes());
     Ok(())
+}
+
+/// The scale a `ScaleMode` of zero gives the contents of `block`. `ScaleWidth` and
+/// `ScaleHeight` divide the client area of the window; without them a unit is a twip.
+pub fn user_scale(
+    block: &BeginBlock,
+    environment: &Environment,
+    companions: &Companions<'_>,
+) -> Result<Scale, FormError> {
+    let number = |name| {
+        value::find(block, name, companions)
+            .map(|v| v.single())
+            .transpose()
+    };
+    let index = value::find(block, "Index", companions)
+        .map(|v| v.short())
+        .transpose()?;
+    let factor = |name, axis| -> Result<f32, FormError> {
+        let Some(units) = number(name)?.filter(|&units| units != 0.0) else {
+            return Ok(1.0);
+        };
+        let area = environment
+            .client_areas
+            .iter()
+            .find(|a| a.control.eq_ignore_ascii_case(&block.name) && a.index == index)
+            .ok_or_else(|| FormError::MissingClientArea {
+                control: block.name.clone(),
+            })?;
+        let twips = match axis {
+            Axis::Horizontal => environment.twips_per_pixel_x.wrapping_mul(area.width),
+            Axis::Vertical => environment.twips_per_pixel_y.wrapping_mul(area.height),
+        };
+        let factor = (f64::from(twips as f32) / f64::from(units)) as f32;
+        // A factor too close to zero is refused, and the old one stays.
+        Ok(if factor.abs() < 1e-6 { 1.0 } else { factor })
+    };
+    Ok(Scale::User {
+        left: number("ScaleLeft")?.unwrap_or(0.0),
+        top: number("ScaleTop")?.unwrap_or(0.0),
+        x: factor("ScaleWidth", Axis::Horizontal)?,
+        y: factor("ScaleHeight", Axis::Vertical)?,
+    })
 }
 
 /// The list of a list or combo box, or the numbers that go with it.

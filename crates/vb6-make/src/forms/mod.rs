@@ -22,7 +22,7 @@ use std::fmt;
 use vb6_formats::frm::FrmFile;
 use vb6_formats::frx::FrxError;
 
-pub use scale::{Axis, Environment, InstalledFont, Scale, ScrollBarMetrics};
+pub use scale::{Axis, ClientArea, Environment, InstalledFont, Scale, ScrollBarMetrics};
 pub use value::Companions;
 
 /// What the project contributes to the header of a form's data.
@@ -59,6 +59,10 @@ pub enum FormError {
         property: String,
         value: String,
     },
+    /// The environment does not give the client area of this control's window.
+    MissingClientArea {
+        control: String,
+    },
     MissingCompanion(String),
     Companion(FrxError),
     /// Text with a character the code page does not have.
@@ -93,6 +97,9 @@ impl fmt::Display for FormError {
                 value,
             } => {
                 write!(f, "{control} refuses {value} for {property}")
+            }
+            FormError::MissingClientArea { control } => {
+                write!(f, "the client area of {control} is not given")
             }
             FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
             FormError::Companion(e) => write!(f, "companion file: {e}"),

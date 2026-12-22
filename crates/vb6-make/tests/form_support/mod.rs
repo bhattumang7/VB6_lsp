@@ -35,6 +35,7 @@ pub fn environment() -> Environment {
             horizontal_height: 19,
             horizontal_arrow_width: 21,
         },
+        client_areas: Vec::new(),
     }
 }
 
@@ -93,7 +94,7 @@ pub const CLIENT: [u8; 17] = [
     53, 60, 0, 0, 0, 0x59, 1, 0, 0, 0x48, 0x12, 0, 0, 0x12, 0x0C, 0, 0,
 ];
 /// Scale mode twips, transparent text.
-pub const SCALE: [u8; 5] = [25, 1, 0, 2, 0];
+pub const SCALE: [u8; 5] = [25, 1, 0, 0x42, 0];
 
 /// The record of the empty form, with `before` ahead of the scale mode, `between` after it.
 pub fn form_record(before: &[u8], between: &[u8]) -> Vec<u8> {

@@ -57,7 +57,7 @@ fn a_negative_size_in_other_units_loses_its_sign() {
     frame_properties.extend([0i16, 0, 150, 120].iter().flat_map(|n| n.to_le_bytes()));
     frame_properties.extend([18, 0, 0]);
     // Scale mode pixels: a fractional unit and transparent text.
-    let mut body = record(0, None, "F", 13, &[&[25, 3, 0, 3, 0][..], &CLIENT].concat());
+    let mut body = record(0, None, "F", 13, &[&[25, 3, 0, 0x43, 0][..], &CLIENT].concat());
     body.push(1);
     body.extend(record(1, None, "B", 3, &frame_properties));
     body.extend([2, 4]);
