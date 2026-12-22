@@ -219,10 +219,10 @@ fn compiled_dll_with_an_export() {
                     flags: RSRC_OUT,
                     data: resources(&object),
                 },
-                // Room for three references on up to three pages.
+                // The one block written.
                 Sec {
                     name: ".reloc",
-                    size: 36,
+                    size: 16,
                     rva: 0x4000,
                     raw: 0x1000,
                     pointer: 0x3000,
@@ -347,7 +347,7 @@ fn dll_with_base_relocations_and_a_rounded_base() {
                 },
                 Sec {
                     name: ".reloc",
-                    size: 24,
+                    size: 12,
                     rva: 0x3000,
                     raw: 0x1000,
                     pointer: 0x3000,
@@ -375,7 +375,7 @@ fn dll_with_nothing_to_relocate_has_one_empty_block() {
     expected.directories = vec![(5, 0x2000, 8)];
     expected.sections.push(Sec {
         name: ".reloc",
-        size: 12,
+        size: 8,
         rva: 0x2000,
         raw: 0x1000,
         pointer: 0x2000,

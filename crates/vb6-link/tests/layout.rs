@@ -307,10 +307,10 @@ fn every_relocation_kind() {
                     flags: DATA_OUT,
                     data: vec![],
                 },
-                // Three absolute references on up to two pages.
+                // The size of the blocks written, not the room reserved for them.
                 Sec {
                     name: ".reloc",
-                    size: 26,
+                    size: 12,
                     rva: 0x3000,
                     raw: 0x1000,
                     pointer: 0x3000,
@@ -397,4 +397,59 @@ fn chained_merges() {
         merges,
         ..options()
     });
+}
+
+#[test]
+fn the_reserved_room_of_relocations_does_not_count() {
+    // Enough references for the room reserved to pass a file page; the blocks do not.
+    let count = 0x500usize;
+    let mut a = Obj::new();
+    let text = a.section(".text", TEXT, &vec![0; 4 * count]);
+    let main = a.external("_main", 0, text);
+    a.relocation(text, 0, main, DIR32);
+    for n in 1..count {
+        a.relocation(text, 4 * n as u32, main, DIR32NB);
+    }
+    let mut options = dll_options();
+    options.subsystem_version = Version { major: 5, minor: 0 };
+    let image = link(&options, &[a.input("a.obj")]).unwrap();
+    let mut code = words(&vec![0x1000; count]);
+    code[..4].copy_from_slice(&0x1100_1000u32.to_le_bytes());
+    let mut blocks = words(&[0x1000, 12]);
+    blocks.extend(shorts(&[0x3000, 0]));
+    assert_image(
+        &image,
+        &Image {
+            dll: true,
+            sizes: [0x1400, 0x200, 0],
+            base_of_data: 0x3000,
+            image_base: 0x1100_0000,
+            image_size: 0x4000,
+            file_alignment: 0x200,
+            headers_size: 0x200,
+            subsystem_version: (5, 0),
+            directories: vec![(5, 0x3000, 12)],
+            sections: vec![
+                Sec {
+                    name: ".text",
+                    size: 0x1400,
+                    rva: 0x1000,
+                    raw: 0x1400,
+                    pointer: 0x200,
+                    flags: TEXT_OUT,
+                    data: code,
+                },
+                Sec {
+                    name: ".reloc",
+                    size: 12,
+                    rva: 0x3000,
+                    raw: 0x200,
+                    pointer: 0x1600,
+                    flags: RELOC_OUT,
+                    data: blocks,
+                },
+            ],
+            ..Image::default()
+        },
+    );
 }

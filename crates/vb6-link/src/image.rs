@@ -70,6 +70,27 @@ struct Layout {
     file_size: u32,
 }
 
+impl Layout {
+    /// Gives `.reloc`, the last section, the size of what was written to it in place of the
+    /// room reserved for it.
+    fn fit_relocations(&mut self, len: u32, file_alignment: u32) {
+        let Some(header) = self.headers.last_mut() else {
+            return;
+        };
+        assert!(
+            len <= header.virtual_size,
+            "relocations exceed their estimate"
+        );
+        let reserved = header.virtual_size.next_multiple_of(file_alignment);
+        let used = len.next_multiple_of(file_alignment);
+        header.virtual_size = len;
+        header.raw_size = used;
+        self.size_of_initialized -= reserved - used;
+        self.size_of_image = (header.rva + len).next_multiple_of(SECTION_ALIGNMENT);
+        self.file_size = header.pointer + used;
+    }
+}
+
 struct Builder<'a> {
     program: &'a Program,
     options: &'a LinkOptions,
@@ -440,9 +461,14 @@ pub(crate) fn write(
 
     let tools = tool_record(program);
     let pe_offset = DOS_STUB.len() + tools.len();
-    let layout = builder.layout(pe_offset)?;
+    let mut layout = builder.layout(pe_offset)?;
     let mut image = vec![0; layout.file_size as usize];
     let moving = builder.contents(&layout, &mut image)?;
+    let relocations = options.dll.then(|| base_relocations(&moving));
+    if let Some(blocks) = &relocations {
+        layout.fit_relocations(word(blocks.len() as u64)?, builder.file_alignment);
+        image.resize(layout.file_size as usize, 0);
+    }
 
     let mut directories = [(0u32, 0u32); DIRECTORIES];
     if let Some(&at) = layout.groups.get(b".edata".as_slice()) {
@@ -465,17 +491,12 @@ pub(crate) fn write(
             directories[RESOURCES] = (header.rva, header.virtual_size);
         }
     }
-    if options.dll {
+    if let Some(blocks) = relocations {
         names.push((
             b".reloc",
             coff::INITIALIZED | coff::READ | coff::DISCARDABLE,
         ));
         if let Some(header) = layout.headers.last() {
-            let blocks = base_relocations(&moving);
-            assert!(
-                blocks.len() <= header.virtual_size as usize,
-                "relocations exceed their estimate"
-            );
             let at = header.pointer as usize;
             image[at..at + blocks.len()].copy_from_slice(&blocks);
             directories[BASE_RELOCATIONS] = (header.rva, blocks.len() as u32);

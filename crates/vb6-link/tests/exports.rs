@@ -58,7 +58,7 @@ fn ordinals_and_names_are_in_name_order() {
     expected.directories = vec![(0, 0x1010, 0x54), (5, 0x2000, 8)];
     expected.sections.push(Sec {
         name: ".reloc",
-        size: 12,
+        size: 8,
         rva: 0x2000,
         raw: 0x1000,
         pointer: 0x2000,
