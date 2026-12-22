@@ -9,6 +9,7 @@
 
 pub mod icon;
 pub mod options;
+pub mod program;
 pub mod project_file;
 pub mod settings;
 pub mod user_resources;

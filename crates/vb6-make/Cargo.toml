@@ -7,3 +7,4 @@ authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
 
 [dependencies]
 vb6-formats = { path = "../vb6-formats" }
+vb6-object = { path = "../vb6-object" }
