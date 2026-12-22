@@ -42,7 +42,6 @@ impl Source {
             variable_numbers: Vec::new(),
             local_numbers: Vec::new(),
             method_count: 0,
-            option: ModuleOption::Neither,
         }
     }
 }

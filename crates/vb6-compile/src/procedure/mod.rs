@@ -37,8 +37,9 @@ pub struct Procedure {
     pub parameters_end: i16,
     /// The lowest frame offset in use.
     pub frame_low: i16,
-    /// The descriptor's flag word: 2, 4 and 0x10, as compile options and procedure attributes
-    /// set them.
+    /// The descriptor's flag word: 2 under `Option Compare Text`, 4 under
+    /// `Option Compare Database`, 0x10 for a `Friend` procedure, 0x20 for a procedure that
+    /// handles an event or implements an interface member.
     pub flags: u16,
     /// A function's result variable.
     pub result: Option<Slot>,

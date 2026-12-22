@@ -71,7 +71,7 @@ fn two_modules_with_all_the_texts() {
     assert_eq!(tables.descriptor(1), Ref { arena: project, record: 0, offset: 0x84 });
     tables.finish(
         &mut arenas,
-        &[entry(project, 0, ModuleOption::First), entry(project, 1, ModuleOption::Second)],
+        &[entry(project, 0, ModuleOption::TextCompare), entry(project, 1, ModuleOption::DatabaseCompare)],
     );
 
     assert_eq!(

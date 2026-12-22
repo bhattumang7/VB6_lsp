@@ -32,23 +32,24 @@ pub struct ProjectFacts {
     pub second_lcid: u32,
 }
 
-/// The option that adds a bit to a module's descriptor flags.
+/// The `Option Compare` setting of a module, which its descriptor flags record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ModuleOption {
+    /// Binary comparison, stated or not.
     #[default]
     Neither,
-    /// Adds 0x40.
-    First,
-    /// Adds 0x100.
-    Second,
+    /// `Option Compare Text`; adds 0x40.
+    TextCompare,
+    /// `Option Compare Database`; adds 0x100.
+    DatabaseCompare,
 }
 
 impl ModuleOption {
     fn flags(self) -> u32 {
         match self {
             ModuleOption::Neither => 0,
-            ModuleOption::First => 0x40,
-            ModuleOption::Second => 0x100,
+            ModuleOption::TextCompare => 0x40,
+            ModuleOption::DatabaseCompare => 0x100,
         }
     }
 }

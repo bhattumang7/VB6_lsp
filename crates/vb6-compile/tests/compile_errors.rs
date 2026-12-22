@@ -30,6 +30,20 @@ fn a_declare_statement() {
 }
 
 #[test]
+fn a_module_that_compares_text() {
+    let source = parse("Module1", "Option Compare Text\n");
+    assert_eq!(unsupported(refused(&source, |_| {})), Unsupported::TextCompare { module: module() });
+}
+
+#[test]
+fn a_module_that_states_binary_comparison_compiles_like_one_that_does_not() {
+    let stated = parse("Module1", "Option Compare Binary\nSub S()\nEnd Sub\n");
+    let silent = parse("Module1", "Sub S()\nEnd Sub\n");
+    let object = |source: &Source| compile(project(vec![source.module()])).unwrap();
+    assert_eq!(object(&stated), object(&silent));
+}
+
+#[test]
 fn a_function() {
     let source = parse("Module1", "Function F() As Long\nEnd Function\n");
     let expected = Unsupported::Result { module: module(), procedure: "F".to_owned() };

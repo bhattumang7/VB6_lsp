@@ -13,7 +13,7 @@ use vb6_image::{
     PROJECT_HEADER_LEN,
 };
 use vb6_object::{ObjectBuilder, ObjectError, SectionFlags, SectionId};
-use vb6_sema::frontend::ast::{ExprArena, ProcKind};
+use vb6_sema::frontend::ast::{ExprArena, ExprNode, NodeId, ProcKind};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{BoundModule, BoundProc, VbaType};
 
@@ -49,7 +49,6 @@ pub struct ModuleSource<'a> {
     /// Only locals that have to be released need one.
     pub local_numbers: Vec<Vec<Option<u16>>>,
     pub method_count: u32,
-    pub option: ModuleOption,
 }
 
 /// A project of standard modules.
@@ -77,6 +76,8 @@ pub enum Unsupported {
     VariableType { module: String, vba_type: VbaType },
     /// A variable that has to be released and for which no member number was given.
     MemberNumber { module: String },
+    /// `Option Compare Text`: there is no code for text comparison.
+    TextCompare { module: String },
     /// A `Static` local.
     Static { module: String },
     /// A constant of a kind there is no record for.
@@ -262,6 +263,9 @@ fn compile_module(
     if source.bound.procs.iter().any(|proc| proc.body == u32::MAX) {
         return Err(Unsupported::Declare { module: module() }.into());
     }
+    if compares_text(source.arena) {
+        return Err(Unsupported::TextCompare { module: module() }.into());
+    }
     let code = lower_module(source.bound, source.arena, source.descriptor_word)
         .map_err(|error| CompileError::Lower { module: module(), error })?;
 
@@ -321,9 +325,14 @@ fn compile_module(
         storage,
         method_count: source.method_count,
         word_24: place.code_page_id.into(),
-        option: source.option,
+        option: ModuleOption::Neither,
     };
     Ok((entry, ModuleOutput { arena, second_arena: None, procedures: outputs }))
+}
+
+fn compares_text(arena: &ExprArena) -> bool {
+    (0..arena.len() as u32)
+        .any(|node| matches!(arena.get(NodeId(node)), ExprNode::OptionCompare { mode: 1 }))
 }
 
 /// The module's constant table, with a record for every entry of the code's operands.
