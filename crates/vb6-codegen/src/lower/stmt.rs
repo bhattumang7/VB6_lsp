@@ -6,6 +6,9 @@ use super::frame;
 use super::expr::*;
 use super::file_io::lower_file_io;
 use super::intrinsics::*;
+use super::variant_operators::{
+    lower_string_element_value, lower_string_or_variant_value, Transfer,
+};
 
 
 // ── Statement lowering ────────────────────────────────────────────────────────
@@ -870,7 +873,7 @@ pub(super) fn lower_expr_to_bytes_coerced(
 
 /// Emit an expression converted to `coerce_tag`, in usage `context`; also
 /// tells whether a floating-point value was left on the floating-point stack.
-fn lower_converted(
+pub(super) fn lower_converted(
     ctx: &LowerCtx,
     node_id: NodeId,
     expr_arena: &ExprArena,
@@ -1258,30 +1261,51 @@ pub(super) fn lower_array_store(
     }
     let elem_tag = vba_type_to_node_tag(&elem).ok_or(LowerErrorKind::UnsupportedType)?;
     let mut on_fpu = false;
-    if matches!(elem, VbaType::Variant) {
-        // A Variant element store pushes the source variant's address, not value.
-        let v_off = match (expr_arena.get(value_id), ctx.module.resolutions.get(&value_id.0)) {
-            (ExprNode::NameRef { .. }, Some(NameResolution::Local { local_idx, .. }))
-                if matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Variant)) =>
-            {
-                ctx.local_slot(*local_idx)?.frame_offset
+    let mut copied = false;
+    let mut strings = Vec::new();
+    let mut variants = Vec::new();
+    let temps_before = ctx.temps_taken();
+    match elem {
+        VbaType::String => {
+            strings = lower_string_element_value(ctx, value_id, expr_arena, out)?;
+            copied = true;
+        }
+        VbaType::Variant => {
+            let mut arena = NodeArena::new();
+            let value = lower_string_or_variant_value(ctx, value_id, expr_arena, &mut arena)?
+                .ok_or(LowerErrorKind::UnsupportedNode)?;
+            let mut emitter = Emitter::new(&arena);
+            emitter.emit_expr(value.node, 2);
+            out.append(&emitter.into_code());
+            match value.transfer {
+                Transfer::Copy => copied = true,
+                Transfer::Move(releases) => variants = releases,
             }
-            _ => return Err(LowerErrorKind::UnsupportedNode),
-        };
-        out.push(0x04);
-        out.extend_from_slice(&v_off.to_le_bytes());
-    } else {
-        // The element is assigned from an operand.
-        let (value, fpu) = lower_converted(ctx, value_id, expr_arena, Some(elem_tag), 2)?;
-        out.append(&value);
-        on_fpu = fpu;
+        }
+        _ => {
+            // The element is assigned from an operand.
+            let (value, fpu) = lower_converted(ctx, value_id, expr_arena, Some(elem_tag), 2)?;
+            out.append(&value);
+            on_fpu = fpu;
+        }
     }
+    let temps_of_value = ctx.temps_taken();
     for &idx in &indices {
         out.append(&lower_expr_to_bytes_coerced(ctx, idx, expr_arena, Some(8))?);
     }
+    // Where temporaries are needed both by the value and by an index, their
+    // order in the frame is not implemented.
+    if temps_of_value > temps_before && ctx.temps_taken() > temps_of_value {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     out.push(0x04);
     out.extend_from_slice(&arr_off.to_le_bytes());
-    emit_element_store(&elem, count, on_fpu, out)
+    emit_element_store(&elem, count, on_fpu, copied, out)?;
+    emit_temp_release_list(&strings, out);
+    if !variants.is_empty() {
+        emit_variant_temp_free(out, &variants);
+    }
+    Ok(())
 }
 
 fn is_fixed_string_array(ctx: &LowerCtx, func_id: NodeId) -> bool {
@@ -1300,6 +1324,7 @@ fn emit_element_store(
     elem: &VbaType,
     count: u16,
     on_fpu: bool,
+    copied: bool,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
     // The element type's place in a run of store instructions.
@@ -1310,28 +1335,27 @@ fn emit_element_store(
         VbaType::Single => Some(3),
         VbaType::Double | VbaType::Date => Some(4),
         VbaType::Currency => Some(5),
+        VbaType::Variant => Some(6),
+        VbaType::String => Some(7),
         _ => None,
+    };
+    let class = class.ok_or(LowerErrorKind::UnsupportedType)?;
+    // A value on the floating-point stack, and a `String` or `Variant` that is
+    // copied rather than moved, have their own instructions.
+    let variation = if on_fpu {
+        6
+    } else if copied {
+        10
+    } else {
+        0
     };
     let arena = NodeArena::new();
     let mut emitter = Emitter::new(&arena);
-    match class {
-        Some(class) => {
-            // A value on the floating-point stack has its own instruction.
-            let floating = if on_fpu { 6 } else { 0 };
-            if count == 1 {
-                emitter.emit_opcode((0x1a0 | class) + floating);
-            } else {
-                emitter.emit_opcode_with_operand(0x18d, count);
-                emitter.emit_opcode_with_operand((0x280 | class) + floating, 0);
-            }
-        }
-        // A string or `Variant` is stored into a one-dimensional array only.
-        None if count == 1 => match elem {
-            VbaType::String => emitter.emit_opcode(0x1b1),
-            VbaType::Variant => emitter.emit_opcode(0x1b0),
-            _ => return Err(LowerErrorKind::UnsupportedType),
-        },
-        None => return Err(LowerErrorKind::UnsupportedNode),
+    if count == 1 {
+        emitter.emit_opcode((0x1a0 | class) + variation);
+    } else {
+        emitter.emit_opcode_with_operand(0x18d, count);
+        emitter.emit_opcode_with_operand((0x280 | class) + variation, 0);
     }
     out.append(&emitter.into_code());
     Ok(())

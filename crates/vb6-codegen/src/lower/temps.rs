@@ -72,6 +72,11 @@ impl TempPool {
         self.queued.clear();
     }
 
+    /// How many temporaries the current statement has taken.
+    pub(super) fn taken_by_statement(&self) -> usize {
+        self.taken.values().sum()
+    }
+
     /// A temporary for the current statement.
     pub(super) fn take(&mut self, type_ctx: usize, owns: bool) -> i16 {
         let kind = TemporaryKind::of(type_ctx, owns);

@@ -4,6 +4,10 @@ use super::*;
 use super::decl::*;
 use super::expr::*;
 use super::file_io::fixed_length;
+use super::element::is_array_element;
+use super::variant_operators::{
+    lower_string_or_variant_value, lower_variant_element_value, Transfer,
+};
 use super::intrinsics::*;
 use super::stmt::*;
 
@@ -267,7 +271,10 @@ fn assign_runtime_string(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     if !matches!(ctx.module.builtins.get(&site.value_id.0), Some(BuiltinCall::RuntimeString { .. })) {
         return Ok(false);
     }
-    let (target, _) = site.variable()?;
+    let (target, ty) = site.variable()?;
+    if !matches!(ty, VbaType::String) {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
     // Emit the runtime call (result into a hidden temp), then load the result
     // (0x60), move it into the target (0x31), and free the owned variant temps.
     let (result_temp, free_offsets) =
@@ -385,6 +392,21 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     if super::variant_operators::assign_number_to_variant(site, target, out)? {
         return Ok(true);
     }
+    // A `String` or `Variant` that is not computed is copied; a computed
+    // string is moved in with the `Variant` made of it.
+    let mut arena = NodeArena::new();
+    if let Some(value) =
+        lower_string_or_variant_value(ctx, site.value_id, site.expr_arena, &mut arena)?
+    {
+        let mut emitter = Emitter::new(&arena);
+        emitter.emit_expr(value.node, 2);
+        out.append(&emitter.into_code());
+        match value.transfer {
+            Transfer::Copy => emit_variant_copy(ctx, target, out),
+            Transfer::Move(_) => emit_variant_move(ctx, target, out),
+        }
+        return Ok(true);
+    }
     let temp_off = ctx.take_temp(10, false);
     emit_variant_temp_init(ctx, site.value_id, temp_off, site.expr_arena, out)?;
     emit_variant_move(ctx, target, out);
@@ -396,6 +418,14 @@ pub(super) fn emit_variant_move(ctx: &LowerCtx, target: Slot, out: &mut Code) {
     let arena = NodeArena::new();
     let mut em = Emitter::new(&arena);
     em.emit_variant_move(target.storage(ctx));
+    out.append(&em.into_code());
+}
+
+/// Copy the `Variant` whose address is on the stack into `target`.
+fn emit_variant_copy(ctx: &LowerCtx, target: Slot, out: &mut Code) {
+    let arena = NodeArena::new();
+    let mut em = Emitter::new(&arena);
+    em.emit_variant_copy(target.storage(ctx));
     out.append(&em.into_code());
 }
 
@@ -455,6 +485,9 @@ pub(super) fn emit_variant_temp_init(
 fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
     let value_id = site.value_id;
+    if assign_variant_element_source(site, out)? {
+        return Ok(true);
+    }
     if !ctx.is_variable_name(site.expr_arena, value_id)
         || !matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Variant))
     {
@@ -464,12 +497,42 @@ fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     let (source, _) = variable_slot(ctx, source)?;
     let (target, ty) = site.variable()?;
     let target_tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
-    let store_ctx = store_ctx_of(ty, false)?;
+    // The string made of a `Variant` is a new one, so it is moved in.
+    let store_ctx = store_ctx_of(ty, true)?;
     source.emit_address(ctx, out);
     let arena = NodeArena::new();
     let mut em = Emitter::new(&arena);
     // Variant (tag 0xf) → target conversion, then the plain target store.
     em.emit_conversion(target_tag as i32, 0xf);
+    target.store_with(ctx, store_ctx, true, &mut em);
+    out.append(&em.into_code());
+    Ok(true)
+}
+
+/// `x = v(i)` with a `Variant` element: the element is converted into the
+/// target's type and stored.
+fn assign_variant_element_source(
+    site: &AssignSite,
+    out: &mut Code,
+) -> Result<bool, LowerErrorKind> {
+    let ctx = site.ctx;
+    let value_id = unparenthesized(site.value_id, site.expr_arena);
+    if !matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Variant))
+        || !is_array_element(ctx, value_id, site.expr_arena)
+    {
+        return Ok(false);
+    }
+    let (target, ty) = site.variable()?;
+    if matches!(ty, VbaType::Variant) {
+        return Ok(false);
+    }
+    let target_tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+    let store_ctx = store_ctx_of(ty, true)?;
+    let mut arena = NodeArena::new();
+    let element = lower_variant_element_value(ctx, value_id, site.expr_arena, &mut arena)?;
+    let mut em = Emitter::new(&arena);
+    em.emit_expr(element, 2);
+    em.emit_conversion(i32::from(target_tag), 0xf);
     target.store_with(ctx, store_ctx, true, &mut em);
     out.append(&em.into_code());
     Ok(true)

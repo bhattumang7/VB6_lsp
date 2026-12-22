@@ -20,8 +20,9 @@ pub(super) fn is_array_element(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprAren
 
 /// `a(i, j, …)` used for its value, or `None` when the call is something else.
 ///
-/// A `Variant` element is read this way only as an operand of a `Variant`
-/// operator ([`lower_variant_element_operand`]); other uses of one are refused.
+/// A `Variant` element is read as an operand of a `Variant` operator
+/// ([`lower_variant_element_operand`]) and as the value of an assignment; other
+/// uses of one are refused.
 pub(super) fn lower_array_element(
     ctx: &LowerCtx,
     func: NodeId,
@@ -59,7 +60,7 @@ pub(super) fn lower_variant_element_operand(
 /// The indices are pushed in order as `Long`s, then the array's address; the
 /// element is loaded by a `0x69` node, which takes the instruction for the
 /// element type, the number of indices and the use made of the element.
-fn lower_element_reference(
+pub(super) fn lower_element_reference(
     ctx: &LowerCtx,
     func: NodeId,
     args_id: NodeId,

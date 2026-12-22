@@ -189,6 +189,11 @@ impl<'a> Emitter<'a> {
         self.emit_variable(target, VARIANT_CODE, STORE, 0);
     }
 
+    /// Copy the `Variant` whose address is on the stack into a variable.
+    pub(crate) fn emit_variant_copy(&mut self, target: Storage) {
+        self.emit_variable(target, VARIANT_CODE, STORE, COPIED_VALUE);
+    }
+
     /// Push the address of another module's variable.
     pub(crate) fn emit_import_address(&mut self, variable: Constant) {
         self.emit_variable(Storage::Imported(variable), VARIANT_CODE, ADDRESS, 0);

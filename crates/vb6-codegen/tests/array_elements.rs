@@ -142,10 +142,7 @@ fn elements_that_are_not_read() {
         ("Sub S()\nDim a(3) As String * 4, t As String\nt = a(1)\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         ("Dim a(3) As String * 4\nSub S()\nDim t As String\nt = a(1)\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         ("Sub S()\nDim a(3) As Object, t As Long\nt = a(1)\nEnd Sub\n", LowerErrorKind::UnsupportedType),
-        // A `Variant` element outside a `Variant` operator.
-        ("Sub S()\nDim v(3) As Variant, x\nx = v(1)\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
-        ("Sub S()\nDim v(3) As Variant, y As Long\ny = v(1)\nEnd Sub\n", LowerErrorKind::UnsupportedType),
-        ("Sub S()\nDim v(3) As Variant, s As String\ns = v(1)\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        // A `Variant` element that is neither a `Variant` operand nor assigned.
         ("Sub S()\nDim v(3) As Variant, a(3) As Long, y As Long\ny = a(v(1))\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         ("Sub S()\nStatic a(3) As Long\nDim y As Long\ny = a(1)\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         ("Type T\nn As Long\nEnd Type\nSub S()\nDim a(3) As T, y As Long\ny = a(1)\nEnd Sub\n", LowerErrorKind::UnsupportedType),
@@ -190,7 +187,6 @@ fn an_element_store_by_type_and_number_of_dimensions() {
 fn element_stores_that_are_not_made() {
     for (source, error) in [
         ("Sub S()\nDim a(3) As String * 4\na(1) = \"x\"\nEnd Sub\n", LowerErrorKind::UnsupportedType),
-        ("Sub S()\nDim a() As String, t As String\na(1, 2) = t\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
         ("Sub S()\nDim a(3, 4) As Long\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
     ] {
         assert_eq!(lower(source).result.err(), Some(error), "{source}");

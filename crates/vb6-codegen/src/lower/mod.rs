@@ -897,6 +897,11 @@ impl<'m> LowerCtx<'m> {
     pub(super) fn take_temp(&self, type_ctx: usize, owns: bool) -> i16 {
         self.temps.borrow_mut().take(type_ctx, owns)
     }
+
+    /// How many temporaries the current statement has taken.
+    pub(super) fn temps_taken(&self) -> usize {
+        self.temps.borrow().taken_by_statement()
+    }
 }
 
 #[cfg(test)]

@@ -9,8 +9,15 @@ use vb6_sema::sema::operator_types;
 
 use super::assign::{emit_variant_move, variable_slot, AssignSite, Slot};
 use super::coerce::conversion_tag;
+use super::assign::emit_concat_operands;
+use super::decl::{alloc_concat_temp, flatten_concat};
+use super::stmt::lower_expr_to_bytes;
+use super::stmt::lower_converted;
 use super::decl::emit_variant_temp_free;
-use super::element::{is_array_element, lower_variant_element_operand};
+use super::element::{
+    is_array_element, lower_element_reference, lower_variant_element_operand,
+};
+use super::file_io::fixed_length;
 use super::decl::{member_access_base_is_class, single_index};
 use super::expr::{lower_expr, unparenthesized};
 use super::project::names_procedure;
@@ -155,6 +162,78 @@ pub(super) fn assign_number_to_variant(
     out.append(&emitter.into_code());
     emit_variant_move(ctx, target, out);
     Ok(true)
+}
+
+/// How a `String` or `Variant` value gets into the storage it is assigned to.
+pub(super) enum Transfer {
+    /// The value is a constant's, a variable's or an element's, which keeps it.
+    Copy,
+    /// The value was computed. The temporaries listed own strings the value
+    /// refers to, and are released by a statement that does not hand them on
+    /// to a variable.
+    Move(Vec<i16>),
+}
+
+/// A value to be assigned into a `Variant`.
+pub(super) struct AssignedValue {
+    pub(super) node: NodeRef,
+    pub(super) transfer: Transfer,
+}
+
+/// The `Variant` element `id`, loaded as an assigned value is.
+pub(super) fn lower_variant_element_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<NodeRef, LowerErrorKind> {
+    let ExprNode::Call { func, args } = expr_arena.get(unparenthesized(id, expr_arena)) else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    lower_element_reference(ctx, *func, *args, expr_arena, arena)?
+        .ok_or(LowerErrorKind::UnsupportedNode)
+}
+
+/// The value of `id` made into a `Variant` to be assigned, or `None` for a
+/// value of a shape handled elsewhere or not at all.
+pub(super) fn lower_string_or_variant_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<Option<AssignedValue>, LowerErrorKind> {
+    let id = without_grouping(id, expr_arena);
+    let ty = operand_type(ctx, id, expr_arena);
+    if is_variant_operator(ctx, id, expr_arena) {
+        let mut releases = Vec::new();
+        let value = lower_operator(ctx, id, expr_arena, arena, &mut releases)?;
+        releases.extend(value.owned);
+        return Ok(Some(AssignedValue { node: value.node, transfer: Transfer::Move(releases) }));
+    }
+    let join = is_simple_join(ctx, id, expr_arena);
+    let simple = is_simple(ctx, id, expr_arena) && fixed_length(ctx, id).is_none();
+    let number = !matches!(ty, Some(VbaType::String | VbaType::Variant))
+        && (simple || is_number_value(ctx, id, expr_arena));
+    let text = matches!(ty, Some(VbaType::String | VbaType::Variant)) && simple;
+    // `Empty` and `Null` are not made here.
+    let empty = matches!(
+        expr_arena.get(unparenthesized(id, expr_arena)),
+        ExprNode::Literal { lit: AstLit::Empty | AstLit::Null }
+    );
+    if empty || !(join || number || text) {
+        return Ok(None);
+    }
+    if ty == Some(VbaType::Variant) && is_array_element(ctx, id, expr_arena) {
+        let node = lower_variant_element_value(ctx, id, expr_arena, arena)?;
+        return Ok(Some(AssignedValue { node, transfer: Transfer::Copy }));
+    }
+    let value = lower_operand(ctx, unparenthesized(id, expr_arena), false, expr_arena, arena)?;
+    let transfer = if text {
+        Transfer::Copy
+    } else {
+        Transfer::Move(value.owned.into_iter().collect())
+    };
+    Ok(Some(AssignedValue { node: value.node, transfer }))
 }
 
 fn temporary(offset: i16, arena: &mut NodeArena) -> NodeRef {
@@ -392,6 +471,72 @@ fn lower_operand(
         node.w[1] |= TYPED_CONVERSION;
     }
     Ok(Value { node: arena.alloc(node), owned: owns.then_some(offset) })
+}
+
+/// The value assigned into a `String` array element, pushed. A computed string
+/// is kept in a temporary, listed in the result for release after the
+/// statement, and copied from there.
+pub(super) fn lower_string_element_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<Vec<i16>, LowerErrorKind> {
+    let id = unparenthesized(id, expr_arena);
+    let ty = operand_type(ctx, id, expr_arena).ok_or(LowerErrorKind::Unresolved)?;
+    let refused = Err(LowerErrorKind::UnsupportedNode);
+    let simple = |id: NodeId| is_simple(ctx, id, expr_arena) && fixed_length(ctx, id).is_none();
+    // A number that is read or computed from something read, not a constant.
+    let number = |id: NodeId| {
+        is_numeric(operand_type(ctx, id, expr_arena))
+            && uses_variable(ctx, id, expr_arena)
+            && (simple(id) || is_number_value(ctx, id, expr_arena))
+    };
+    let mut temps = Vec::new();
+    if let ExprNode::BinOp { op: BinOpKind::Cat, .. } = expr_arena.get(id) {
+        let mut operands = Vec::new();
+        flatten_concat(id, expr_arena, &mut operands);
+        let joinable = operands.iter().all(|&part| {
+            let part_type = ctx.module.types.get(&part.0);
+            (part_type == Some(&VbaType::String) && simple(part)) || number(part)
+        });
+        if ty != VbaType::String || !joinable {
+            return refused;
+        }
+        temps = emit_concat_operands(ctx, &operands, expr_arena, out)?;
+    } else if ty == VbaType::String && simple(id) {
+        out.append(&lower_expr_to_bytes(ctx, id, expr_arena)?);
+        return Ok(temps);
+    } else if ty == VbaType::Variant && (is_variable(ctx, id, expr_arena) || is_array_element(ctx, id, expr_arena))
+    {
+        let mut arena = NodeArena::new();
+        let value = if is_array_element(ctx, id, expr_arena) {
+            lower_variant_element_value(ctx, id, expr_arena, &mut arena)?
+        } else {
+            lower_operand(ctx, id, false, expr_arena, &mut arena)?.node
+        };
+        let mut emitter = Emitter::new(&arena);
+        emitter.emit_expr(value, 2);
+        emitter.emit_conversion(i32::from(STRING), i32::from(VARIANT));
+        out.append(&emitter.into_code());
+    } else {
+        // A number converted, implicitly or by `CStr`.
+        let source = match (ctx.module.builtins.get(&id.0), expr_arena.get(id)) {
+            (Some(BuiltinCall::Convert(_)), ExprNode::Call { args, .. })
+                if ty == VbaType::String =>
+            {
+                single_index(*args, expr_arena).map(|arg| unparenthesized(arg, expr_arena))
+            }
+            _ => Some(id),
+        };
+        let Some(source) = source.filter(|&source| number(source)) else {
+            return refused;
+        };
+        let (value, _) = lower_converted(ctx, source, expr_arena, Some(STRING), 2)?;
+        out.append(&value);
+    }
+    temps.push(alloc_concat_temp(ctx, out));
+    Ok(temps)
 }
 
 /// The `Variant` type and value of a node that is a constant of type `ty`.
