@@ -5,8 +5,9 @@ use std::collections::{HashMap, HashSet};
 use vb6_formats::frm::BeginBlock;
 use vb6_formats::frx::records::StdFontRecord;
 
-use super::names::{self, Names};
 use super::class::Class;
+use super::loading;
+use super::names::{self, Names};
 use super::record::{self, Context};
 use super::scale::{Environment, ExternalControl, Scale};
 use super::tables::EXTERNAL;
@@ -105,8 +106,9 @@ pub fn build<'a>(
         aligned: HashMap::new(),
         out: Vec::new(),
     };
+    walk.check_superseded(&root.children, walk.scale_of(root)?)?;
     let mut form = Node::new(root);
-    for child in root.children.iter().filter(|c| !is_menu(c)) {
+    for child in stored(&root.children, environment)? {
         walk.load(child, &mut form)?;
     }
     walk.aligned = walk.align(&form)?;
@@ -123,6 +125,20 @@ pub fn build<'a>(
         class_identifier,
         body: walk.out,
     })
+}
+
+/// The blocks of `siblings` whose controls are stored among their container's.
+fn stored<'a>(
+    siblings: &'a [BeginBlock],
+    environment: &Environment,
+) -> Result<Vec<&'a BeginBlock>, FormError> {
+    let mut stored = Vec::new();
+    for (at, block) in siblings.iter().enumerate() {
+        if !is_menu(block) && !loading::is_superseded(siblings, at, environment)? {
+            stored.push(block);
+        }
+    }
+    Ok(stored)
 }
 
 /// The form or control that holds the first menu. Its menus are the ones the form
@@ -222,9 +238,9 @@ fn tab_order(
         environment: &Environment,
         companions: Files<'_>,
         taken: &mut HashSet<i16>,
-        order: &mut Vec<(&'a BeginBlock, i16)>,
+        order: &mut Vec<(&'a BeginBlock, i16, bool)>,
     ) -> Result<(), FormError> {
-        for child in &block.children {
+        for (at, child) in block.children.iter().enumerate() {
             let external = external_of(child, environment, companions)?;
             if external.map_or_else(|| class_of(child).knows("TabIndex"), |e| e.has("TabIndex")) {
                 let index = match value::find(child, "TabIndex", companions) {
@@ -235,7 +251,9 @@ fn tab_order(
                     },
                     None => UNNUMBERED,
                 };
-                order.push((child, index));
+                // Each reading takes its number, also one that is read over.
+                let superseded = loading::is_superseded(&block.children, at, environment)?;
+                order.push((child, index, superseded));
             }
             load(child, environment, companions, taken, order)?;
         }
@@ -251,7 +269,8 @@ fn tab_order(
     let mut free = (0..).filter(|n| !taken.contains(n));
     Ok(order
         .into_iter()
-        .map(|(block, index)| {
+        .filter(|(_, _, superseded)| !superseded)
+        .map(|(block, index, _)| {
             let index = if usize::try_from(index).is_ok_and(|i| i >= count) {
                 free.next().expect("fewer controls than numbers")
             } else {
@@ -271,8 +290,14 @@ impl Walk<'_> {
         let class = class_of(block);
         let external = external_of(block, self.environment, self.companions)?;
         let drawn = external.map_or_else(|| class.is_windowless(), |e| !e.has_window());
+        let holder = if holds_controls(block, class, external) {
+            block
+        } else {
+            container.block
+        };
+        self.check_superseded(&block.children, self.scale_of(holder)?)?;
         let mut node = Node::new(block);
-        let mut inner = block.children.iter().filter(|c| !is_menu(c));
+        let mut inner = stored(&block.children, self.environment)?.into_iter();
         if holds_controls(block, class, external) {
             for child in inner.by_ref() {
                 self.load(child, &mut node)?;
@@ -286,6 +311,20 @@ impl Walk<'_> {
         for child in inner {
             self.load(child, container)?;
             self.move_followers(block, container)?;
+        }
+        Ok(())
+    }
+
+    /// A block that is read over is not stored, but what cannot be loaded from it
+    /// is still refused.
+    fn check_superseded(&self, siblings: &[BeginBlock], container: Scale) -> Result<(), FormError> {
+        for (at, block) in siblings.iter().enumerate() {
+            if loading::is_superseded(siblings, at, self.environment)? {
+                let (id, name) = self.names.find(&block.name, self.environment)?;
+                let context = self.context(block, container, None)?;
+                let class = class_of(block);
+                record::write(&mut Vec::new(), class, id, name, block, &context)?;
+            }
         }
         Ok(())
     }
@@ -304,7 +343,11 @@ impl Walk<'_> {
             None => {
                 let at = container.drawn.iter().position(is_it);
                 let at = at.expect("the control was created");
-                (container.drawn[at].moved.as_ref(), container.windows.len(), at + 1)
+                (
+                    container.drawn[at].moved.as_ref(),
+                    container.windows.len(),
+                    at + 1,
+                )
             }
         };
         let class = class_of(block);

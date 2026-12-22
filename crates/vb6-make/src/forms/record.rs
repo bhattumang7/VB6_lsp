@@ -902,9 +902,6 @@ pub fn place(
 
 /// The numbers of a control that was moved while its form loaded.
 fn move_loaded(twips: &mut [i32; 4], by: &window::Moved, class: &Class, context: &Context<'_>) {
-    if context.external.is_some_and(ExternalControl::has_window) {
-        unimplemented!("the numbers of a moved control of another library that has a window");
-    }
     let windowed = windowed(class, context);
     let stopped = window::move_control(twips, by, windowed, context.environment) && windowed;
     // The window of a list or combo box takes a height of its own.

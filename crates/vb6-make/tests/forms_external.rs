@@ -620,12 +620,39 @@ fn an_external_control_refuses_what_a_built_in_one_does_of_the_shared_lines() {
 }
 
 #[test]
-#[should_panic(expected = "moved control of another library that has a window")]
-fn a_moved_control_with_a_window_is_not_implemented() {
-    let inner = format!("Begin {VIEW} L\n Width = 1500\n Height = 900\n End");
-    let holder = format!(
-        "Begin VB.CommandButton P\n Left = 120\n Top = 240\n Width = 1215\n Height = 495\n \
-         {inner}\n End"
+fn a_moved_control_with_a_window_takes_whole_pixels() {
+    let holder = "Left = 120\n Top = 240\n Width = 1215\n Height = 495";
+    let inner = format!("Begin {VIEW} L\n Width = 1507\n Height = 892\n End");
+    let source = format!("Begin VB.CommandButton P\n {holder}\n {inner}\n End");
+    let output = try_with(&form(&source), vec![placed("L", &[])]).unwrap();
+
+    // The record of the only control of a form, renumbered.
+    let only = |source: String, id: u8| {
+        let output = try_with(&form(&source), vec![placed("L", &[])]).unwrap();
+        let body = body_of(&output);
+        let mut record = body[form_record(&[], &[]).len() + 1..body.len() - 2].to_vec();
+        record[4] = id;
+        record
+    };
+    // The button is at 8, 20 pixels, and the control read inside it, 100 by 74
+    // pixels, goes from the origin to there.
+    let flat = format!(
+        "Begin {VIEW} L\n Left = 120\n Top = 240\n Width = 1500\n Height = 888\n End"
     );
-    let _ = try_with(&form(&holder), vec![placed("L", &[])]);
+    let mut view = only(flat, 2);
+    // It comes after the button in the tab order.
+    let tab = view.windows(3).position(|w| w == [15, 0, 0]).unwrap();
+    view[tab + 1] = 1;
+    let button = only(format!("Begin VB.CommandButton P\n {holder}\n End"), 1);
+    assert_eq!(body_of(&output), body_with(&[view, button]));
+}
+
+#[test]
+fn a_control_with_a_window_that_stays_where_it_is_keeps_its_numbers() {
+    let inner = format!("Begin {VIEW} L\n Width = 1507\n Height = 892\n End");
+    let source = format!("Begin VB.CommandButton P\n {inner}\n End");
+    let output = try_with(&form(&source), vec![placed("L", &[])]).unwrap();
+    // Four 16-bit numbers: left, top, width and height as read.
+    let numbers = [3, 0, 0, 0, 0, 0xE3, 0x05, 0x7C, 0x03];
+    assert!(body_of(&output).windows(9).any(|w| w == numbers));
 }

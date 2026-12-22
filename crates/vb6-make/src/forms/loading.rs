@@ -41,8 +41,8 @@ pub(super) fn load(
     };
     let mut form = without_children(root);
     form.children = loader.blocks(&root.children, 1, false)?;
-    if let Some((name, _)) = loader.unending {
-        return Err(FormError::LoadNeverEnds(name));
+    if let Some(repeat) = loader.unending {
+        return Err(FormError::LoadNeverEnds(repeat.name));
     }
     Ok((form, loader.names))
 }
@@ -92,12 +92,77 @@ const WINDOWED: [&str; 13] = [
 ];
 
 fn has_window(control_type: &str) -> bool {
-    built_in_name(control_type)
-        .is_some_and(|n| WINDOWED.iter().any(|w| n.eq_ignore_ascii_case(w)))
+    built_in_name(control_type).is_some_and(|n| WINDOWED.iter().any(|w| n.eq_ignore_ascii_case(w)))
 }
 
 fn is_menu(block: &BeginBlock) -> bool {
     built_in_name(&block.control_type).is_some_and(|n| n.eq_ignore_ascii_case("Menu"))
+}
+
+struct Repeat {
+    name: String,
+    /// The repeat also leaves the result to window handle values.
+    by_handles: bool,
+    /// The control has no window and is now as its second block describes it: the
+    /// next control without one at this level completes the load.
+    completed_at: Option<usize>,
+}
+
+/// Whether the block at `at` was written again right after itself, which leaves
+/// only the second block to be stored.
+pub(super) fn is_superseded(
+    siblings: &[BeginBlock],
+    at: usize,
+    environment: &Environment,
+) -> Result<bool, FormError> {
+    let has_index = |b: &BeginBlock| {
+        b.properties
+            .iter()
+            .any(|p| p.name.eq_ignore_ascii_case("Index"))
+    };
+    Ok(match siblings.get(at + 1) {
+        Some(next) if !has_index(next) && !has_index(&siblings[at]) => {
+            super::names::same(&siblings[at].name, &next.name, environment)?
+        }
+        _ => false,
+    })
+}
+
+fn is_windowless_type(control_type: &str) -> bool {
+    built_in_name(control_type)
+        .and_then(built_in_class)
+        .is_some_and(Class::is_windowless)
+}
+
+/// The settings a control keeps when it is read again: what its first block set
+/// stays, unless the second block sets it too.
+const KEPT_WHEN_READ_AGAIN: [&str; 2] = ["DataMember", "DragMode"];
+
+fn sets(block: &BeginBlock, property: &str) -> bool {
+    block
+        .properties
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case(property))
+}
+
+/// Make `later`, which reads the control of `earlier` again, describe the control
+/// as it ends up. Everything else `earlier` set is lost.
+fn read_again(later: &mut BeginBlock, earlier: &BeginBlock) -> Result<(), FormError> {
+    // Whether a Label keeps this one depends on the system's languages.
+    if sets(earlier, "RightToLeft")
+        && !sets(later, "RightToLeft")
+        && later.control_type.eq_ignore_ascii_case("VB.Label")
+    {
+        return Err(FormError::RightToLeftReadAgain(later.name.clone()));
+    }
+    for kept in KEPT_WHEN_READ_AGAIN {
+        if !sets(later, kept) {
+            let lines = earlier.properties.iter();
+            let lines = lines.filter(|p| p.name.eq_ignore_ascii_case(kept));
+            later.properties.extend(lines.cloned());
+        }
+    }
+    Ok(())
 }
 
 struct Loader<'a> {
@@ -116,9 +181,8 @@ struct Loader<'a> {
     /// The name of the first control loaded that has a window.
     first_window: Option<String>,
     /// The control loaded last has been written again: unless another control is
-    /// loaded after it, the load of the form does not end. The flag says that the
-    /// repeat also leaves the result to window handle values.
-    unending: Option<(String, bool)>,
+    /// loaded after it, the load of the form does not end.
+    unending: Option<Repeat>,
 }
 
 impl Loader<'_> {
@@ -132,10 +196,8 @@ impl Loader<'_> {
         for block in blocks {
             let mut control = without_children(block);
             if let Some(name) = built_in_name(&block.control_type) {
-                let class = built_in_class(name).map_or(
-                    if self.menus { "Menu" } else { "PictureBox" },
-                    |c| c.name,
-                );
+                let class = built_in_class(name)
+                    .map_or(if self.menus { "Menu" } else { "PictureBox" }, |c| c.name);
                 if !name.eq_ignore_ascii_case(class) || !block.control_type.contains('.') {
                     control.control_type = format!("VB.{class}");
                 }
@@ -196,11 +258,33 @@ impl Loader<'_> {
                     continue;
                 }
                 Some(holder)
-                    if !holder.array && index.is_none() && !menu && self.is_last(&block.name)? =>
+                    if !holder.array
+                        && index.is_none()
+                        && !menu
+                        && self.is_last(&block.name)? =>
                 {
                     let by_handles = self.by_handles(&block.name, &control.control_type)?;
-                    self.unending = Some((block.name.clone(), by_handles));
-                    loaded.extend(self.blocks(&block.children, level + 1, below_menu)?);
+                    let previous = loaded.last().filter(|p: &&BeginBlock| {
+                        is_windowless_type(&control.control_type)
+                            && block.children.is_empty()
+                            && p.children.is_empty()
+                            && p.name.len() == block.name.len()
+                    });
+                    let completed_at = match previous {
+                        Some(p) if self.same_name(&p.name, &block.name)? => Some(level),
+                        _ => None,
+                    };
+                    self.unending = Some(Repeat {
+                        name: block.name.clone(),
+                        by_handles,
+                        completed_at,
+                    });
+                    if let (Some(_), Some(p)) = (completed_at, previous) {
+                        read_again(&mut control, p)?;
+                        loaded.push(control);
+                    } else {
+                        loaded.extend(self.blocks(&block.children, level + 1, below_menu)?);
+                    }
                     continue;
                 }
                 Some(holder) => {
@@ -223,11 +307,21 @@ impl Loader<'_> {
                 }
                 None => {}
             }
-            if let Some((name, by_handles)) = &self.unending {
-                if *by_handles {
-                    return Err(FormError::HandleDependent(name.clone()));
+            if let Some(repeat) = &self.unending {
+                if repeat.by_handles {
+                    return Err(FormError::HandleDependent(repeat.name.clone()));
                 }
-                unimplemented!("store the controls after {name}, which is written twice");
+                match repeat.completed_at {
+                    Some(at) if at == level && is_windowless_type(&control.control_type) => {
+                        self.unending = None;
+                    }
+                    // What has a window or stands elsewhere leaves the load as it is.
+                    Some(_) => {}
+                    None => unimplemented!(
+                        "store the controls after {}, which is written twice",
+                        repeat.name
+                    ),
+                }
             }
             if menu && !self.menus {
                 self.menus_in_control = level > 1;
@@ -242,6 +336,12 @@ impl Loader<'_> {
             control.children = self.blocks(&block.children, level + 1, menu)?;
             self.unstored = unstored;
             loaded.push(control);
+        }
+        // Past its own level nothing completes a repeated control.
+        if let Some(repeat) = &mut self.unending {
+            if repeat.completed_at == Some(level) {
+                repeat.completed_at = None;
+            }
         }
         Ok(loaded)
     }

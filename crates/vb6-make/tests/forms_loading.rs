@@ -64,8 +64,7 @@ fn a_control_may_have_the_name_of_the_form() {
 #[test]
 fn a_type_that_does_not_exist_is_a_picture_box() {
     let inside = |class: &str| {
-        control(class, "P", "TabIndex = 0")
-            .replace("\n End", &format!("\n {}\n End", timer("T")))
+        control(class, "P", "TabIndex = 0").replace("\n End", &format!("\n {}\n End", timer("T")))
     };
     let picture_box = encoded(&[inside("PictureBox")]);
     assert_eq!(encoded(&[inside("Grid")]), picture_box);
@@ -268,7 +267,11 @@ fn a_menu_left_out_after_an_item_makes_a_load_that_never_ends() {
 #[test]
 fn below_a_menu_that_is_not_stored_a_left_out_item_changes_nothing() {
     let items = format!("{}\n {}", menu("X", ""), menu("C", ""));
-    let blocks = [element("C", 0), nested(1, &menu("M", "")), menu("P", &items)];
+    let blocks = [
+        element("C", 0),
+        nested(1, &menu("M", "")),
+        menu("P", &items),
+    ];
     let menus = [menu_record(3, "M", false), vec![3]].concat();
     assert_eq!(
         encoded(&blocks),
@@ -303,7 +306,10 @@ fn a_menu_nested_too_deeply_is_left_out() {
 #[test]
 #[should_panic(expected = "load C, which repeats a name without being an array element")]
 fn a_repeated_name_without_an_index_is_not_handled() {
-    let _ = encoded(&[element("C", 0), control("CommandButton", "C", "TabIndex = 1")]);
+    let _ = encoded(&[
+        element("C", 0),
+        control("CommandButton", "C", "TabIndex = 1"),
+    ]);
 }
 
 #[test]
@@ -345,10 +351,16 @@ fn refused_load(blocks: &[String]) -> Result<Vec<u8>, FormError> {
 #[test]
 fn the_last_control_written_again_never_finishes_loading() {
     let twice = [button_block("C"), button_block("c")];
-    assert_eq!(refused_load(&twice), Err(FormError::LoadNeverEnds("c".into())));
+    assert_eq!(
+        refused_load(&twice),
+        Err(FormError::LoadNeverEnds("c".into()))
+    );
 
     let thrice = [timer("T"), timer("T"), timer("T")];
-    assert_eq!(refused_load(&thrice), Err(FormError::LoadNeverEnds("T".into())));
+    assert_eq!(
+        refused_load(&thrice),
+        Err(FormError::LoadNeverEnds("T".into()))
+    );
 
     // The control written first may be inside another one.
     let held = format!("Begin VB.Frame G\n {}\n End", button_block("C"));
@@ -358,14 +370,199 @@ fn the_last_control_written_again_never_finishes_loading() {
     );
 
     // A block that is left out loads nothing.
-    let blocks = [element("A", 0), timer("T"), timer("T"), control("Label", "A", "")];
-    assert_eq!(refused_load(&blocks), Err(FormError::LoadNeverEnds("T".into())));
+    let blocks = [
+        element("A", 0),
+        timer("T"),
+        timer("T"),
+        control("Label", "A", ""),
+    ];
+    assert_eq!(
+        refused_load(&blocks),
+        Err(FormError::LoadNeverEnds("T".into()))
+    );
 }
 
 #[test]
-#[should_panic(expected = "store the controls after T, which is written twice")]
-fn controls_after_one_written_twice_are_not_handled() {
-    let _ = encoded(&[timer("T"), timer("T"), timer("U")]);
+fn a_control_without_a_window_written_twice_is_the_second_one_once_another_follows() {
+    let written = |name: &str, lines: &str| control("Shape", name, lines);
+    let repeated = [
+        written("T", "BorderWidth = 5"),
+        written("T", "BorderWidth = 7"),
+        written("U", ""),
+    ];
+    let once = [written("T", "BorderWidth = 7"), written("U", "")];
+    assert_eq!(encoded(&repeated), encoded(&once));
+    // Also with a control that has a window between them.
+    let between = [
+        written("T", "BorderWidth = 5"),
+        written("t", "BorderWidth = 7\n Shape = 1"),
+        button_block("C"),
+        written("U", ""),
+    ];
+    let once = [
+        written("T", "BorderWidth = 7\n Shape = 1"),
+        button_block("C"),
+        written("U", ""),
+    ];
+    assert_eq!(encoded(&between), encoded(&once));
+}
+
+#[test]
+fn each_reading_of_a_control_written_twice_takes_its_tab_index() {
+    let label = |name: &str, tab: i16| control("Label", name, &format!("TabIndex = {tab}"));
+    // The first reading keeps 0, so the second gets no number of its own, and
+    // the free ones go to the second and to the button.
+    let repeated = [label("A", 0), label("A", 0), label("B", 5)];
+    let mut expected = encoded(&[label("A", 1), label("B", 0)]);
+    // Two controls would leave B the number 0; three readings leave it 2.
+    let tab = expected.len() - 5;
+    assert_eq!(expected[tab - 1..=tab], [18, 0]);
+    expected[tab] = 2;
+    assert_eq!(encoded(&repeated), expected);
+}
+
+/// The record of `first` and `second`, two readings of one control, followed by
+/// the control that lets the load end.
+fn read_twice(class: &str, first: &str, second: &str) -> Result<Vec<u8>, FormError> {
+    refused_load(&[
+        control(class, "T", first),
+        control(class, "T", second),
+        plain("Shape", "U"),
+    ])
+}
+
+fn read_once(class: &str, lines: &str) -> Vec<u8> {
+    encoded(&[control(class, "T", lines), plain("Shape", "U")])
+}
+
+#[test]
+fn what_only_the_first_of_two_readings_sets_is_lost() {
+    for (class, first) in [
+        (
+            "Shape",
+            "BorderWidth = 5\n FillColor = 255\n Visible = 0 'False",
+        ),
+        (
+            "Label",
+            "Caption = \"x\"\n Enabled = 0 'False\n Tag = \"t\"",
+        ),
+        ("Image", "Stretch = -1 'True\n Appearance = 0 'Flat"),
+        // These two are set again, to their defaults, when no line sets them.
+        ("Label", "OLEDropMode = 1"),
+        ("Image", "OLEDragMode = 1\n OLEDropMode = 2"),
+    ] {
+        assert_eq!(
+            read_twice(class, first, ""),
+            Ok(read_once(class, "")),
+            "{first}"
+        );
+    }
+}
+
+#[test]
+fn a_line_read_again_keeps_nothing_of_its_first_reading() {
+    let line = |lines: &str| format!("Begin VB.Line T\n {lines}\n End");
+    let first = line("BorderWidth = 5\n X1 = 120\n DrawMode = 1");
+    assert_eq!(
+        refused_load(&[first, line(""), plain("Shape", "U")]),
+        Ok(encoded(&[line(""), plain("Shape", "U")]))
+    );
+}
+
+#[test]
+fn a_data_member_and_a_drag_mode_outlive_the_second_reading() {
+    for class in ["Label", "Image"] {
+        for kept in ["DataMember = \"m\"", "DragMode = 1"] {
+            assert_ne!(read_once(class, kept), read_once(class, ""), "{kept}");
+            assert_eq!(read_twice(class, kept, ""), Ok(read_once(class, kept)));
+        }
+        // The second reading's own line replaces the first's.
+        assert_eq!(
+            read_twice(
+                class,
+                "DataMember = \"m\"\n DragMode = 1",
+                "DataMember = \"n\""
+            ),
+            Ok(read_once(class, "DataMember = \"n\"\n DragMode = 1"))
+        );
+        assert_eq!(
+            read_twice(class, "DragMode = 1", "DragMode = 0"),
+            Ok(read_once(class, "DragMode = 0"))
+        );
+    }
+    // Kept through a third reading that does not set it either.
+    let thrice = [
+        control("Label", "T", "DragMode = 1"),
+        plain("Label", "T"),
+        plain("Label", "T"),
+        plain("Shape", "U"),
+    ];
+    assert_eq!(
+        refused_load(&thrice),
+        Ok(read_once("Label", "DragMode = 1"))
+    );
+}
+
+#[test]
+fn a_right_to_left_label_read_again_without_the_line_depends_on_the_system() {
+    let line = "RightToLeft = -1 'True";
+    assert_eq!(
+        read_twice("Label", line, ""),
+        Err(FormError::RightToLeftReadAgain("T".into()))
+    );
+    assert_eq!(
+        read_twice("Label", line, line),
+        Ok(read_once("Label", line))
+    );
+}
+
+#[test]
+fn a_tab_index_that_only_the_first_reading_sets_stays_taken() {
+    let label = |name: &str, lines: &str| control("Label", name, lines);
+    let first_only = [
+        label("A", "TabIndex = 0"),
+        label("A", ""),
+        label("B", "TabIndex = 5"),
+    ];
+    let both = [
+        label("A", "TabIndex = 0"),
+        label("A", "TabIndex = 0"),
+        label("B", "TabIndex = 5"),
+    ];
+    assert_eq!(encoded(&first_only), encoded(&both));
+}
+
+#[test]
+fn what_cannot_be_loaded_is_refused_in_a_reading_that_is_read_over() {
+    let refused = |value: &str| {
+        Err(FormError::Refused {
+            control: "T".into(),
+            property: "DragMode".into(),
+            value: value.into(),
+        })
+    };
+    assert_eq!(read_twice("Label", "DragMode = 7", ""), refused("7"));
+    assert_eq!(
+        read_twice("Label", "DragMode = 7", "DragMode = 1"),
+        refused("7")
+    );
+    // Also inside another control.
+    let held = format!(
+        "Begin VB.Frame G\n {}\n {}\n {}\n End",
+        control("Label", "T", "DragMode = 9"),
+        plain("Label", "T"),
+        plain("Shape", "U")
+    );
+    assert_eq!(refused_load(&[held]), refused("9"));
+}
+
+#[test]
+fn a_control_written_twice_is_not_completed_by_one_with_a_window() {
+    let blocks = [plain("Shape", "T"), plain("Shape", "T"), button_block("C")];
+    assert_eq!(
+        refused_load(&blocks),
+        Err(FormError::LoadNeverEnds("T".into()))
+    );
 }
 
 #[test]
@@ -381,7 +578,6 @@ fn controls_inside_one_written_twice_are_not_handled() {
 fn an_earlier_control_written_again_is_not_handled() {
     let _ = encoded(&[timer("T"), timer("U"), timer("T")]);
 }
-
 
 fn plain(class: &str, name: &str) -> String {
     control(class, name, "")
