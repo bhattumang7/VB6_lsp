@@ -510,6 +510,7 @@ fn write_property(
             }
         }
         Kind::Omitted => {}
+        Kind::Bindings => write_bindings(out, code, block, context)?,
         Kind::ControlState => {
             let external = context.external.expect("only external controls");
             write_state(out, code, block, external)?;
@@ -692,6 +693,28 @@ fn write_state(
     out.extend_from_slice(&length.to_le_bytes());
     out.extend_from_slice(&external.state);
     Ok(())
+}
+
+/// The bindings of a control: the marker, the counts of the three kinds of bound
+/// property and the data member. Bound properties are declared by a `DataBindings`
+/// block; without one there is only the member, and without a member line nothing.
+fn write_bindings(
+    out: &mut Vec<u8>,
+    code: u8,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    if !context.has("DataMember") {
+        return Ok(());
+    }
+    let Some(member) = value::find(block, "DataMember", context.companions) else {
+        return Ok(());
+    };
+    out.push(code);
+    for word in [0xFAC6u16, 0, 0, 0, 1] {
+        out.extend_from_slice(&word.to_le_bytes());
+    }
+    string(out, &member.string()?)
 }
 
 /// Left, top, width and height of a form's client area, in twips. A number the
@@ -982,7 +1005,12 @@ pub fn font_of(
         if !(0.0..=LARGEST_FONT_SIZE).contains(&points) {
             return Err(v.refused());
         }
-        font.size_times_10k = (f64::from(points) * 10000.0) as u32;
+        // The font is given whole ten-thousandths of a point, and takes no size of zero.
+        let size = (f64::from(points) * 10000.0) as u32;
+        if !value::takes_size(u64::from(size), u64::from(environment.pixels_per_inch_y)) {
+            return Err(v.refused());
+        }
+        font.size_times_10k = size;
     }
     if let Some(v) = line("FontBold") {
         font.weight = if v.boolean()? { 700 } else { 400 };
@@ -1011,7 +1039,7 @@ pub fn font_of(
         }
     }
     if let Some(members) = last {
-        let dpi = 1440 / u64::from(environment.twips_per_pixel_y.unsigned_abs());
+        let dpi = u64::from(environment.pixels_per_inch_y);
         font = value::font(&block.name, members, &font, dpi, companions)?;
     }
     Ok(font)

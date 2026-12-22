@@ -3,7 +3,7 @@
 mod form_support;
 
 use form_support::*;
-use vb6_make::forms::FormError;
+use vb6_make::forms::{encode_form, Environment, FormError};
 
 /// Version, charset, flags, weight, size times 10000, counted name.
 fn font(name: &str, charset: u16, weight: u16, flags: u8, size: u32) -> Vec<u8> {
@@ -149,6 +149,10 @@ fn font_names_and_sizes_a_control_refuses() {
         ("FontName", format!("\"{long}\"")),
         ("FontSize", "-1".to_string()),
         ("FontSize", "2161".to_string()),
+        ("FontSize", "0".to_string()),
+        ("FontSize", "0.00009".to_string()),
+        // As a single this is just under one ten-thousandth.
+        ("FontSize", "0.0001".to_string()),
     ] {
         let lines = control("Frame", "B", &format!("{property} = {value}"));
         assert_eq!(
@@ -180,6 +184,39 @@ fn the_longest_font_name_and_largest_size() {
         )],
     );
     assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+fn the_smallest_size_a_font_takes() {
+    let lines = control("Frame", "B", "TabIndex = 0\n FontSize = 0.000125");
+    let expected = body(
+        form_record(&[], &[]),
+        &[frame(1, "B", 0, Some(font("MS Sans Serif", 0, 400, 0, 1)))],
+    );
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+fn a_font_too_tall_for_the_screen_is_refused() {
+    // The height in dots, whole points times pixels per inch, stays below 0x240000.
+    let at = |pixels_per_inch_y, lines: &str| {
+        let environment = Environment {
+            pixels_per_inch_y,
+            ..environment()
+        };
+        let source = form(&control("Frame", "B", lines));
+        let parsed = vb6_formats::frm::parse_frm(&source).unwrap();
+        encode_form(&parsed, &identity(), &environment, &|_: &str| None)
+    };
+    assert!(at(1093, "TabIndex = 0\n FontSize = 2158").is_ok());
+    assert_eq!(
+        at(1093, "TabIndex = 0\n FontSize = 2160"),
+        Err(FormError::Refused {
+            control: "B".to_string(),
+            property: "FontSize".to_string(),
+            value: "2160".to_string(),
+        })
+    );
 }
 
 #[test]

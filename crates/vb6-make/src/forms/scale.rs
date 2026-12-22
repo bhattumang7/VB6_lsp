@@ -7,6 +7,8 @@ pub struct Environment {
     pub twips_per_pixel_x: i32,
     /// 1440 divided by the screen's vertical pixels per inch.
     pub twips_per_pixel_y: i32,
+    /// The screen's vertical pixels per inch, which limits how large a font may be.
+    pub pixels_per_inch_y: u32,
     /// The font a form has when it names none.
     pub default_font: vb6_formats::frx::records::StdFontRecord,
     /// The font a form, and each control, of a file of version 1 or 2 starts with:

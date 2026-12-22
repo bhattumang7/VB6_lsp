@@ -74,6 +74,25 @@ fn view(name: &str, lines: &str) -> String {
     format!("Begin {VIEW} {name}\n {lines}\n {POSITION}\n End")
 }
 
+/// The bindings of a control that has a data member and no bound properties.
+fn bindings(member: &str) -> Vec<u8> {
+    let counts = [68, 0xC6, 0xFA, 0, 0, 0, 0, 0, 0, 1, 0];
+    [counts.to_vec(), text(member)].concat()
+}
+
+#[test]
+fn a_control_that_takes_no_data_member_has_no_bindings() {
+    let control = ExternalControl {
+        default_bound: false,
+        ..placed("L", &[])
+    };
+    let properties = [position(), vec![15, 0, 0], state(1, &[])].concat();
+    assert_eq!(
+        body(&view("L", "DataMember = \"m\""), vec![control]),
+        body_with(&[external_record(1, None, "L", VIEW, &properties)])
+    );
+}
+
 /// The block a control saves itself into.
 fn state(interfaces: u8, bytes: &[u8]) -> Vec<u8> {
     let mut out = vec![45, b'L', b'B', interfaces, 0];
@@ -137,6 +156,7 @@ fn the_container_properties_are_stored_in_their_order_unless_default() {
         vec![50, 7, 0, 0, 0],
         vec![55, 0xFF],
         vec![56, 0xFF],
+        bindings("m"),
         [vec![74], text("tip")].concat(),
     ]
     .concat();
@@ -147,7 +167,8 @@ fn the_container_properties_are_stored_in_their_order_unless_default() {
 
     let defaults = "ToolTipText = \"\"\n Cancel = 0\n Default = 0\n HelpContextID = 0\n \
                     DataMember = \"\"\n TabStop = -1\n Tag = \"\"\n DragMode = 0\n Visible = -1";
-    let properties = [position(), vec![15, 0, 0], state(1, &[])].concat();
+    // An empty data member is left out as a property and still has its bindings.
+    let properties = [position(), vec![15, 0, 0], state(1, &[]), bindings("")].concat();
     assert_eq!(
         body(&view("L", defaults), vec![placed("L", &[])]),
         body_with(&[external_record(1, None, "L", VIEW, &properties)])

@@ -4950,7 +4950,7 @@ const OLE: Class = Class {
         Property {
             code: 68,
             name: "Bindings",
-            kind: Kind::Unported("the data bindings collection"),
+            kind: Kind::Omitted,
             default: None,
         },
         Property {
@@ -5983,7 +5983,7 @@ pub const EXTERNAL: Class = Class {
         Property {
             code: 68,
             name: "Bindings",
-            kind: Kind::Omitted,
+            kind: Kind::Bindings,
             default: None,
         },
         Property {

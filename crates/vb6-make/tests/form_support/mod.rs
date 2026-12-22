@@ -12,6 +12,7 @@ pub fn environment() -> Environment {
     Environment {
         twips_per_pixel_x: 15,
         twips_per_pixel_y: 12,
+        pixels_per_inch_y: 120,
         default_font: StdFontRecord {
             charset: 0,
             flags: 0,

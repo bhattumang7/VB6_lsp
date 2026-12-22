@@ -336,10 +336,18 @@ impl<'a> Value<'a> {
             _ => unimplemented!("conversion of {} to a font size", self.text),
         };
         ten_thousandths
-            .filter(|&n| n > 0 && n <= LARGEST_SIZE && n / 10_000 * dpi < LARGEST_HEIGHT)
+            .filter(|&n| takes_size(n, dpi))
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| self.refused())
     }
+}
+
+/// Whether a font takes this size, in ten-thousandths of a point, on a screen of `dpi`
+/// dots to the inch.
+pub fn takes_size(ten_thousandths: u64, dpi: u64) -> bool {
+    ten_thousandths > 0
+        && ten_thousandths <= LARGEST_SIZE
+        && ten_thousandths / 10_000 * dpi < LARGEST_HEIGHT
 }
 
 /// The longest face name, in characters, that a font takes.

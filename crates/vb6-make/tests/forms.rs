@@ -928,3 +928,15 @@ fn the_classes_without_a_window() {
         .collect();
     assert_eq!(windowless, ["Label", "Shape", "Line", "Image", "OLE"]);
 }
+
+#[test]
+fn the_bindings_of_an_embedded_object_container_are_never_stored() {
+    // It has no data member and takes no bound properties.
+    let ole = vb6_make::forms::tables::CLASSES
+        .iter()
+        .find(|c| c.name == "OLE")
+        .unwrap();
+    let bindings = ole.properties.iter().find(|p| p.name == "Bindings").unwrap();
+    assert_eq!((bindings.code, bindings.kind), (68, vb6_make::forms::class::Kind::Omitted));
+    assert!(!ole.knows("DataMember"));
+}
