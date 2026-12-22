@@ -24,6 +24,14 @@ concat/compare/fixed-length/Mid/LSet; fixed and dynamic arrays with ReDim; Const
 control flow (If/While/Do/For/Select Case, GoTo/labels, Exit For/Do, On Error GoTo); the
 statement line-number table; per-procedure Static locals.
 
+## Constant table
+
+One table per module, shared by string literals, called procedures and runtime
+functions, class descriptors and interfaces, item lists and type descriptors,
+and by all procedures. An entry is numbered at the first operand that names it,
+in code order. `lower_module` returns the table and, per procedure, each
+operand's offset and index.
+
 ## Expression / statement node opcodes
 
 | op | what | status |
@@ -88,7 +96,7 @@ status is presently **GAP**:
 - Property Get/Let/Set declarations.
 - Objects: `With`, `For Each`, late-bound member access (`.`/`!`), `Me`,
   `AddressOf`. (`Is` and `TypeOf...Is` are described under "Object operators".) (`Set`/`New`/`Nothing` for a plain object
-  local are now covered for the grounded shapes — see "`Set` assignment to a
+  local are covered for the shapes described in "`Set` assignment to a
   plain object local" below.)
 - `WithEvents`, `RaiseEvent`, event declarations.
 - `Declare` (DLL import) declarations.
@@ -194,8 +202,8 @@ entry.
 Not implemented (these
 return an error rather than guess): `New` of a class other than the target's
 declared type; a Set-source local NOT declared `As New` (only the lazy-fetch
-opcode is grounded — a plain object local's read-as-Set-source may use a
-different, ungrounded opcode); a var-to-var copy across two different
+opcode is implemented — a plain object local's read-as-Set-source may use a
+different opcode); a var-to-var copy across two different
 classes.
 
 Fixture: `e2e_set_new_reassign_nothing`.

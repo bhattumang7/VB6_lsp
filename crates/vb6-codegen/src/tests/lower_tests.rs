@@ -484,8 +484,8 @@ fn lower_two_sequential_assigns() {
 
 #[test]
 fn lower_udt_field_load_exact_bytes() {
-    // `y = t.X` in isolation (no preceding store) — verified
-    // (e2e_udt_field_scalar_access): `6c 74 ff` (load t.X at -140) then
+    // `y = t.X` in isolation (no preceding store), as in the
+    // `e2e_udt_field_scalar_access` fixture: `6c 74 ff` (load t.X at -140) then
     // `71 70 ff` (store y at -144).
     assert_eq!(lower_udt_field(false), &[0x6c, 0x74, 0xff, 0x71, 0x70, 0xff, 0x14]);
 }
@@ -493,8 +493,8 @@ fn lower_udt_field_load_exact_bytes() {
 #[test]
 fn lower_udt_field_store_matches_current_pipeline_output() {
     // `t.X = 1` in isolation — goes through the real 0x2c/resolver chain (a
-    // UDT field has no bypass frame slot). Verified
-    // (e2e_udt_field_scalar_access): `f5 01 00 00 00` (push Long literal 1),
+    // UDT field has no bypass frame slot), as in the
+    // `e2e_udt_field_scalar_access` fixture: `f5 01 00 00 00` (push Long literal 1),
     // `71 74 ff` (store t.X at -140) — no trailing reload. An earlier version
     // of `emit_reference`'s nOp=4/f_flags&0x40 remap path (opcode-index
     // 0x1f2 → byte 0x71 unconditionally remapped to 0x1e2 → byte 0x6c) added
@@ -582,8 +582,8 @@ fn class_field_store_then_load_exact_bytes() {
 
 // ── Property Get value type (Double) ─────────────────────────────────────────
 //
-// Covered (`c1_get_double`; see the `e2e_class_property_get_double`
-// fixture for the full byte-exact sequence): a Property Get returning
+// See the `e2e_class_property_get_double`
+// fixture for the full byte-exact sequence: a Property Get returning
 // `Double` reads its out-param temp back with `0x6f` (8-byte-sized), not
 // `0x6c` (4-byte `Long`/`Object`) — the class-member scratch temp's frame
 // size must track the property's real return type.
@@ -681,9 +681,8 @@ fn class_field_access_with_two_fields_computes_second_fields_offset_slot() {
 
 // ── `Set` assignment to a plain object local (New/Nothing) ──────────────────
 //
-// Covered (`c7_set_new_reassign_nothing`; see the
-// `e2e_set_new_reassign_nothing` fixture for the full byte-exact three-
-// statement sequence). These unit tests isolate the GATED branches the
+// See the `e2e_set_new_reassign_nothing` fixture for the full byte-exact
+// three-statement sequence. These unit tests isolate the GATED branches the
 // fixture doesn't exercise: a `New` of a class other than the target's
 // declared type, and a Set-source local that was never declared `As New`.
 
@@ -725,8 +724,8 @@ fn set_nothing_exact_bytes() {
 
 // ── Property Get value type (String) ─────────────────────────────────────────
 //
-// Covered (`c1_get_string`; see the `e2e_class_property_get_string`
-// fixture): a Property Get returning `String` reads its out-param temp back
+// See the `e2e_class_property_get_string`
+// fixture: a Property Get returning `String` reads its out-param temp back
 // with the STEAL opcode `0x3e` (push the temp's BSTR pointer, zero the temp
 // — no separate release needed) rather than a plain typed load, and the
 // target receives the MOVE store `0x31` (ctx 9) rather than the refcounted
@@ -745,8 +744,8 @@ fn class_property_get_string_exact_bytes() {
 
 // ── Property Get value type (Object) ─────────────────────────────────────────
 //
-// Covered (`c1_get_object`; see the `e2e_class_property_get_object`
-// fixture): `Set x = o.P` where `P` returns `Object`. The Get-temp read-back
+// See the `e2e_class_property_get_object`
+// fixture: `Set x = o.P` where `P` returns `Object`. The Get-temp read-back
 // uses `0x51` (a distinct plain 4-byte pointer read from the load-context
 // table's own `0x6c` a variable read would use), and — because the client
 // spelling is `Set`, not a plain `Assign` — the result is stored with the
@@ -766,8 +765,8 @@ fn class_property_get_object_exact_bytes() {
 
 // ── Property Let value type (Double) ─────────────────────────────────────────
 //
-// Covered (`c2_let_double`; see the `e2e_class_property_let_double`
-// fixture): a Property Let taking a `Double` stages its argument with the
+// See the `e2e_class_property_let_double`
+// fixture: a Property Let taking a `Double` stages its argument with the
 // FPU-aware store `0xfd 0xc9` (pop FPU-top, store as Double with overflow
 // check), not the plain `0x59` a `Long` Let uses — and the Integer literal
 // `1` coerced to that Double parameter is pushed via the compact 1-byte form
@@ -789,8 +788,8 @@ fn class_property_let_double_exact_bytes() {
 
 // ── Property Let value type (String) ─────────────────────────────────────────
 //
-// Covered (`c2_let_string`; see the `e2e_class_property_let_string`
-// fixture): a Property Let taking a `String` copy-stores the pushed literal
+// See the `e2e_class_property_let_string`
+// fixture: a Property Let taking a `String` copy-stores the pushed literal
 // into the shared class-member temp (`0x43`, the same refcounted store a
 // plain `Dim s As String: s = "x"` would use — properly owning the BSTR),
 // then passes the temp's ADDRESS (`0x04`) rather than a staged value, and

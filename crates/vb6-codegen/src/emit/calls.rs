@@ -142,11 +142,11 @@ impl<'a> Emitter<'a> {
         match emit_mode {
             // Common path: the finalize step emits the member-id word, then the
             // per-type tail.
-            0 => self.finalize_call(desc, rec_1d, desc.member_id, context),
+            0 => self.finalize_call(desc, rec_1d, Operand::Word(desc.member_id), context),
             // Dispatch path: the member-id word is emitted here; the finalize
             // step's trailing word is the type-pool index of node[9].
             1 => {
-                let trailing = self.type_pool.extract_type_value2(desc.node9);
+                let trailing = Operand::Constant(Constant::Descriptor(desc.node9));
                 self.emit_word2(desc.member_id);
                 self.finalize_call(desc, rec_1d, trailing, context);
             }
@@ -166,8 +166,8 @@ impl<'a> Emitter<'a> {
     /// allocator) or emit the per-type validation opcode. The `0xf0000` /
     /// dispatch-record `0x08` cases validate; everything else terminates the
     /// call site after the trailing word.
-    pub(super) fn finalize_call(&mut self, desc: &CallDescriptor, rec_1d: u8, trailing: u16, context: u32) {
-        self.emit_word2(trailing);
+    fn finalize_call(&mut self, desc: &CallDescriptor, rec_1d: u8, trailing: Operand, context: u32) {
+        self.emit_operand(trailing);
         let region = desc.node_word0 & 0xffff_0000;
         if region == 0x140000 {
             unimplemented!(

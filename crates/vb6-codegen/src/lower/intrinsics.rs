@@ -1,13 +1,12 @@
+use crate::constants::{Code, Constant};
 use super::*;
 use super::argcoerce::{coerce_argument, argument_class, ArgCoerceOutcome};
 use super::decl::*;
 use super::expr::*;
 
-
 /// Lower an intra-module Sub/Function call: push each argument (ByVal value or
-/// ByRef address), then the call opcode and its `<callsite-index><arg-bytes>`
-/// operand. The call site index is the call's emission-order position in this
-/// procedure; arg-bytes is the total pushed-argument byte size (a ByRef argument
+/// ByRef address), then the call opcode and its `<constant-index><arg-bytes>`
+/// operands. The constant-table entry names the callee; arg-bytes is the total pushed-argument byte size (a ByRef argument
 /// pushes a 4-byte pointer). `is_function` selects the result-producing form
 /// (0x5e, result left on the stack) over the statement form (0x0a).
 pub(super) fn lower_call(
@@ -16,7 +15,7 @@ pub(super) fn lower_call(
     args_id: NodeId,
     is_function: bool,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let proc_idx = match ctx.module.resolutions.get(&callee_id.0) {
         Some(NameResolution::Proc(pi)) => *pi,
@@ -25,12 +24,9 @@ pub(super) fn lower_call(
     // A `Declare`d external DLL function resolves to `NameResolution::Proc`
     // exactly like an ordinary same-module Sub/Function (both are collected
     // into `module.procs` — see `collect_top_decl`'s `DeclareDecl` arm), but
-    // it has a WHOLLY DIFFERENT, unported calling convention (no same-
-    // module callsite index applies to an external DLL entry point) —
-    // gated rather than silently falling through to the intra-module `0x0a`/
-    // `0x5e` convention, which would emit plausible-looking but ungrounded
-    // bytes. `body == u32::MAX` is the same "no body" sentinel `collect_
-    // top_decl` uses to mark a Declare.
+    // its calling convention differs and is not implemented.
+    // `body == u32::MAX` is the "no body" sentinel `collect_top_decl` uses to
+    // mark a Declare.
     if ctx.module.procs[proc_idx].body == u32::MAX {
         return Err(LowerError::UnsupportedNode);
     }
@@ -54,16 +50,16 @@ pub(super) fn lower_call(
     // Build each argument's push bytes (matched to its parameter by position),
     // then emit them right-to-left — VB6 pushes arguments in reverse order.
     let mut arg_bytes: u16 = 0;
-    let mut pushes: Vec<Vec<u8>> = Vec::with_capacity(args.len());
+    let mut pushes: Vec<Code> = Vec::with_capacity(args.len());
     for (i, &arg) in args.iter().enumerate() {
         let (buf, size) = build_call_arg(ctx, proc_idx, i, arg, expr_arena)?;
         arg_bytes += size;
         pushes.push(buf);
     }
     for buf in pushes.iter().rev() {
-        out.extend_from_slice(buf);
+        out.append(buf);
     }
-    emit_intra_module_call_op(ctx, if is_function { 0x5e } else { 0x0a }, arg_bytes, out);
+    emit_intra_module_call_op(if is_function { 0x5e } else { 0x0a }, proc_idx, arg_bytes, out);
     Ok(())
 }
 
@@ -75,13 +71,11 @@ fn call_arg_list(expr_arena: &ExprArena, args_id: NodeId) -> Vec<NodeId> {
     }
 }
 
-/// Emit an intra-module call opcode with its `<callsite-index><arg-bytes>`
-/// operand, consuming the next call site index.
-fn emit_intra_module_call_op(ctx: &LowerCtx, opcode: u8, arg_bytes: u16, out: &mut Vec<u8>) {
-    let idx = ctx.call_next.get();
-    ctx.call_next.set(idx + 1);
+/// Emit an intra-module call opcode with its `<constant-index><arg-bytes>`
+/// operands.
+fn emit_intra_module_call_op(opcode: u8, proc_idx: usize, arg_bytes: u16, out: &mut Code) {
     out.push(opcode);
-    out.extend_from_slice(&(idx as u16).to_le_bytes());
+    out.push_constant(Constant::Procedure(proc_idx));
     out.extend_from_slice(&arg_bytes.to_le_bytes());
 }
 
@@ -92,13 +86,13 @@ fn emit_coerced_expr_bytes(
     expr: NodeId,
     coerce: Option<u16>,
     expr_arena: &ExprArena,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
     let root = lower_expr_coerced(ctx, expr, expr_arena, &mut arena, coerce)?;
     let root = coerce_assign_value(ctx, expr, root, coerce, &mut arena);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
-    Ok(emitter.into_bytes())
+    Ok(emitter.into_code())
 }
 
 /// A runtime-string result passed as a ByVal String argument: materialize the
@@ -111,7 +105,7 @@ fn lower_call_owned_string_arg(
     args: &[NodeId],
     is_function: bool,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if args.len() != 1 || is_function {
         return Err(LowerError::UnsupportedNode);
@@ -126,7 +120,7 @@ fn lower_call_owned_string_arg(
     let copy_temp = alloc_owned_copy_temp(ctx);
     out.extend_from_slice(&[0xfd, 0xfe]);
     out.extend_from_slice(&copy_temp.to_le_bytes());
-    emit_intra_module_call_op(ctx, 0x0a, 4, out);
+    emit_intra_module_call_op(0x0a, proc_idx, 4, out);
     out.push(0x2f);
     out.extend_from_slice(&copy_temp.to_le_bytes());
     emit_variant_temp_free(out, &free);
@@ -141,13 +135,14 @@ fn build_call_arg(
     i: usize,
     arg: NodeId,
     expr_arena: &ExprArena,
-) -> Result<(Vec<u8>, u16), LowerError> {
+) -> Result<(Code, u16), LowerError> {
     let param = ctx.module.procs[proc_idx].params.get(i);
     let by_ref = param.map(|p| !p.flags.by_val).unwrap_or(false);
     if by_ref {
         // ByRef: push the argument variable's address.
         let off = arg_var_offset(ctx, arg).ok_or(LowerError::UnsupportedNode)?;
-        let mut buf = vec![0x04];
+        let mut buf = Code::new();
+        buf.push(0x04);
         buf.extend_from_slice(&off.to_le_bytes());
         return Ok((buf, 4));
     }
@@ -174,12 +169,12 @@ fn build_byval_call_arg(
     arg: NodeId,
     pty: Option<&VbaType>,
     expr_arena: &ExprArena,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let same_type = matches!(expr_arena.get(arg), ExprNode::NameRef { .. })
         && pty == ctx.module.types.get(&arg.0);
     let off = arg_var_offset(ctx, arg);
     if let (true, Some(off), Some(ty)) = (same_type, off, pty) {
-        let mut buf = Vec::new();
+        let mut buf = Code::new();
         emit_sized_value_load(static_var_size(ty), off, &mut buf);
         return Ok(buf);
     }
@@ -201,9 +196,8 @@ fn build_byval_call_arg(
 /// the result back *after* the vtable call — via `0x6c` (`Long`), `0x3e`
 /// (`String`, a steal-load) or `0x51` (`Object`, a plain pointer read),
 /// matching the per-type split used for a class-member Get.
-/// Implemented for the types `class_method_param_is_grounded` accepts; a
+/// Implemented for the types `class_method_param_is_supported` accepts; a
 /// `Function` return in value position only for `Long`/`String`/`Object`.
-///
 /// Returns the pending String releases, the pending Object releases and the
 /// result temp's offset (all empty / `None` when `is_value` is `false`). The
 /// result temp offset lets a caller doing its own post-call coercion release
@@ -244,7 +238,7 @@ pub(super) fn lower_class_method_call(
     args_id: NodeId,
     mode: ClassCallMode,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<ClassCallOutcome, LowerError> {
     let ClassCallMode { is_value, object_raw_load } = mode;
     let plan = resolve_class_call(ctx, base, func_access_id, args_id, is_value, expr_arena)?;
@@ -287,7 +281,7 @@ pub(super) fn lower_class_method_call(
         push_class_arg(ctx, expr_arena, &arg, &mut releases, out)?;
     }
 
-    emit_class_vtable_call(ctx, &plan, out);
+    emit_class_vtable_call(&plan, out);
     releases.strings.reverse();
     releases.objects.reverse();
 
@@ -300,23 +294,21 @@ pub(super) fn lower_class_method_call(
     // loaded-back result, which this function has no way to emit itself.
     //
     // A staged `Object` argument's temp is released via `0x1a <offset>` for a
-    // SINGLE temp — the same opcode already grounded for a Property Set's
-    // staged Object temp — or a bulk `0x29` for two or more (a DIFFERENT
-    // opcode from String's `0x32`, same declaration-order convention). For a
-    // `Sub` statement (`!is_value`) this is emitted right here, immediately
-    // after the call — matching the String release's placement. For a
-    // `Function` in value position, the release is deferred to the caller instead,
-    // the same way the String releases are: the byte order is `call -> result-load
-    // -> caller's own store -> release`, and the bulk-release form
-    // c17_two_obj_release_value`, a Long-returning `Function` with two
-    // (`0x29`) and declaration-order convention are unchanged in value position.
+    // single temp — the same opcode as for a Property Set's staged Object temp —
+    // or a bulk `0x29` for two or more (a different opcode from String's `0x32`,
+    // same declaration-order convention). For a `Sub` statement (`!is_value`) this
+    // is emitted right here, immediately after the call, matching the String
+    // release's placement. For a `Function` in value position, the release is
+    // deferred to the caller, as the String releases are: the byte order is
+    // `call -> result-load -> caller's own store -> release`, and the bulk-release
+    // form (`0x29`) and declaration-order convention are the same as in the
     // `!is_value` case, just moved later in the stream.
     if !is_value {
         emit_temp_release_list(&releases.strings, out);
         emit_object_temp_release_list(&releases.objects, out);
     }
 
-    emit_object_byref_writebacks(ctx, &releases.byref_writebacks, is_value, out)?;
+    emit_object_byref_writebacks(&releases.byref_writebacks, is_value, out)?;
 
     if let Some(off) = result_temp {
         emit_class_result_load(plan.ret_type.as_ref(), object_raw_load, off, out)?;
@@ -357,15 +349,13 @@ struct ClassArg<'a> {
 #[derive(Default)]
 struct ClassArgReleases {
     /// Staged String arguments' temps, released after the vtable call.
-    /// Collected in PUSH order (right-to-left, the last parameter first);
-    /// reversed after the push loop back to declaration order, matching the
-    /// release order verified by `c5_func_string`'s
-    /// two-argument release (`x` released before `y`, despite `y` having
-    /// been staged first).
+    /// Collected in push order (right-to-left, the last parameter first);
+    /// reversed after the push loop back to declaration order, the order they
+    /// are released in.
     strings: Vec<i16>,
     /// Staged `Object` arguments' temps — released via `0x1a <offset>` (the
-    /// same release opcode already grounded for a Property Set's staged
-    /// Object temp), one instruction per temp, or a bulk form for two or more.
+    /// same release opcode as for a Property Set's staged Object temp), one
+    /// instruction per temp, or a bulk form for two or more.
     objects: Vec<i16>,
     /// A ByRef `Object` argument sourced from a specific-class-typed `As New`
     /// local: `(temp_off, class_sym, dest_off)` — the temp's FINAL value
@@ -377,7 +367,7 @@ struct ClassArgReleases {
 }
 
 /// Resolve and validate a class-member call's target, arguments and return
-/// type, gating every shape whose convention is not grounded.
+/// type, rejecting every shape whose convention is not implemented.
 fn resolve_class_call(
     ctx: &LowerCtx,
     base: NodeId,
@@ -415,7 +405,7 @@ fn is_plain_var_arg(ctx: &LowerCtx, expr_arena: &ExprArena, arg: NodeId, ty: &Vb
         && ctx.module.types.get(&arg.0) == Some(ty)
 }
 
-/// Gate the argument list of a class-member call against what is grounded.
+/// Gate the argument list of a class-member call to the implemented shapes.
 fn validate_class_call_args(
     ctx: &LowerCtx,
     params: &[(VbaType, bool)],
@@ -430,11 +420,11 @@ fn validate_class_call_args(
     if args.len() != params.len() {
         return Err(LowerError::UnsupportedNode);
     }
-    if params.iter().any(|(ty, by_val)| !class_method_param_is_grounded(ty, *by_val)) {
+    if params.iter().any(|(ty, by_val)| !class_method_param_is_supported(ty, *by_val)) {
         return Err(LowerError::UnsupportedNode);
     }
-    // TODO(not implemented): a Variant parameter is only grounded for a
-    // plain same-type variable source (see `class_method_param_is_grounded`'s
+    // TODO(not implemented): a Variant parameter is supported only for a
+    // plain same-type variable source (see `class_method_param_is_supported`'s
     // doc comment) — a literal/expression Variant argument's boxing
     // sequence is not implemented.
     for (&arg, (ty, _)) in args.iter().zip(params) {
@@ -467,7 +457,7 @@ fn push_class_arg(
     expr_arena: &ExprArena,
     arg: &ClassArg,
     releases: &mut ClassArgReleases,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let is_plain_var = is_plain_var_arg(ctx, expr_arena, arg.node, arg.ty);
     if is_plain_var && !arg.needs_staging {
@@ -490,12 +480,12 @@ fn push_class_arg(
     // debug assertion against `direct_bytes`. Every other source shape
     // (non-plain-variable, non-Object, or a literal/expression) goes through
     // `lower_expr_coerced` + `coerce_assign_value`.
-    let ported_object_bytes = if matches!(arg.ty, VbaType::Object) && arg.by_val && is_plain_var {
+    let coerced_object_bytes = if matches!(arg.ty, VbaType::Object) && arg.by_val && is_plain_var {
         coerced_byval_bytes(ctx, expr_arena, arg.node, arg.ty, "Object-ByVal")
     } else {
         None
     };
-    extend_checked(out, ported_object_bytes, direct_bytes, "Object-ByVal");
+    extend_checked(out, coerced_object_bytes, direct_bytes, "Object-ByVal");
 
     if !arg.needs_staging {
         // ByVal, non-addressable source, scalar type: push the computed
@@ -515,13 +505,13 @@ fn coerced_byval_bytes(
     arg: NodeId,
     ty: &VbaType,
     what: &str,
-) -> Option<Vec<u8>> {
+) -> Option<Code> {
     let mut scratch = NodeArena::new();
     match coerce_argument(ctx, arg, ty, true, 0x10, expr_arena, &mut scratch) {
         Ok(ArgCoerceOutcome::Value(node)) => {
             let mut emitter = Emitter::new(&scratch);
             emitter.emit_expr(node, 2);
-            Some(emitter.into_bytes())
+            Some(emitter.into_code())
         }
         other => {
             debug_assert!(
@@ -535,7 +525,7 @@ fn coerced_byval_bytes(
 
 /// Append `coerced` when present, asserting in debug builds that it equals
 /// `direct`; otherwise append `direct`.
-fn extend_checked(out: &mut Vec<u8>, coerced: Option<Vec<u8>>, direct: Vec<u8>, what: &str) {
+fn extend_checked(out: &mut Code, coerced: Option<Code>, direct: Code, what: &str) {
     match coerced {
         Some(bytes) => {
             debug_assert_eq!(
@@ -554,7 +544,7 @@ fn push_plain_var_arg(
     ctx: &LowerCtx,
     expr_arena: &ExprArena,
     arg: &ClassArg,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let off = arg_var_offset(ctx, arg.node).ok_or(LowerError::UnsupportedNode)?;
     if arg.by_val {
@@ -576,7 +566,7 @@ fn push_plain_var_byval(
     expr_arena: &ExprArena,
     arg: &ClassArg,
     off: i16,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) {
     let ty = arg.ty;
     let coerced = if matches!(ty, VbaType::Integer)
@@ -586,7 +576,7 @@ fn push_plain_var_byval(
     } else {
         None
     };
-    let mut direct_bytes = Vec::new();
+    let mut direct_bytes = Code::new();
     emit_sized_value_load(static_var_size(ty), off, &mut direct_bytes);
     extend_checked(out, coerced, direct_bytes, "ByVal");
 }
@@ -599,7 +589,7 @@ fn push_plain_var_byref(
     expr_arena: &ExprArena,
     arg: &ClassArg,
     off: i16,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) {
     let coerced_off = if argument_class(arg.ty, false) == Some(7) {
         let mut scratch = NodeArena::new();
@@ -628,10 +618,10 @@ fn push_plain_var_byref(
 /// An `Array` parameter's argument (always a plain array variable — VB6 has no
 /// array literals) stages the ARRAY VARIABLE'S OWN ADDRESS (`04 <src>`, the
 /// same `LdAddr` any ByRef argument's source uses) into its scratch temp via
-/// the generic scalar store (`0x59`, NOT a dedicated array opcode) — no
+/// the generic scalar store (`0x59`, not a dedicated array opcode) — no
 /// further push follows. ByVal is impossible to write (VB6 has no array
-/// literals) and is rejected via `class_method_param_is_grounded`.
-fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Vec<u8>) -> Result<(), LowerError> {
+/// literals) and is rejected via `class_method_param_is_supported`.
+fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Code) -> Result<(), LowerError> {
     let src_off = arg_var_offset(ctx, arg.node).ok_or(LowerError::UnsupportedNode)?;
     out.push(0x04);
     out.extend_from_slice(&src_off.to_le_bytes());
@@ -642,12 +632,12 @@ fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Vec<u8>) -> Result<(
     Ok(())
 }
 
-/// An `Object`-typed parameter whose argument is a SPECIFIC-class-typed
+/// An `Object`-typed parameter whose argument is a specific-class-typed
 /// `As New` local (`Dim y As New Class1`, passed where the parameter itself is
-/// declared plain `Object`) reads via the SAME lazy-fetch sequence already
-/// grounded for `Set o = otherObjLocal` (`plain_object_local`/
+/// declared plain `Object`) reads via the same lazy-fetch sequence as
+/// `Set o = otherObjLocal` (`plain_object_local`/
 /// `lower_set_plain_object_local`'s `NameRef` arm): `04 <src>` (LdAddr) then
-/// `56 <create-idx>` (construct-if-null, already-owned push) — NOT the
+/// `56 <create-idx>` (construct-if-null, already-owned push) — not the
 /// generic `lower_expr_coerced` pipeline, which has no notion of coercing a
 /// `UserDefined`-typed variable into an `Object`-tagged node and would error
 /// `UnsupportedType`. Returns whether the argument was of that shape (and so
@@ -657,35 +647,31 @@ fn push_lazy_object_arg(
     expr_arena: &ExprArena,
     arg: &ClassArg,
     releases: &mut ClassArgReleases,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> bool {
     let Some((src_class, src_off, true)) = plain_object_local(ctx, arg.node, expr_arena) else {
         return false;
     };
-    let idx = ctx.intern_class_const(ClassConstKind::Create, src_class);
     out.push(0x04);
     out.extend_from_slice(&src_off.to_le_bytes());
     out.push(0x56);
-    out.extend_from_slice(&idx.to_le_bytes());
+    out.push_constant(Constant::ClassDescriptor(src_class));
     let (arg_ctx, arg_idx) = arg.stage_slot.expect("Object args always need staging");
     let temp_off = ctx.class_member_slot(arg_ctx, arg_idx);
     if arg.by_val {
-        // The loaded value feeds the SAME `fd 9c` staging store as any other
-        // ByVal Object argument — only the VALUE computation differs, not the
+        // The loaded value feeds the same `fd 9c` staging store as any other
+        // ByVal Object argument — only the value computation differs, not the
         // consumer. Released afterward (`0x1a`, tracked in `objects`).
-        // Verified: `c8_obj_byval_param`.
         out.extend_from_slice(&[0xfd, 0x9c]);
         out.extend_from_slice(&temp_off.to_le_bytes());
         releases.objects.push(temp_off);
     } else {
-        // ByRef is a genuinely different shape: the lazy-fetched value is
-        // MOVE-STORED (`fc f8`, no AddRef — the same "steal" store already
-        // grounded for `Set o = otherObjLocal`) into the temp, and the temp's
-        // ADDRESS (not a staged value) is what's actually pushed as the
-        // argument — the callee can reassign through a ByRef parameter, so
-        // the temp's FINAL value must be written BACK into the source local
-        // after the call (`byref_writebacks`, emitted post-call) rather than
-        // simply released. Verified: `c8_obj_byref_param`.
+        // ByRef is a different shape: the lazy-fetched value is move-stored
+        // (`fc f8`, no AddRef — the same store as for `Set o = otherObjLocal`) into
+        // the temp, and the temp's address (not a staged value) is what is pushed as
+        // the argument. The callee can reassign through a ByRef parameter, so the
+        // temp's final value is written back into the source local after the call
+        // (`byref_writebacks`, emitted post-call) rather than simply released.
         out.extend_from_slice(&[0xfc, 0xf8]);
         out.extend_from_slice(&temp_off.to_le_bytes());
         out.push(0x04);
@@ -700,27 +686,23 @@ fn emit_arg_stage_store(
     ctx: &LowerCtx,
     arg: &ClassArg,
     releases: &mut ClassArgReleases,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) {
     let (arg_ctx, arg_idx) = arg.stage_slot.expect("needs_staging implies a stage slot");
     let temp_off = ctx.class_member_slot(arg_ctx, arg_idx);
     match arg.ty {
-        // NO release afterward — unlike the `As New`-class-typed-source
+        // No release afterward: unlike the `As New`-class-typed-source
         // lazy-fetch shape, a plain `Object`-typed variable's staged value
-        // needs no post-call cleanup. Verified:
-        // `e2e_class_method_arg_variable` (`o.TakeObj y`, `y As Object`).
+        // needs no post-call cleanup.
         VbaType::Object => {
             out.extend_from_slice(&[0xfd, 0x9c]);
             out.extend_from_slice(&temp_off.to_le_bytes());
         }
-        // A staged String argument uses the SAME copy-store-then-by-address
-        // convention already grounded for a Property Let's String staging
-        // (`lower_class_field_store`'s `is_string` branch): the value is
-        // COPY-STORED (`0x43`, properly owning/addref'ing the BSTR) into the
-        // temp, and the temp's OWN ADDRESS (`0x04`) is what's actually pushed
-        // as the argument — not a staged value like every other type. The
-        // temp is released after the call (`0x2f`). Verified:
-        // `c4_sub_2arg_mixed_call`.
+        // A staged String argument is copied into the temp the way a Property Let
+        // stages a String (`lower_class_field_store`'s `is_string` branch): the value
+        // is copy-stored (`0x43`, taking ownership of the BSTR) and the temp's own
+        // address (`0x04`) is what is pushed as the argument — not a staged value like
+        // every other type. The temp is released after the call (`0x2f`).
         VbaType::String => {
             out.push(0x43);
             out.extend_from_slice(&temp_off.to_le_bytes());
@@ -728,12 +710,10 @@ fn emit_arg_stage_store(
             out.extend_from_slice(&temp_off.to_le_bytes());
             releases.strings.push(temp_off);
         }
-        // A staged Double argument uses the SAME FPU-aware store already
-        // grounded for a Property Let's Double staging
-        // (`lower_class_field_store`'s `is_double` branch, `0xfd 0xc9`) — and,
-        // like that branch, pushes NO separate address afterward (unlike
-        // `String`'s explicit `0x04` follow-up push). Verified:
-        // `c6_nonlong_arg_and_return`.
+        // A staged Double argument uses the same floating-point store as a Property
+        // Let's Double staging (`lower_class_field_store`'s `is_double` branch,
+        // `0xfd 0xc9`) and, like that branch, pushes no separate address afterward
+        // (unlike `String`'s explicit `0x04` follow-up push).
         VbaType::Double => {
             out.extend_from_slice(&[0xfd, 0xc9]);
             out.extend_from_slice(&temp_off.to_le_bytes());
@@ -747,35 +727,29 @@ fn emit_arg_stage_store(
 
 /// Emit the vtable call itself: the object's address, the class create
 /// constant, the method slot, and the member-type-descriptor operand.
-fn emit_class_vtable_call(ctx: &LowerCtx, plan: &ClassCallPlan, out: &mut Vec<u8>) {
+fn emit_class_vtable_call(plan: &ClassCallPlan, out: &mut Code) {
     out.push(0x04);
     out.extend_from_slice(&(plan.obj_offset as u16).to_le_bytes());
     out.push(0x24);
-    out.extend_from_slice(
-        &ctx.intern_class_const(ClassConstKind::Create, plan.class_sym).to_le_bytes(),
-    );
+    out.push_constant(Constant::ClassDescriptor(plan.class_sym));
     out.push(0x0d);
     out.extend_from_slice(&plan.method_slot.to_le_bytes());
     // The second operand names the callee's interface.
-    out.extend_from_slice(&ctx.intern_interface(plan.class_sym).to_le_bytes());
+    out.push_constant(Constant::Interface(plan.class_sym));
 }
 
 /// A ByRef Object argument sourced from a specific-class-typed `As New`
-/// local writes the temp's (possibly callee-reassigned) final value BACK
+/// local writes the temp's (possibly callee-reassigned) final value back
 /// into the source local: `6c <temp>` (plain 4-byte load), `3d
-/// <type-idx>` (coerce/type-check to the source's declared class — the
-/// SAME opcode already grounded for `Set o = Nothing`'s typed-Nothing
-/// coercion, here reused for a typed re-check instead), `19 <dest>`
-/// (AddRef-store into the source local), then `1a <temp>` (release the
-/// temp) — a different release point from the ByVal case (after the
-/// write-back, not immediately after the call). Only a SINGLE such
-/// argument, `is_value = false`, is verified: 
-/// c8_obj_byref_param`.
+/// <type-idx>` (check against the source's declared class — the same opcode
+/// as for `Set o = Nothing`), `19 <dest>` (AddRef-store into the source
+/// local), then `1a <temp>` (release the temp) — a different release point
+/// from the ByVal case (after the write-back, not immediately after the call).
+/// Implemented for a single such argument in statement position.
 fn emit_object_byref_writebacks(
-    ctx: &LowerCtx,
     writebacks: &[(i16, u32, i16)],
     is_value: bool,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if writebacks.is_empty() {
         return Ok(());
@@ -787,9 +761,8 @@ fn emit_object_byref_writebacks(
     out.push(0x6c);
     out.extend_from_slice(&temp_off.to_le_bytes());
     // The cast names the argument's class, not the callee's.
-    let type_idx = ctx.intern_interface(class_sym);
     out.push(0x3d);
-    out.extend_from_slice(&type_idx.to_le_bytes());
+    out.push_constant(Constant::Interface(class_sym));
     out.push(0x19);
     out.extend_from_slice(&dest_off.to_le_bytes());
     out.push(0x1a);
@@ -798,19 +771,17 @@ fn emit_object_byref_writebacks(
 }
 
 /// Load a value-position call's result back from its result temp. The
-/// read-back opcode follows the same per-type split already grounded for a
-/// class-member Get (`ClassFieldRef::is_string`/`is_object`): `String` steals
-/// the temp's BSTR pointer (`0x3e`, no separate release — the temp is left
-/// zeroed) and `Object` reads a plain 4-byte pointer (`0x51`); every other
-/// grounded return type (`Long`'s `0x6c`, `Double`'s `0x6f`) uses the
-/// ordinary `RT_LOAD_BY_CTX`-style load. Verified: 
-/// c5_func_string`, `c5_func_object`, 
-/// c6_nonlong_arg_and_return`.
+/// read-back opcode follows the same per-type split as a class-member Get
+/// (`ClassFieldRef::is_string`/`is_object`): `String` steals the temp's BSTR
+/// pointer (`0x3e`, no separate release — the temp is left zeroed) and
+/// `Object` reads a plain 4-byte pointer (`0x51`); every other supported
+/// return type (`Long`'s `0x6c`, `Double`'s `0x6f`) uses the ordinary
+/// `RT_LOAD_BY_CTX`-style load.
 fn emit_class_result_load(
     ret_type: Option<&VbaType>,
     object_raw_load: bool,
     off: i16,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let load_op = match ret_type {
         Some(VbaType::String) => 0x3e,
@@ -833,17 +804,15 @@ fn emit_class_result_load(
 
 /// Release a set of scratch temps: nothing for an empty list, a single
 /// `0x2f <offset>` for exactly one, or one bulk `0x32 <byte-len> <offsets…>`
-/// for two or more — the same convention already grounded for multi-temp
-/// concat cleanup (`lower_concat`'s own release code). Verified for
-/// the class-method-call case: `c5_func_string`'s two-argument
-/// release.
-pub(super) fn emit_temp_release_list(temps: &[i16], out: &mut Vec<u8>) {
+/// for two or more — the same convention as multi-temp concat cleanup
+/// (`lower_concat`'s own release code).
+pub(super) fn emit_temp_release_list(temps: &[i16], out: &mut Code) {
     emit_release_list(temps, 0x2f, 0x32, out);
 }
 
 /// Emit a temp release: nothing for an empty list, `single_op <offset>` for
 /// exactly one temp, or `bulk_op <byte-len> <offsets…>` for two or more.
-fn emit_release_list(temps: &[i16], single_op: u8, bulk_op: u8, out: &mut Vec<u8>) {
+fn emit_release_list(temps: &[i16], single_op: u8, bulk_op: u8, out: &mut Code) {
     match temps.len() {
         0 => {}
         1 => {
@@ -862,11 +831,10 @@ fn emit_release_list(temps: &[i16], single_op: u8, bulk_op: u8, out: &mut Vec<u8
 
 /// Release a set of staged `Object` argument temps: nothing for an empty
 /// list, a single `0x1a <offset>` for exactly one, or one bulk `0x29
-/// <byte-len> <offsets…>` for two or more — a DIFFERENT opcode from
+/// <byte-len> <offsets…>` for two or more — a different opcode from
 /// `emit_temp_release_list`'s String-oriented `0x2f`/`0x32` (same operand
-/// shape, dedicated opcode). Verified: 
-/// c14_two_object_args_release`.
-pub(super) fn emit_object_temp_release_list(temps: &[i16], out: &mut Vec<u8>) {
+/// shape, dedicated opcode).
+pub(super) fn emit_object_temp_release_list(temps: &[i16], out: &mut Code) {
     emit_release_list(temps, 0x1a, 0x29, out);
 }
 
@@ -877,7 +845,7 @@ pub(super) fn emit_rtc_string_call(
     ctx: &LowerCtx,
     call_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(i16, Vec<i16>), LowerError> {
     let sig = match ctx.module.builtins.get(&call_id.0) {
         Some(BuiltinCall::RtcString { args }) => args.clone(),
@@ -896,7 +864,7 @@ pub(super) fn emit_rtc_string_call_at(
     call_id: NodeId,
     base: usize,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(i16, Vec<i16>), LowerError> {
     let sig = match ctx.module.builtins.get(&call_id.0) {
         Some(BuiltinCall::RtcString { args }) => args.clone(),
@@ -921,13 +889,13 @@ pub(super) fn emit_rtc_string_call_at(
     let base = ctx.string_rtc_base + base;
     let result_temp = ctx.local_slots[base + n_temps].frame_offset;
 
-    let mut pushes: Vec<Vec<u8>> = Vec::with_capacity(sig.len());
+    let mut pushes: Vec<Code> = Vec::with_capacity(sig.len());
     let mut arg_bytes: u16 = 0;
     let mut slot_k = 0usize;
     let mut arg_cursor = 0usize;
     let mut missing_temps: Vec<i16> = Vec::new();
     for mode in sig.iter() {
-        let mut p = Vec::new();
+        let mut p = Code::new();
         match mode {
             RtcArg::ByVal(ty) => {
                 let arg = arg_ids[arg_cursor];
@@ -938,7 +906,7 @@ pub(super) fn emit_rtc_string_call_at(
                 let root = coerce_assign_value(ctx, arg, root, coerce, &mut a);
                 let mut em = Emitter::new(&a);
                 em.emit_expr(root, 2);
-                p.extend(em.into_bytes());
+                p.append(&em.into_code());
                 arg_bytes += call_arg_bytes(ty);
             }
             RtcArg::Boxed => {
@@ -969,14 +937,16 @@ pub(super) fn emit_rtc_string_call_at(
         pushes.push(p);
     }
     for p in pushes.iter().rev() {
-        out.extend_from_slice(p);
+        out.append(p);
     }
     out.push(0x04);
     out.extend_from_slice(&result_temp.to_le_bytes());
-    let r = ctx.call_next.get();
-    ctx.call_next.set(r + 1);
+    let func = match expr_arena.get(call_id) {
+        ExprNode::Call { func, .. } => *func,
+        _ => return Err(LowerError::UnsupportedNode),
+    };
     out.push(0x0a);
-    out.extend_from_slice(&(r as u16).to_le_bytes());
+    out.push_constant(runtime_callee(expr_arena, func)?);
     out.extend_from_slice(&(arg_bytes + 4).to_le_bytes());
     let mut free = missing_temps;
     free.push(result_temp);
@@ -994,7 +964,7 @@ pub(super) fn materialize_owned_concat_operand(
     op: NodeId,
     runtime_base: Option<usize>,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
     runtime_owned: &mut Vec<i16>,
 ) -> Result<(), LowerError> {
     if let Some(base) = runtime_base {
@@ -1007,12 +977,9 @@ pub(super) fn materialize_owned_concat_operand(
     match expr_arena.get(op) {
         ExprNode::Literal { lit: AstLit::Str(s) } => {
             let temp = alloc_string_rtc_temp(ctx);
-            let r = ctx.call_next.get();
-            ctx.call_next.set(r + 1);
-            ctx.intern_string(s);
             out.push(0x3a);
             out.extend_from_slice(&temp.to_le_bytes());
-            out.extend_from_slice(&(r as u16).to_le_bytes());
+            out.push_constant(Constant::Str(s.to_string()));
             Ok(())
         }
         ExprNode::NameRef { .. }
@@ -1042,7 +1009,7 @@ pub(super) fn lower_owned_concat(
     tgt_off: i16,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let mut ops = Vec::new();
     flatten_concat(value_id, expr_arena, &mut ops);
@@ -1087,7 +1054,7 @@ pub(super) fn lower_owned_len(
     tgt_off: i16,
     len_node: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let args_id = match expr_arena.get(len_node) {
         ExprNode::Call { args, .. } => *args,
@@ -1117,7 +1084,7 @@ pub(super) fn lower_owned_compare(
     tgt_off: i16,
     node: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let (op, lhs, rhs) = match expr_arena.get(node) {
         ExprNode::BinOp { op, lhs, rhs } => (*op, *lhs, *rhs),

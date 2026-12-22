@@ -183,8 +183,8 @@ impl<'a> Emitter<'a> {
             size += 4;
         }
         let descriptor = *self.arena.get(NodeRef(n.w[4]));
-        let v = self.type_pool.extract_type_value2(descriptor.w[4]);
-        self.emit_opcode2(target as usize, v);
+        let v = Constant::Descriptor(descriptor.w[4]);
+        self.emit_opcode_constant(target as usize, v);
         self.emit_word2(size as u16);
     }
 
@@ -209,8 +209,8 @@ impl<'a> Emitter<'a> {
         if opc == 1 {
             self.emit_opcode2(target as usize, p.w[4] as u16);
         } else if opc == 0x6f {
-            let v = self.type_pool.extract_type_value2(p.w[4]);
-            self.emit_opcode2(target as usize, v);
+            let v = Constant::Descriptor(p.w[4]);
+            self.emit_opcode_constant(target as usize, v);
         }
     }
 
@@ -271,17 +271,17 @@ impl<'a> Emitter<'a> {
     /// Read the type-word operand a complex-binop sub-node contributes: the
     /// source type node (`p`) gives a literal type code (`0x01`), a pooled value
     /// (`0x11` indirect / `0x6f`), or the fallback value.
-    pub(super) fn complex_binop_type_word(&mut self, p: NodeRef, fallback: u32) -> u16 {
+    pub(super) fn complex_binop_type_word(&mut self, p: NodeRef, fallback: u32) -> Operand {
         let pn = *self.arena.get(p);
         let s9 = (pn.w[0] as u16 as i16) as i32;
         if s9 == 1 {
-            pn.w[4] as u16
+            Operand::Word(pn.w[4] as u16)
         } else if s9 == 0x11 {
-            self.type_pool.extract_type_value2(self.arena.get(NodeRef(pn.w[4])).w[4])
+            Operand::Constant(Constant::Descriptor(self.arena.get(NodeRef(pn.w[4])).w[4]))
         } else if s9 == 0x6f {
-            self.type_pool.extract_type_value2(pn.w[4])
+            Operand::Constant(Constant::Descriptor(pn.w[4]))
         } else {
-            fallback as u16
+            Operand::Word(fallback as u16)
         }
     }
 
@@ -306,7 +306,7 @@ impl<'a> Emitter<'a> {
             self.emit_expr(NodeRef(uvar6), 1);
             let opcode = ((flags & 0x8000) | 0x1c7_0000) >> 0xf;
             self.emit_opcode2(opcode as usize, uvar4);
-            self.emit_word2(uvar11);
+            self.emit_operand(uvar11);
             self.emit_word2(uvar3);
             self.emit_word2(uvar2);
             return;
@@ -332,7 +332,7 @@ impl<'a> Emitter<'a> {
         let opcode = if flags & 0x8000 != 0 { 0x43c } else { 0x43b };
         self.emit_opcode2(opcode, uvar3);
         self.emit_word2(uvar2);
-        self.emit_word2(word);
+        self.emit_operand(word);
     }
 
     /// Post-operation operand dispatch: walk `depth`
@@ -395,8 +395,7 @@ impl<'a> Emitter<'a> {
             if s == 1 {
                 self.emit_dword(en.w[4]);
             } else if s == 0x6f {
-                let v = self.type_pool.extract_type_value2(en.w[4]);
-                self.emit_word2(v);
+                self.stream.emit_constant(Constant::Descriptor(en.w[4]));
             }
             node = next;
             depth -= 1;
@@ -454,8 +453,7 @@ impl<'a> Emitter<'a> {
         }
         let byte5 = (n.w[1] >> 8) & 0xff;
         if byte5 & 0x80 == 0 {
-            let v = self.type_pool.extract_type_value2(n.w[7]);
-            self.emit_word2(v);
+            self.stream.emit_constant(Constant::Descriptor(n.w[7]));
         } else {
             self.emit_dword(n.w[7]);
         }

@@ -95,7 +95,7 @@ fn bind_name_finds_byval_param_emits_load() {
 #[test]
 fn bind_name_finds_byref_param_emits_byref_load() {
     // bind_name for a ByRef Long param → load opcode 0x80.
-    // 0x80 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x14. Verified. ✓
+    // 0x80 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x14.
     let mut binder = ProcBinder::new();
     binder.declare_param("p", 2, true).unwrap();
     let mut arena = NodeArena::new();
@@ -132,7 +132,7 @@ fn declare_global_and_resolve() {
 #[test]
 fn bind_name_finds_global_long_emits_global_load() {
     // bind_name for a module-level Long global → [0x94, 0x08, 0x00, 0x00, 0x00].
-    // 0x94 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x28. Verified. ✓
+    // 0x94 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x28.
     let mut binder = ProcBinder::new();
     binder.declare_global("g", 2).unwrap();
     let mut arena = NodeArena::new();

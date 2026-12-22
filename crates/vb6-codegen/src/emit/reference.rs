@@ -36,7 +36,7 @@ impl<'a> Emitter<'a> {
         } else {
             desc.kind = 0xb;
             desc.word6 = w8;
-            desc.word8 = self.type_pool.extract_type_value2(n.w[6]);
+            desc.constant = Some(n.w[6]);
         }
         if n.w[0] & 0xffff_0000 == 0x16_0000 {
             desc.flags1 |= 5;
@@ -84,7 +84,12 @@ impl<'a> Emitter<'a> {
         Self::map_operator_type(n_type, &mut n_op);
 
         let opcode_index = self.reference_opcode_index(desc, n_op, f_flags, n_type, opcode_base, operand_word);
-        self.emit_opcode2(opcode_index as usize, operand_word);
+        match desc.constant {
+            Some(value) if desc.kind == 5 => {
+                self.emit_opcode_constant(opcode_index as usize, Constant::Descriptor(value))
+            }
+            _ => self.emit_opcode2(opcode_index as usize, operand_word),
+        }
     }
 
     /// Emit the operator-reference kinds (8/9/0xb); returns whether the
@@ -111,7 +116,11 @@ impl<'a> Emitter<'a> {
             // the `+6` word.
             0xb => {
                 Self::map_operator_type(n_type, &mut n_op);
-                self.emit_opcode2(((n_op == 5) as i32 + 0x406) as usize, desc.word8);
+                let opcode = ((n_op == 5) as i32 + 0x406) as usize;
+                match desc.constant {
+                    Some(value) => self.emit_opcode_constant(opcode, Constant::Descriptor(value)),
+                    None => self.emit_opcode2(opcode, desc.word8),
+                }
                 self.emit_word2(desc.word6);
             }
             _ => return false,
@@ -554,14 +563,11 @@ impl<'a> Emitter<'a> {
             };
             self.emit_reference(&desc, 6, 0, 0);
         } else {
-            let word6 = if ctx_flag_c & 1 == 0 {
-                self.type_pool.extract_type_value2(type_value)
-            } else {
-                0xffff
-            };
+            let constant = (ctx_flag_c & 1 == 0).then_some(type_value);
             let desc = RefDescriptor {
                 kind: 5,
-                word6,
+                word6: if constant.is_some() { 0 } else { 0xffff },
+                constant,
                 ..RefDescriptor::default()
             };
             self.emit_reference(&desc, 6, 0, 0);
@@ -645,5 +651,6 @@ fn ref_descriptor_from_node(n: &RawNode) -> RefDescriptor {
         word6: (n.w[1] >> 16) as u16,
         word8: (n.w[2] & 0xffff) as u16,
         flags1: (n.w[1] & 0xff) as u8,
+        constant: None,
     }
 }

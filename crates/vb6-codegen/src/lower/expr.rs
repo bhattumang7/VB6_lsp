@@ -1,3 +1,4 @@
+use crate::constants::{Code, Constant};
 use super::*;
 use super::decl::*;
 use super::intrinsics::*;
@@ -53,10 +54,10 @@ pub(super) fn lower_expr_coerced(
 ) -> Result<NodeRef, LowerError> {
     match expr_arena.get(node_id) {
         ExprNode::Literal { lit } => {
-            // A string literal interns into the module string pool and emits
-            // `0x1b <pool index>` (synthetic node 0x79); other literals fold in place.
+            // A string literal pushes its constant-table entry (synthetic node
+            // 0x79); other literals fold in place.
             if let AstLit::Str(s) = lit {
-                return Ok(alloc_string_literal(ctx, s, arena));
+                return Ok(alloc_string_literal(s, arena));
             }
             lower_lit_coerced(lit, coerce_tag, arena)
         }
@@ -99,13 +100,18 @@ pub(super) fn lower_expr_coerced(
     }
 }
 
-/// Intern a string literal into the module string pool and allocate its push
-/// node. Each string-literal reference also consumes one per-procedure
-/// reference slot (the same counter a call's 2-byte operand reports).
-fn alloc_string_literal(ctx: &LowerCtx, s: &str, arena: &mut NodeArena) -> NodeRef {
-    let idx = ctx.intern_string(s);
-    ctx.call_next.set(ctx.call_next.get() + 1);
-    arena.alloc(NodeArena::node(0x79, 0x10, idx as u32, 0, 0, 0))
+/// Allocate the push node of a string literal.
+fn alloc_string_literal(s: &str, arena: &mut NodeArena) -> NodeRef {
+    let id = arena.alloc_constant(Constant::Str(s.to_string()));
+    arena.alloc(NodeArena::node(0x79, 0x10, id, 0, 0, 0))
+}
+
+/// The constant-table entry of the runtime function a call names.
+pub(super) fn runtime_callee(expr_arena: &ExprArena, func: NodeId) -> Result<Constant, LowerError> {
+    match expr_arena.get(func) {
+        ExprNode::NameRef { sym, suffix } => Ok(Constant::Runtime { name: *sym, suffix: *suffix }),
+        _ => Err(LowerError::UnsupportedNode),
+    }
 }
 
 /// A call expression used as an operand: a user Function call, `InStr`, or a
@@ -134,7 +140,7 @@ fn lower_call_expr(
     match ctx.module.builtins.get(&node_id.0) {
         Some(BuiltinCall::Convert(t)) => lower_convert_operand(ctx, t, arg, expr_arena, arena),
         Some(BuiltinCall::Unary(k)) => lower_unary_operand(ctx, node_id, *k, arg, expr_arena, arena),
-        Some(BuiltinCall::RtcNumeric { ret, .. }) => lower_rtc_numeric_operand(ctx, ret, arg, arena),
+        Some(BuiltinCall::RtcNumeric { ret, .. }) => lower_rtc_numeric_operand(ctx, ret, arg, runtime_callee(expr_arena, func)?, arena),
         // A String-returning runtime intrinsic is handled as an assignment
         // (it writes a result temp); using one as an expression operand is
         // not yet supported. `InStr` is handled by the dedicated-opcode path
@@ -155,9 +161,9 @@ fn lower_user_function_operand(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerError> {
-    let mut bytes = Vec::new();
+    let mut bytes = Code::new();
     lower_call(ctx, func, args_id, true, expr_arena, &mut bytes)?;
-    let off = arena.alloc_blob(&bytes);
+    let off = arena.alloc_code(&bytes);
     let ret = ctx
         .module
         .types
@@ -197,16 +203,16 @@ fn lower_instr_operand(
             return Err(LowerError::UnsupportedNode);
         }
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Code::new();
     match start {
-        Some(st) => bytes.extend(lower_expr_to_bytes_coerced(ctx, st, expr_arena, Some(8))?),
+        Some(st) => bytes.append(&lower_expr_to_bytes_coerced(ctx, st, expr_arena, Some(8))?),
         None => bytes.extend_from_slice(&[0xf5, 0x01, 0x00, 0x00, 0x00]),
     }
     bytes.extend(lower_expr_to_bytes(ctx, s1, expr_arena)?);
-    bytes.extend(lower_expr_to_bytes(ctx, s2, expr_arena)?);
+    bytes.append(&lower_expr_to_bytes(ctx, s2, expr_arena)?);
     bytes.extend_from_slice(&[0xf5, 0x00, 0x00, 0x00, 0x00]);
     bytes.extend_from_slice(&[0xfe, 0xfd]);
-    let off = arena.alloc_blob(&bytes);
+    let off = arena.alloc_code(&bytes);
     Ok(arena.alloc(NodeArena::node(0x7e, 8, off, bytes.len() as u32, 0, 0)))
 }
 
@@ -264,13 +270,14 @@ fn lower_unary_operand(
 
 /// Single-argument numeric-result runtime call (Asc/Sqr/Val): the argument is
 /// size-loaded, then a runtime call whose opcode follows the result type
-/// (Integer 0x0b, Double 0x0a) with the per-proc reference index and argument
-/// bytes. Result left on the stack (blob node 0x7e). The argument must be a
+/// (Integer 0x0b, Double 0x0a) with the function's constant-table index and the
+/// argument bytes. Result left on the stack (blob node 0x7e). The argument must be a
 /// local variable.
 fn lower_rtc_numeric_operand(
     ctx: &LowerCtx,
     ret: &VbaType,
     arg: NodeId,
+    callee: Constant,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerError> {
     let ret_tag = vba_type_to_node_tag(ret).ok_or(LowerError::UnsupportedType)?;
@@ -288,14 +295,12 @@ fn lower_rtc_numeric_operand(
     if matches!(arg_ty, VbaType::UserDefined(_) | VbaType::Array(_)) {
         return Err(LowerError::UnsupportedNode);
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Code::new();
     emit_sized_value_load(static_var_size(arg_ty), off, &mut bytes);
-    let r = ctx.call_next.get();
-    ctx.call_next.set(r + 1);
     bytes.push(opcode);
-    bytes.extend_from_slice(&(r as u16).to_le_bytes());
+    bytes.push_constant(callee);
     bytes.extend_from_slice(&call_arg_bytes(arg_ty).to_le_bytes());
-    let blob = arena.alloc_blob(&bytes);
+    let blob = arena.alloc_code(&bytes);
     Ok(arena.alloc(NodeArena::node(0x7e, ret_tag, blob, bytes.len() as u32, 0, 0)))
 }
 
@@ -351,12 +356,12 @@ pub(super) fn lower_lit_coerced(
 pub(super) fn lower_expr_to_node_bytes(
     ctx: &LowerCtx,
     node_id: NodeId,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
     let root = lower_name_ref(ctx, node_id, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 0);
-    Ok(emitter.into_bytes())
+    Ok(emitter.into_code())
 }
 
 pub(super) fn lower_name_ref(
@@ -385,9 +390,8 @@ pub(super) fn lower_name_ref(
 /// Fold a `Const` to its literal value at the use site (it has no storage).
 /// Integer-valued consts emit an integer literal node in the declared type.
 /// Non-integer consts (String/Double/etc.) fold the carried literal directly:
-/// a String interns into the pool, every other literal lowers in its own type.
+/// a String pushes its constant-table entry, every other literal lowers in its own type.
 fn fold_const_ref(
-    ctx: &LowerCtx,
     var: &BoundVar,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerError> {
@@ -397,7 +401,7 @@ fn fold_const_ref(
     }
     let lit = var.const_lit.as_ref().ok_or(LowerError::UnsupportedType)?;
     if let AstLit::Str(s) = lit {
-        return Ok(alloc_string_literal(ctx, s, arena));
+        return Ok(alloc_string_literal(s, arena));
     }
     lower_lit(lit, arena)
 }
@@ -411,7 +415,7 @@ fn lower_local_ref(
     // A `Const` is folded to its literal value at the use site (it has no
     // frame slot).
     if local.is_const {
-        return fold_const_ref(ctx, local, arena);
+        return fold_const_ref(local, arena);
     }
     // A Static local is read from the procedure's static block: synthetic
     // node 0x7b carries the module descriptor (low 16 of w[4]) and the
@@ -460,13 +464,11 @@ fn lower_module_var_ref(
     // site, exactly like a procedure-level `Const` — it has no real storage,
     // just a wasted (but harmless) global-frame slot from the generic
     // module-var allocation, which does not distinguish const from
-    // non-const declarations. Without this check, a module-level
-    // `Const` was silently treated as an ordinary global variable and
-    // read back through a bogus load — a real bug, not a hypothetical
-    // (verified wrong: `c21_module_const`).
+    // non-const declarations: a module-level `Const` has no storage and must not
+    // be read as a global variable.
     let mv = &ctx.module.module_vars[idx];
     if mv.is_const {
-        return fold_const_ref(ctx, mv, arena);
+        return fold_const_ref(mv, arena);
     }
     let ty = ctx.global_type(idx);
     let slot = &ctx.global_slots[idx];
@@ -645,24 +647,22 @@ pub(super) struct ClassFieldRef {
     pub frame_ctx: Option<usize>,
     /// `true` for a `String`-typed field/property — its Get-temp read-back
     /// uses a DIFFERENT mechanism than every other type: opcode `0x3e`
-    /// (steal: push the temp's BSTR pointer AND zero the temp slot, so no
+    /// (steal: push the temp's BSTR pointer and zero the temp slot, so no
     /// separate release is needed), not a plain `RT_LOAD_BY_CTX` load — and
     /// the assignment that consumes it must use the move-store `0x31`, not a
-    /// refcounted copy-store. Verified: `c1_get_string`.
+    /// refcounted copy-store.
     pub is_string: bool,
     /// `true` for an `Object`-typed field/property — its Get-temp read-back
     /// uses opcode `0x51` (a distinct plain 4-byte pointer read, NOT the
     /// `0x6c` `RT_LOAD_BY_CTX[0]` entry used to load an ordinary Object
     /// variable) and the assignment that consumes it is the refcounted
-    /// AddRef-store `0x19` (the same store already used for `Set o = New`/
-    /// `Set o = Nothing`), not a plain typed store. Verified:
-    /// `c1_get_object`.
+    /// AddRef-store `0x19` (the same store used for `Set o = New`/
+    /// `Set o = Nothing`), not a plain typed store.
     pub is_object: bool,
-    /// `true` for a `Double`-typed field/property — its Property-Let staging
-    /// uses the FPU-aware store `0xfd 0xc9` (pop the FPU-top Double, store it
-    /// at the temp offset with an overflow check) instead of the plain
-    /// top-of-eval-stack store `0x59` every other grounded type uses.
-    /// Verified: `c2_let_double`.
+    /// `true` for a `Double`-typed field/property: its Property-Let staging
+    /// uses the floating-point store `0xfd 0xc9` (pop the Double, store it at the
+    /// temp offset with an overflow check) instead of the plain
+    /// top-of-eval-stack store `0x59` every other supported type uses.
     pub is_double: bool,
     /// `true` for an explicit `Property Get`/`Let` member; `false` for a
     /// plain Public field. A property's Let call stages its argument into a
@@ -781,20 +781,20 @@ pub(super) fn lower_class_field_get(
     let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
     let temp_offset = ctx.class_member_slot(frame_ctx, 0);
 
-    let mut bytes = Vec::new();
+    let mut bytes = Code::new();
     bytes.push(0x04);
     bytes.extend_from_slice(&(temp_offset as u16).to_le_bytes());
     bytes.push(0x04);
     bytes.extend_from_slice(&(field.obj_offset as u16).to_le_bytes());
     bytes.push(0x24);
-    bytes.extend_from_slice(&ctx.intern_class_const(ClassConstKind::Create, field.class_sym).to_le_bytes());
+    bytes.push_constant(Constant::ClassDescriptor(field.class_sym));
     bytes.push(0x0d);
     bytes.extend_from_slice(&get_slot.to_le_bytes());
-    bytes.extend_from_slice(&ctx.intern_interface(field.class_sym).to_le_bytes());
+    bytes.push_constant(Constant::Interface(field.class_sym));
     bytes.push(load_opcode);
     bytes.extend_from_slice(&(temp_offset as u16).to_le_bytes());
 
-    let off = arena.alloc_blob(&bytes);
+    let off = arena.alloc_code(&bytes);
     Ok(arena.alloc(NodeArena::node(0x7e, type_tag, off, bytes.len() as u32, 0, 0)))
 }
 
@@ -812,7 +812,7 @@ pub(super) fn lower_class_field_store(
     bang: bool,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if bang {
         return Err(LowerError::UnsupportedNode);
@@ -826,19 +826,17 @@ pub(super) fn lower_class_field_store(
     let root = coerce_assign_value(ctx, value_id, root, Some(type_tag), &mut arena);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
-    out.extend(emitter.into_bytes());
+    out.append(&emitter.into_code());
 
     let staged_temp_offset = if field.is_property {
         let frame_ctx = field.frame_ctx.ok_or(LowerError::UnsupportedType)?;
         let temp_offset = ctx.class_member_slot(frame_ctx, 0);
         if field.is_string {
-            // A String Let argument is staged completely differently from
-            // every other grounded type: the pushed value is COPY-STORED
-            // (`0x43`, the same refcounted assign-store a plain `Dim s As
-            // String: s = v` would use) into the temp — properly owning/
-            // addref'ing the BSTR — and then the call passes the temp's
-            // ADDRESS (`0x04`), not a staged value. Verified:
-            // `c2_let_string`.
+            // A String Let argument is staged differently from every other supported
+            // type: the pushed value is copy-stored (`0x43`, the same refcounted
+            // assign-store as `Dim s As String: s = v`) into the temp, taking ownership
+            // of the BSTR, and then the call passes the temp's address (`0x04`), not a
+            // staged value.
             out.push(0x43);
             out.extend_from_slice(&(temp_offset as u16).to_le_bytes());
             out.push(0x04);
@@ -859,19 +857,17 @@ pub(super) fn lower_class_field_store(
     out.push(0x04);
     out.extend_from_slice(&(field.obj_offset as u16).to_le_bytes());
     out.push(0x24);
-    out.extend_from_slice(&ctx.intern_class_const(ClassConstKind::Create, field.class_sym).to_le_bytes());
+    out.push_constant(Constant::ClassDescriptor(field.class_sym));
     out.push(0x0d);
     out.extend_from_slice(&let_slot.to_le_bytes());
-    out.extend_from_slice(&ctx.intern_interface(field.class_sym).to_le_bytes());
+    out.push_constant(Constant::Interface(field.class_sym));
 
     if field.is_string {
         if let Some(temp_offset) = staged_temp_offset {
             // The temp copy staged above was only needed to pass the argument
             // by address; the callee makes its own copy, so the caller's
             // copy must be explicitly released afterward (the same `0x2f
-            // <offset>` single-temp-release opcode already used for
-            // concat-chain cleanup). Verified: 
-            // c2_let_string`.
+            // <offset>` single-temp-release opcode used for concat-chain cleanup).
             out.push(0x2f);
             out.extend_from_slice(&(temp_offset as u16).to_le_bytes());
         }
@@ -897,7 +893,7 @@ pub(super) fn lower_class_field_set(
     bang: bool,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if bang {
         return Err(LowerError::UnsupportedNode);
@@ -925,17 +921,16 @@ pub(super) fn lower_class_field_set(
     // construct-if-null) - not the generic `lower_expr_coerced` pipeline, which
     // cannot coerce a `UserDefined`-typed variable into an `Object`-tagged node.
     if let Some((src_class, src_off, true)) = plain_object_local(ctx, value_id, expr_arena) {
-        let idx = ctx.intern_class_const(ClassConstKind::Create, src_class);
         out.push(0x04);
         out.extend_from_slice(&src_off.to_le_bytes());
         out.push(0x56);
-        out.extend_from_slice(&idx.to_le_bytes());
+        out.push_constant(Constant::ClassDescriptor(src_class));
     } else {
         let mut arena = NodeArena::new();
         let root = lower_expr_coerced(ctx, value_id, expr_arena, &mut arena, field.type_tag)?;
         let mut emitter = Emitter::new(&arena);
         emitter.emit_expr(root, 2);
-        out.extend(emitter.into_bytes());
+        out.append(&emitter.into_code());
     }
 
     // A Property Set argument is unconditionally `Object`-typed (checked
@@ -949,18 +944,14 @@ pub(super) fn lower_class_field_set(
     out.push(0x04);
     out.extend_from_slice(&(field.obj_offset as u16).to_le_bytes());
     out.push(0x24);
-    out.extend_from_slice(&ctx.intern_class_const(ClassConstKind::Create, field.class_sym).to_le_bytes());
+    out.push_constant(Constant::ClassDescriptor(field.class_sym));
     out.push(0x0d);
     out.extend_from_slice(&set_slot.to_le_bytes());
-    out.extend_from_slice(&ctx.intern_interface(field.class_sym).to_le_bytes());
+    out.push_constant(Constant::Interface(field.class_sym));
 
-    // The staged temp holds an owned reference (`fd 9c` calls the refcounted
-    // `__vbaObjSet`), so unlike a plain pushed value it must be explicitly
-    // released after the vtable call returns — verified:
-    // `c3_property_set` shows a trailing `1a <temp offset>` the
-    // committed fixture had been missing (a fixture-case gap, not an
-    // emitter choice; c3_property_set's own source is byte-identical to this
-    // fixture's).
+    // The staged temp holds an owned reference (`fd 9c` takes one), so unlike a
+    // plain pushed value it must be released after the vtable call returns
+    // (`1a <temp offset>`).
     out.push(0x1a);
     out.extend_from_slice(&(temp_offset as u16).to_le_bytes());
     Ok(())
@@ -1129,9 +1120,9 @@ pub(super) fn coerce_operand(
     // operand (Integer / Long / Byte). A floating-point operand widened to a
     // wider float (e.g. Single -> Double) carries no conversion opcode — the
     // operation consumes the value directly. (The complete per-type-pair gate
-    // lives in the value-emitter; for the reachable widening cases — where the
-    // operand type is never wider than the operation type — this integer-source
-    // rule is exact and verified.)
+    // lives in the value-emitter; in the widening cases reached here the
+    // operand type is never wider than the operation type, so this
+    // integer-source rule is exact.)
     if !matches!(
         src_ty,
         VbaType::Integer | VbaType::Long | VbaType::Byte | VbaType::Boolean | VbaType::Currency

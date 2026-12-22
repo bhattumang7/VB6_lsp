@@ -27,7 +27,7 @@ fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
         .map(|name| (name.to_string(), ExternalClass { members: Vec::new() }))
         .collect();
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &visibility, &classes);
-    lower_module_with_classes(&module, &arena, 0x0008, &classes).map(|mut procs| procs.remove(0))
+    lower_module_with_classes(&module, &arena, 0x0008, &classes).map(|mut lowered| lowered.procs.remove(0).code)
 }
 
 fn hex(text: &str) -> Vec<u8> {

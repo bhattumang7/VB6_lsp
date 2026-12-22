@@ -66,7 +66,7 @@ impl<'a> Emitter<'a> {
             // operation type. Node type tag = target type; word[4] = the operand.
             0x78 => self.emit_coerce_node(n),
             // Synthetic string literal: push a pooled string constant by index.
-            0x79 => self.emit_opcode2(0x3bf, n.w[4] as u16),
+            0x79 => self.emit_opcode_constant(0x3bf, self.arena.constant(n.w[4])),
             // Synthetic Static-local load: read from the procedure's static block.
             0x7b => self.emit_static_load(n),
             // Synthetic explicit type-conversion intrinsic.
@@ -77,8 +77,8 @@ impl<'a> Emitter<'a> {
             // blob (result left on the stack) at blob offset word[4], length
             // word[5]. Emit the blob verbatim.
             0x7e => {
-                let bytes = self.arena.blob(n.w[4], n.w[5] as usize).to_vec();
-                self.stream.emit_bytes(&bytes);
+                let code = self.arena.blob(n.w[4], n.w[5] as usize);
+                self.stream.append(&code);
             }
             _ => return None,
         }
@@ -238,14 +238,14 @@ impl<'a> Emitter<'a> {
             0x63 => self.op_pooled_member(n),
             0x65 => Step::Done(self.emit_expr(n.lhs(), context)),
             0x66 => {
-                let v = self.type_pool.extract_type_value2(n.w[5]);
-                self.emit_opcode2(0x2f4, v);
+                let v = Constant::Descriptor(n.w[5]);
+                self.emit_opcode_constant(0x2f4, v);
                 DONE
             }
             0x67 => {
                 self.emit_expr(NodeRef(n.w[4]), 5);
-                let v = self.type_pool.extract_type_value2(n.w[5]);
-                self.emit_opcode2(0x2f5, v);
+                let v = Constant::Descriptor(n.w[5]);
+                self.emit_opcode_constant(0x2f5, v);
                 DONE
             }
             0x68 => self.op_member_ref_value(n, context),
@@ -476,8 +476,8 @@ impl<'a> Emitter<'a> {
         if node_hi == 0x160000 && child_op == 0x67 {
             self.emit_expr(NodeRef(cn.w[4]), 5);
             let opcode = if context == 6 { 0x2f7 } else { 0x2f6 };
-            let v = self.type_pool.extract_type_value2(cn.w[5]);
-            self.emit_opcode2(opcode, v);
+            let v = Constant::Descriptor(cn.w[5]);
+            self.emit_opcode_constant(opcode, v);
             return DONE;
         }
         if node_hi == 0xf0000 && child_hi == 0x170000 {
@@ -740,8 +740,8 @@ impl<'a> Emitter<'a> {
             p = self.node_at(NodeRef(p.w[4]));
         }
         let opcode = if n.w[1] & 0x8000 != 0 { 0x360 + 0xd1 } else { 0x360 };
-        let v = self.type_pool.extract_type_value2(p.w[4]);
-        self.emit_opcode2(opcode, v);
+        let v = Constant::Descriptor(p.w[4]);
+        self.emit_opcode_constant(opcode, v);
         DONE
     }
 
@@ -826,14 +826,14 @@ impl<'a> Emitter<'a> {
         if a.w[0] & 0xffff == 0x11 {
             a = self.node_at(NodeRef(a.w[4]));
         }
-        let type_value = self.type_pool.extract_type_value2(a.w[4]);
+        let type_value = a.w[4];
         let p6 = self.skip_dispatch_wrappers(NodeRef(w5.w[5]));
         if self.try_emit_dispatch_binding(n, op, p6, type_value) {
             return DONE;
         }
         let second = self.node_at(NodeRef(w5.w[5]));
         self.emit_typed_node(NodeRef(second.w[4]), 5);
-        self.emit_opcode2(0x42a, type_value);
+        self.emit_opcode_constant(0x42a, Constant::Descriptor(type_value));
         Step::Done(self.emit_validate_type_operation((n.w[0] as i32) >> 16, 0x17, 1))
     }
 
@@ -850,7 +850,7 @@ impl<'a> Emitter<'a> {
 
     /// Emit the dispatch-binding form when the unwrapped child is an object
     /// member whose binding is recognised; returns whether it was emitted.
-    fn try_emit_dispatch_binding(&mut self, n: &RawNode, op: i32, p6: NodeRef, type_value: u16) -> bool {
+    fn try_emit_dispatch_binding(&mut self, n: &RawNode, op: i32, p6: NodeRef, type_value: u32) -> bool {
         let p6n = self.node_at(p6);
         if (p6n.w[0] & 0xffff) != 0x60 || ((n.w[0] as i32) >> 16) != 2 {
             return false;
@@ -867,7 +867,7 @@ impl<'a> Emitter<'a> {
         // case 0x42 -> base 0x2ff; case 0x43 -> base 0x3f6.
         let opcode = if op == 0x43 { 0x3f6 } else { 0x2ff };
         self.emit_opcode2(opcode, size as u16);
-        self.emit_word2(type_value);
+        self.stream.emit_constant(Constant::Descriptor(type_value));
         true
     }
 
@@ -936,8 +936,8 @@ impl<'a> Emitter<'a> {
             let inner = self.node_at(NodeRef(n.w[5]));
             self.traverse_node_tree(NodeRef(inner.w[5]), 1);
             let p = self.node_at(NodeRef(inner.w[4]));
-            let typeval = self.type_pool.extract_type_value2(p.w[4]);
-            self.emit_opcode2(opcode as usize, typeval);
+            let typeval = Constant::Descriptor(p.w[4]);
+            self.emit_opcode_constant(opcode as usize, typeval);
         }
         DONE
     }
@@ -1061,8 +1061,8 @@ impl<'a> Emitter<'a> {
         self.emit_expr(NodeRef(n.w[4]), 1);
         let child = self.node_at(NodeRef(n.w[4]));
         let opcode = if child.w[0] & 0xffff_0000 != 0xf_0000 { 0x38d } else { 0x16f };
-        let v = self.type_pool.extract_type_value2(n.w[5]);
-        self.emit_opcode2(opcode, v);
+        let v = Constant::Descriptor(n.w[5]);
+        self.emit_opcode_constant(opcode, v);
         DONE
     }
 
@@ -1083,8 +1083,7 @@ impl<'a> Emitter<'a> {
             Self::member_ref_opcode(n.w[0] & 0xffff_0000, cn.w[0] & 0xffff_0000, context);
         self.emit_value2(value as usize);
         if needs_word {
-            let w = self.type_pool.extract_type_value2(n.w[5]);
-            self.emit_word2(w);
+            self.stream.emit_constant(Constant::Descriptor(n.w[5]));
         }
         DONE
     }

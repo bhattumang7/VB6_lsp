@@ -21,6 +21,20 @@ impl<'a> Emitter<'a> {
         self.stream.emit_word(operand);
     }
 
+    /// Emit the opcode byte(s) for `n_opc`, then the operand naming `constant`.
+    pub(super) fn emit_opcode_constant(&mut self, n_opc: usize, constant: Constant) {
+        self.emit_value2(n_opc);
+        self.stream.emit_constant(constant);
+    }
+
+    /// Emit a 2-byte operand.
+    pub(super) fn emit_operand(&mut self, operand: Operand) {
+        match operand {
+            Operand::Word(value) => self.emit_word2(value),
+            Operand::Constant(constant) => self.stream.emit_constant(constant),
+        }
+    }
+
     /// Emit a 4-byte little-endian value.
     pub(super) fn emit_dword(&mut self, value: u32) {
         self.stream.emit_bytes(&value.to_le_bytes());

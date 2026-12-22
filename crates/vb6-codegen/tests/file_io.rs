@@ -21,7 +21,7 @@ fn compile(source: &str) -> Result<Vec<u8>, LowerError> {
     let visibility = std::mem::take(&mut parser.decl_public);
     drop(parser);
     let module = bind(&ctx, &arena, &top, &spans, &visibility);
-    lower_module(&module, &arena, 0x0008).map(|mut procs| procs.remove(0))
+    lower_module(&module, &arena, 0x0008).map(|mut lowered| lowered.procs.remove(0).code)
 }
 
 /// The p-code of a `Sub` with the given declarations and statements.

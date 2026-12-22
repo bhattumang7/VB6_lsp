@@ -150,8 +150,9 @@ fn compile_module_bytes(src: &str, class_srcs: &[&str]) -> Vec<Vec<u8>> {
     let vis = std::mem::take(&mut parser.decl_public);
     drop(parser);
     let module = bind_with_classes(&ctx, &arena, &top, &spans, &vis, &known_classes);
-    lower_module_with_classes(&module, &arena, MODULE_DESC, &known_classes)
-        .unwrap_or_else(|e| panic!("lower_module failed: {e:?}"))
+    let lowered = lower_module_with_classes(&module, &arena, MODULE_DESC, &known_classes)
+        .unwrap_or_else(|e| panic!("lower_module failed: {e:?}"));
+    lowered.procs.into_iter().map(|p| p.code).collect()
 }
 
 fn hex_window(bytes: &[u8], center: usize, radius: usize) -> String {

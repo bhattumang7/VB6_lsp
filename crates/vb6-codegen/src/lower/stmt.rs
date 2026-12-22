@@ -1,3 +1,4 @@
+use crate::constants::Code;
 use super::*;
 use super::assign::*;
 use super::decl::*;
@@ -12,7 +13,7 @@ pub(super) fn lower_block(
     ctx: &LowerCtx,
     node_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     match expr_arena.get(node_id) {
         ExprNode::Block { stmts } => {
@@ -35,7 +36,7 @@ pub(super) fn lower_tracked_stmt(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let no_code = matches!(
         expr_arena.get(id),
@@ -78,7 +79,7 @@ pub(super) fn lower_stmt(
     ctx: &LowerCtx,
     node_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     match expr_arena.get(node_id) {
         ExprNode::Assign { target, value } => {
@@ -146,8 +147,8 @@ pub(super) fn lower_stmt(
         // `LSet`/`RSet target = value` (range-copy assignment): load the value, load
         // the target, then the justify opcode — LSet 0x47, RSet 0xfe 0x1e.
         ExprNode::RangeAssign { right_justify, target, value } => {
-            out.extend_from_slice(&lower_expr_to_bytes(ctx, *value, expr_arena)?);
-            out.extend_from_slice(&lower_expr_to_bytes(ctx, *target, expr_arena)?);
+            out.append(&lower_expr_to_bytes(ctx, *value, expr_arena)?);
+            out.append(&lower_expr_to_bytes(ctx, *target, expr_arena)?);
             if *right_justify {
                 out.extend_from_slice(&[0xfe, 0x1e]);
             } else {
@@ -185,7 +186,6 @@ pub(super) fn lower_stmt(
         // never reaches the `CallStmt`/`Call` arms. Passing the node itself
         // as the arg list (matching the bare-`Proc`-call convention just
         // above it) yields no arguments, since it is not an `ArgList`.
-        // Verified: `c10_bare_0arg_method_call`.
         ExprNode::MemberAccess { base, .. } if member_access_base_is_class(ctx.module, *base) => {
             let base = *base;
             lower_class_method_call(ctx, base, node_id, node_id, ClassCallMode::STATEMENT, expr_arena, out).map(|_| ())
@@ -208,7 +208,7 @@ pub(super) fn lower_stmt(
         // `Error number` — raise the given error: push the number (Long) then 0x45.
         ExprNode::ErrorStmt { expr } => {
             let expr_id = *expr;
-            out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, expr_id, expr_arena, Some(8))?);
+            out.append(&lower_expr_to_bytes_coerced(ctx, expr_id, expr_arena, Some(8))?);
             out.push(0x45);
             Ok(())
         }
@@ -224,17 +224,12 @@ pub(super) fn lower_stmt(
             Ok(())
         }
         ExprNode::FileIoStmt { .. } => lower_file_io(ctx, node_id, expr_arena, out),
-        // `Debug.Print`/`Debug.Assert`/any other `Debug.X` statement: the
-        // VB6 strips the ENTIRE construct at compile time —
-        // it emits ZERO p-code, not merely a no-op opcode — for BOTH native
-        // and p-code (`CompilationType=-1`) output alike. Verified:
-        // `c22_debug_print_stripped` (a `Debug.Print`-only body
-        // compiles to just the procedure terminator) and 
-        // c22_debug_assert_stripped` (a `Debug.Assert` + a second `Debug.
-        // Print`, both surrounding a real assignment, leave only the
-        // assignment's own bytes — neither Debug statement contributes
-        // anything, including their own argument expressions, even ones
-        // with side effects visible to the type system).
+        // `Debug.Print`/`Debug.Assert`/any other `Debug.X` statement:
+        // VB6 strips the entire construct at compile time —
+        // it emits no p-code, not even a no-op opcode — for both native
+        // and p-code (`CompilationType=-1`) output alike. Nothing is emitted for
+        // anything in it, including its argument expressions, even ones with
+        // side effects.
         ExprNode::DebugPrint { .. } | ExprNode::DebugAssert { .. } => Ok(()),
         _ => Err(LowerError::UnsupportedNode),
     }
@@ -242,7 +237,7 @@ pub(super) fn lower_stmt(
 
 /// Emit a 2-byte placeholder and record it for backpatching to `target`'s
 /// byte offset at procedure end.
-fn push_label_patch(ctx: &LowerCtx, out: &mut Vec<u8>, target: LabelRef) {
+fn push_label_patch(ctx: &LowerCtx, out: &mut Code, target: LabelRef) {
     let patch = out.len();
     out.extend_from_slice(&[0x00, 0x00]);
     ctx.goto_patches.borrow_mut().push((target, patch));
@@ -266,7 +261,7 @@ fn class_member_access_base(ctx: &LowerCtx, expr_arena: &ExprArena, id: NodeId) 
 /// `Exit For`/`Exit Do` = unconditional jump (0x1e) to the enclosing loop's end
 /// offset, backpatched when the loop finishes emitting; `Exit Sub`/`Exit
 /// Function` = the procedure-return opcode 0x14.
-fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Vec<u8>) -> Result<(), LowerError> {
+fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), LowerError> {
     match kind {
         ExitKind::For | ExitKind::Do => {
             let patch = emit_branch_placeholder(out, 0x1e);
@@ -294,7 +289,7 @@ fn lower_mid_assign(
     args: NodeId,
     value: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let arg_ids = match expr_arena.get(args) {
         ExprNode::ArgList { args } => args.clone(),
@@ -309,11 +304,11 @@ fn lower_mid_assign(
     };
     out.push(0x04);
     out.extend_from_slice(&s_off.to_le_bytes());
-    out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, arg_ids[1], expr_arena, Some(8))?);
+    out.append(&lower_expr_to_bytes_coerced(ctx, arg_ids[1], expr_arena, Some(8))?);
     if arg_ids.len() >= 3 {
-        out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, arg_ids[2], expr_arena, Some(8))?);
+        out.append(&lower_expr_to_bytes_coerced(ctx, arg_ids[2], expr_arena, Some(8))?);
     }
-    out.extend_from_slice(&lower_expr_to_bytes(ctx, value, expr_arena)?);
+    out.append(&lower_expr_to_bytes(ctx, value, expr_arena)?);
     // Character-oriented Mid/Mid$ use opcode 0x4f; the byte-oriented MidB
     // family uses the escaped opcode 0xfc 0xbe. The `$` spelling does not
     // change the opcode.
@@ -356,7 +351,7 @@ fn lower_redim(
     bounds: Option<NodeId>,
     preserve: bool,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let (local_idx, vartype, size) = redim_target(ctx, name)?;
     let arr_off = ctx.local_slots[local_idx].frame_offset;
@@ -387,25 +382,24 @@ fn lower_redim(
 }
 
 /// Push one `ReDim` dimension's bounds. A bare upper bound's lower bound
-/// defaults to 0, pushed explicitly EXCEPT for a `Preserve` that is this
-/// array's very first `ReDim` in the proc (`skip_zero_lower`; verified:
-/// `c20_redim_preserve_first_use`).
+/// defaults to 0, pushed explicitly except for a `Preserve` that is this
+/// array's very first `ReDim` in the proc (`skip_zero_lower`).
 fn lower_redim_dimension(
     ctx: &LowerCtx,
     dim: NodeId,
     skip_zero_lower: bool,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if let ExprNode::RangeTo { lo, hi } = expr_arena.get(dim) {
-        out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, *lo, expr_arena, Some(8))?);
-        out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, *hi, expr_arena, Some(8))?);
+        out.append(&lower_expr_to_bytes_coerced(ctx, *lo, expr_arena, Some(8))?);
+        out.append(&lower_expr_to_bytes_coerced(ctx, *hi, expr_arena, Some(8))?);
         return Ok(());
     }
     if !skip_zero_lower {
         out.extend_from_slice(&[0xf5, 0x00, 0x00, 0x00, 0x00]);
     }
-    out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, dim, expr_arena, Some(8))?);
+    out.append(&lower_expr_to_bytes_coerced(ctx, dim, expr_arena, Some(8))?);
     Ok(())
 }
 
@@ -413,7 +407,7 @@ fn lower_redim_dimension(
 /// `On Error GoTo 0` disables the handler: opcode 0x4b with the sentinel
 /// target 0xfffe. `On Error Resume Next` = opcode 0x4b with the sentinel target
 /// 0xffff (this statement makes the procedure need the line-number table).
-fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Vec<u8>) -> Result<(), LowerError> {
+fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<(), LowerError> {
     match kind {
         OnErrorKind::Goto(target) => {
             out.push(0x4b);
@@ -438,7 +432,7 @@ fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Vec<u8>) -> Resu
 /// `Resume` / `Resume Next` / `Resume label`: opcode 0xfd 0x0c + target.
 /// Retry (`Resume`) = sentinel 0xfffe; `Resume Next` = 0xffff; a label/line
 /// target is the (backpatched) byte offset.
-fn lower_resume(ctx: &LowerCtx, target: &ResumeTarget, out: &mut Vec<u8>) -> Result<(), LowerError> {
+fn lower_resume(ctx: &LowerCtx, target: &ResumeTarget, out: &mut Code) -> Result<(), LowerError> {
     out.extend_from_slice(&[0xfd, 0x0c]);
     match target {
         ResumeTarget::Retry => out.extend_from_slice(&0xfffe_u16.to_le_bytes()),
@@ -457,7 +451,7 @@ fn lower_call_stmt(
     callee: NodeId,
     args: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let (callee_ref, args_ref) = match expr_arena.get(callee) {
         ExprNode::Call { func, args: inner } => (*func, *inner),
@@ -478,7 +472,7 @@ fn lower_call_expr_stmt(
     func: NodeId,
     args: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if resolves_to_proc(ctx, func) {
         return lower_call(ctx, func, args, false, expr_arena, out);
@@ -494,7 +488,7 @@ fn lower_call_expr_stmt(
 /// `Erase var1[, var2...]`: for each array, LdAddr the array slot then the
 /// erase opcode. A dynamic array is freed (0x5a); a fixed array is
 /// reinitialized in place, which needs its type-descriptor offset — gated.
-fn lower_erase(ctx: &LowerCtx, vars: &[NodeId], out: &mut Vec<u8>) -> Result<(), LowerError> {
+fn lower_erase(ctx: &LowerCtx, vars: &[NodeId], out: &mut Code) -> Result<(), LowerError> {
     for &v in vars {
         let (arr_off, _elem, _dims) =
             array_local_info(ctx, v).ok_or(LowerError::UnsupportedNode)?;
@@ -526,7 +520,7 @@ fn lower_on_go(
     expr: NodeId,
     labels: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, expr, expr_arena, &mut arena)?;
@@ -534,7 +528,7 @@ fn lower_on_go(
     let root = coerce_operand(ctx, expr, root, Some(6), expr_arena, &mut arena);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
-    out.extend(emitter.into_bytes());
+    out.append(&emitter.into_code());
     out.push(0xfe);
     out.push(if is_gosub { 0x95 } else { 0x96 });
     out.extend_from_slice(&((labels.len() * 2) as u16).to_le_bytes());
@@ -555,16 +549,16 @@ pub(super) fn lower_expr_to_bytes(
     ctx: &LowerCtx,
     node_id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, node_id, expr_arena, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 0);
-    Ok(emitter.into_bytes())
+    Ok(emitter.into_code())
 }
 
 /// Emit a 2-byte LE placeholder at the current position; return the patch offset.
-pub(super) fn emit_branch_placeholder(out: &mut Vec<u8>, opcode: u8) -> usize {
+pub(super) fn emit_branch_placeholder(out: &mut Code, opcode: u8) -> usize {
     out.push(opcode);
     let patch = out.len();
     out.push(0x00);
@@ -573,19 +567,19 @@ pub(super) fn emit_branch_placeholder(out: &mut Vec<u8>, opcode: u8) -> usize {
 }
 
 /// Backpatch a 2-byte LE u16 at the given byte offset with the given value.
-pub(super) fn patch_u16(out: &mut [u8], patch: usize, value: u16) {
+pub(super) fn patch_u16(out: &mut Code, patch: usize, value: u16) {
     out[patch..patch + 2].copy_from_slice(&value.to_le_bytes());
 }
 
 /// Backpatch the 2-byte LE u16 at `patch` with the current end-of-output offset.
-pub(super) fn patch_to_here(out: &mut [u8], patch: usize) {
+pub(super) fn patch_to_here(out: &mut Code, patch: usize) {
     let here = out.len() as u16;
     patch_u16(out, patch, here);
 }
 
 /// `If cond Then then_body [Else else_body] End If`
 ///
-/// Opcode layout (verified):
+/// Opcode layout:
 ///   <cond bytes>
 ///   0x1c [2-byte LE absolute offset to else_body or end]   ; BranchFalse
 ///   <then_body bytes>
@@ -597,10 +591,10 @@ pub(super) fn lower_if(
     then_id: NodeId,
     else_id: Option<NodeId>,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let cond_bytes = lower_expr_to_bytes(ctx, cond_id, expr_arena)?;
-    out.extend_from_slice(&cond_bytes);
+    out.append(&cond_bytes);
 
     // BranchFalse — opcode 0x1c + 2-byte absolute target (patched below)
     let branch_false_patch = emit_branch_placeholder(out, 0x1c);
@@ -628,7 +622,7 @@ pub(super) fn lower_if(
 
 /// `While cond ... Wend`  and  `Do While cond ... Loop`
 ///
-/// Opcode layout (verified):
+/// Opcode layout:
 ///   [loop_start:]
 ///   <cond bytes>
 ///   0x1c [2-byte LE absolute offset to past loop]   ; BranchFalse
@@ -639,12 +633,12 @@ pub(super) fn lower_while(
     cond_id: NodeId,
     body_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let loop_start = out.len() as u16;
 
     let cond_bytes = lower_expr_to_bytes(ctx, cond_id, expr_arena)?;
-    out.extend_from_slice(&cond_bytes);
+    out.append(&cond_bytes);
 
     let branch_false_patch = emit_branch_placeholder(out, 0x1c);
 
@@ -662,7 +656,7 @@ pub(super) fn lower_while(
 
 /// `Do [While/Until cond] ... Loop [While/Until cond]`
 ///
-/// Opcode layout variants (verified):
+/// Opcode layout variants:
 ///
 ///   PreWhile:  [start:] cond BranchFalse[end] body Jump[start]
 ///   PreUntil:  [start:] cond BranchTrue[end]  body Jump[start]
@@ -691,7 +685,7 @@ pub(super) fn lower_negated_condition_bytes(
     ctx: &LowerCtx,
     cond_id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Option<Vec<u8>>, LowerError> {
+) -> Result<Option<Code>, LowerError> {
     if let ExprNode::BinOp { op, lhs, rhs } = expr_arena.get(cond_id) {
         if let Some(neg) = negate_comparison(*op) {
             let (lhs_id, rhs_id) = (*lhs, *rhs);
@@ -699,7 +693,7 @@ pub(super) fn lower_negated_condition_bytes(
             let root = lower_binop(ctx, cond_id, neg, lhs_id, rhs_id, expr_arena, &mut arena)?;
             let mut emitter = Emitter::new(&arena);
             emitter.emit_expr(root, 0);
-            return Ok(Some(emitter.into_bytes()));
+            return Ok(Some(emitter.into_code()));
         }
     }
     Ok(None)
@@ -711,7 +705,7 @@ pub(super) fn lower_do(
     cond_id: Option<NodeId>,
     body_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     // Open an Exit-Do patch scope; every `Exit Do` in the body is backpatched to
     // the loop-end offset (the byte just past the loop's back-branch).
@@ -731,7 +725,7 @@ pub(super) fn lower_do_inner(
     cond_id: Option<NodeId>,
     body_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     match kind {
         DoKind::PreWhile => {
@@ -747,7 +741,7 @@ pub(super) fn lower_do_inner(
             // comparison the negation folds into the compare opcode and the exit
             // branch is BranchFalse (0x1c) — byte-identical to PreWhile.
             if let Some(neg_bytes) = lower_negated_condition_bytes(ctx, cond, expr_arena)? {
-                out.extend_from_slice(&neg_bytes);
+                out.append(&neg_bytes);
                 let branch_false_patch = emit_branch_placeholder(out, 0x1c);
                 lower_block(ctx, body_id, expr_arena, out)?;
                 out.push(0x1e);
@@ -758,7 +752,7 @@ pub(super) fn lower_do_inner(
 
             // Non-comparison condition: exit when the condition is true.
             let cond_bytes = lower_expr_to_bytes(ctx, cond, expr_arena)?;
-            out.extend_from_slice(&cond_bytes);
+            out.append(&cond_bytes);
             let branch_true_patch = emit_branch_placeholder(out, 0x1d);
             lower_block(ctx, body_id, expr_arena, out)?;
             out.push(0x1e);
@@ -773,7 +767,7 @@ pub(super) fn lower_do_inner(
             lower_block(ctx, body_id, expr_arena, out)?;
 
             let cond_bytes = lower_expr_to_bytes(ctx, cond, expr_arena)?;
-            out.extend_from_slice(&cond_bytes);
+            out.append(&cond_bytes);
 
             // BranchTrue back to start — "Loop While" continues when true
             out.push(0x1d);
@@ -789,14 +783,14 @@ pub(super) fn lower_do_inner(
             // `Loop Until cond` = `Loop While Not cond`: negated comparison +
             // BranchTrue back to start (mirrors PostWhile).
             if let Some(neg_bytes) = lower_negated_condition_bytes(ctx, cond, expr_arena)? {
-                out.extend_from_slice(&neg_bytes);
+                out.append(&neg_bytes);
                 out.push(0x1d);
                 out.extend_from_slice(&loop_start.to_le_bytes());
                 return Ok(());
             }
 
             let cond_bytes = lower_expr_to_bytes(ctx, cond, expr_arena)?;
-            out.extend_from_slice(&cond_bytes);
+            out.append(&cond_bytes);
             // BranchFalse back to start — "Loop Until" continues when still false
             out.push(0x1c);
             out.extend_from_slice(&loop_start.to_le_bytes());
@@ -818,12 +812,12 @@ pub(super) fn lower_expr_to_bytes_coerced(
     node_id: NodeId,
     expr_arena: &ExprArena,
     coerce_tag: Option<u16>,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
     let root = lower_expr_coerced(ctx, node_id, expr_arena, &mut arena, coerce_tag)?;
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 0);
-    Ok(emitter.into_bytes())
+    Ok(emitter.into_code())
 }
 
 /// The child nodes of a `For` statement.
@@ -838,7 +832,7 @@ pub(super) struct ForParts {
 
 /// `For var = start To end [Step step] ... Next`
 ///
-/// Opcode layout (verified for Long counter, no-step):
+/// Opcode layout (shown for a Long counter, no step):
 ///   <start bytes>
 ///   0x04 [2-byte frame_var]              ; LdAddr: push address of counter var
 ///   <end bytes>
@@ -856,7 +850,7 @@ pub(super) fn lower_for(
     ctx: &LowerCtx,
     parts: &ForParts,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let ForParts { var_id, start_id, end_id, step_id, body_id } = *parts;
     // Resolve counter variable to its frame offset and type.
@@ -883,18 +877,18 @@ pub(super) fn lower_for(
     let has_step = step_id.is_some();
 
     // Emit start value (coerced to counter type).
-    out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, start_id, expr_arena, coerce_tag)?);
+    out.append(&lower_expr_to_bytes_coerced(ctx, start_id, expr_arena, coerce_tag)?);
 
     // LdAddr: push address of counter variable (opcode 0x04 + 2-byte frame offset).
     out.push(0x04);
     out.extend_from_slice(&frame_var.to_le_bytes());
 
     // Emit limit value (coerced to counter type).
-    out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, end_id, expr_arena, coerce_tag)?);
+    out.append(&lower_expr_to_bytes_coerced(ctx, end_id, expr_arena, coerce_tag)?);
 
     // If with-step: emit step value.
     if let Some(s_id) = step_id {
-        out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, s_id, expr_arena, coerce_tag)?);
+        out.append(&lower_expr_to_bytes_coerced(ctx, s_id, expr_arena, coerce_tag)?);
     }
 
     // ForInit: 2-byte opcode + 2-byte frame_hidden + 2-byte exit_offset placeholder.
@@ -945,7 +939,7 @@ pub(super) fn emit_clause_test(
     lctx: usize,
     temp_offset: i16,
     expr_arena: &ExprArena,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let mut arena = NodeArena::new();
     let temp_load = build_frame_load_node(&mut arena, 0x74, subj_tag, lctx, temp_offset);
     match expr_arena.get(clause_id) {
@@ -956,7 +950,7 @@ pub(super) fn emit_clause_test(
             em.emit_expr(temp_load, 0);
             em.emit_expr(lo_r, 0);
             em.emit_expr(hi_r, 0);
-            let mut bytes = em.into_bytes();
+            let mut bytes = em.into_code();
             bytes.push(0xfb); // range-test opcode (value-emitter index 0x86)
             bytes.push(0x86);
             Ok(bytes)
@@ -967,14 +961,14 @@ pub(super) fn emit_clause_test(
             let cmp = arena.alloc(NodeArena::node(opcode, 0, temp_load.0, rhs_r.0, 0, 0));
             let mut em = Emitter::new(&arena);
             em.emit_expr(cmp, 0);
-            Ok(em.into_bytes())
+            Ok(em.into_code())
         }
         _ => {
             let v = lower_expr_coerced(ctx, clause_id, expr_arena, &mut arena, Some(subj_tag))?;
             let eq = arena.alloc(NodeArena::node(0x26, 0, temp_load.0, v.0, 0, 0));
             let mut em = Emitter::new(&arena);
             em.emit_expr(eq, 0);
-            Ok(em.into_bytes())
+            Ok(em.into_code())
         }
     }
 }
@@ -988,7 +982,7 @@ pub(super) fn lower_select(
     subject_id: NodeId,
     cases: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let sel = ctx.select_next.get();
     ctx.select_next.set(sel + 1);
@@ -1009,7 +1003,7 @@ pub(super) fn lower_select(
         let mut emitter = Emitter::new(&arena);
         emitter.emit_expr(root, 0);
         emitter.emit_var_store(lctx, temp_offset);
-        out.extend_from_slice(&emitter.into_bytes());
+        out.append(&emitter.into_code());
     }
 
     let subject = SelectSubject { tag: subj_tag, lctx, temp_offset };
@@ -1045,7 +1039,7 @@ fn lower_select_case(
     subject: &SelectSubject,
     is_last: bool,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<Option<usize>, LowerError> {
     match expr_arena.get(case_id) {
         ExprNode::CaseBlock { test, body } => {
@@ -1089,17 +1083,17 @@ fn lower_case_clauses(
     clauses: &[NodeId],
     subject: &SelectSubject,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(Vec<usize>, usize), LowerError> {
     let mut body_patches = Vec::new();
     let last = clauses.len() - 1;
     for &clause in &clauses[..last] {
-        out.extend_from_slice(&emit_clause_test(
+        out.append(&emit_clause_test(
             ctx, clause, subject.tag, subject.lctx, subject.temp_offset, expr_arena,
         )?);
         body_patches.push(emit_branch_placeholder(out, 0x1d));
     }
-    out.extend_from_slice(&emit_clause_test(
+    out.append(&emit_clause_test(
         ctx, clauses[last], subject.tag, subject.lctx, subject.temp_offset, expr_arena,
     )?);
     let next_patch = emit_branch_placeholder(out, 0x1c);
@@ -1116,7 +1110,7 @@ pub(super) fn lower_array_store(
     args_id: NodeId,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let (arr_off, elem, dims) =
         array_local_info(ctx, func_id).ok_or(LowerError::UnsupportedNode)?;
@@ -1141,10 +1135,10 @@ pub(super) fn lower_array_store(
         out.push(0x04);
         out.extend_from_slice(&v_off.to_le_bytes());
     } else {
-        out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, value_id, expr_arena, Some(elem_tag))?);
+        out.append(&lower_expr_to_bytes_coerced(ctx, value_id, expr_arena, Some(elem_tag))?);
     }
     for &idx in &indices {
-        out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, idx, expr_arena, Some(8))?);
+        out.append(&lower_expr_to_bytes_coerced(ctx, idx, expr_arena, Some(8))?);
     }
     out.push(0x04);
     out.extend_from_slice(&arr_off.to_le_bytes());

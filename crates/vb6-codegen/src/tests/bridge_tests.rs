@@ -7,7 +7,7 @@ use vb6_sema::sema::VbaType;
 // ── Type mapping ─────────────────────────────────────────────────────────────
 
 #[test]
-fn type_ctx_maps_confirmed_types() {
+fn type_ctx_maps_the_scalar_types() {
     assert_eq!(type_ctx(&VbaType::Integer), Some(1));
     assert_eq!(type_ctx(&VbaType::Boolean), Some(1));
     assert_eq!(type_ctx(&VbaType::Byte), Some(1));
@@ -20,7 +20,7 @@ fn type_ctx_maps_confirmed_types() {
 }
 
 #[test]
-fn type_ctx_none_for_unconfirmed() {
+fn type_ctx_none_for_unsupported_types() {
     // Date is Double-backed (class 4); Variant is a 16-byte structure (class 10).
     assert_eq!(type_ctx(&VbaType::Date), Some(4));
     assert_eq!(type_ctx(&VbaType::Variant), Some(10));

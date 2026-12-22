@@ -35,8 +35,9 @@ fn compile_module(src: &str, module_desc: u16) -> Vec<Vec<u8>> {
     let vis = std::mem::take(&mut parser.decl_public);
     drop(parser);
     let module = bind(&ctx, &arena, &top, &spans, &vis);
-    vb6_codegen::lower_module(&module, &arena, module_desc)
-        .unwrap_or_else(|e| panic!("lower_module failed: {e:?}"))
+    let lowered = vb6_codegen::lower_module(&module, &arena, module_desc)
+        .unwrap_or_else(|e| panic!("lower_module failed: {e:?}"));
+    lowered.procs.into_iter().map(|p| p.code).collect()
 }
 
 #[test]

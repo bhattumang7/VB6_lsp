@@ -19,6 +19,8 @@
 //! Children are stored as [`NodeRef`] indices into a [`NodeArena`]; `NodeRef(0)`
 //! is the null reference (an absent child).
 
+use crate::constants::{Code, Constant};
+
 /// A reference to a node in a [`NodeArena`]. `NodeRef(0)` is null (absent child).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NodeRef(pub u32);
@@ -109,7 +111,9 @@ pub struct NodeArena {
     nodes: Vec<RawNode>,
     /// Backing bytes for string/data literals. A node references its bytes by a
     /// byte offset stored in `word[6]` plus a logical length in `word[5]`.
-    blobs: Vec<u8>,
+    blobs: Code,
+    /// Constants that synthetic nodes name by their index here.
+    constants: Vec<Constant>,
 }
 
 impl NodeArena {
@@ -117,7 +121,8 @@ impl NodeArena {
         // nodes[0] is the null sentinel; never returned by alloc.
         Self {
             nodes: vec![RawNode::default()],
-            blobs: Vec::new(),
+            blobs: Code::new(),
+            constants: Vec::new(),
         }
     }
 
@@ -129,10 +134,27 @@ impl NodeArena {
         off
     }
 
-    /// Read `len` bytes of literal data at byte `offset` in the blob store.
-    pub fn blob(&self, offset: u32, len: usize) -> &[u8] {
+    /// Append pre-built instructions to the blob store.
+    pub(crate) fn alloc_code(&mut self, code: &Code) -> u32 {
+        let off = self.blobs.len() as u32;
+        self.blobs.append(code);
+        off
+    }
+
+    /// Read `len` bytes of the blob store at byte `offset`.
+    pub(crate) fn blob(&self, offset: u32, len: usize) -> Code {
         let o = offset as usize;
-        &self.blobs[o..o + len]
+        self.blobs.slice(o..o + len)
+    }
+
+    /// Register a constant that a node names, returning the value the node carries.
+    pub(crate) fn alloc_constant(&mut self, constant: Constant) -> u32 {
+        self.constants.push(constant);
+        (self.constants.len() - 1) as u32
+    }
+
+    pub(crate) fn constant(&self, id: u32) -> Constant {
+        self.constants[id as usize].clone()
     }
 
     /// Allocate a node, returning its non-null reference.

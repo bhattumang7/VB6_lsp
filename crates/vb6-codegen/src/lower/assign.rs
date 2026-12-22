@@ -1,3 +1,4 @@
+use crate::constants::{Code, Constant};
 use super::*;
 use super::decl::*;
 use super::expr::*;
@@ -9,7 +10,7 @@ pub(super) fn lower_assign(
     target_id: NodeId,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     // Array element store: `a(i) = v` (target is a subscript `Call`).
     if let ExprNode::Call { func, args } = expr_arena.get(target_id) {
@@ -57,7 +58,7 @@ struct AssignSite<'a> {
 
 /// A special-case lowering: `Ok(true)` when it recognized the statement and
 /// emitted it, `Ok(false)` when the statement is not of its shape.
-type AssignHandler = fn(&AssignSite<'_>, &mut Vec<u8>) -> Result<bool, LowerError>;
+type AssignHandler = fn(&AssignSite<'_>, &mut Code) -> Result<bool, LowerError>;
 
 const ASSIGN_HANDLERS: [AssignHandler; 12] = [
     assign_rtc_string,
@@ -97,11 +98,11 @@ impl AssignSite<'_> {
 
 /// Emit a plain variable store into a local's frame slot with the given store
 /// context.
-fn emit_local_var_store(ctx: &LowerCtx, local_idx: usize, store_ctx: usize, out: &mut Vec<u8>) {
+fn emit_local_var_store(ctx: &LowerCtx, local_idx: usize, store_ctx: usize, out: &mut Code) {
     let arena = NodeArena::new();
     let mut em = Emitter::new(&arena);
     em.emit_var_store(store_ctx, ctx.local_slots[local_idx].frame_offset);
-    out.extend(em.into_bytes());
+    out.append(&em.into_code());
 }
 
 /// Release the staged String and Object argument temps of a class-method call
@@ -110,7 +111,7 @@ fn emit_local_var_store(ctx: &LowerCtx, local_idx: usize, store_ctx: usize, out:
 fn emit_pending_temp_releases(
     string_temps: &[i16],
     object_temps: &[i16],
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if !string_temps.is_empty() && !object_temps.is_empty() {
         return Err(LowerError::UnsupportedNode);
@@ -125,9 +126,9 @@ fn emit_pending_temp_releases(
 /// hidden 16-byte temp tagged with its VARTYPE (`04 <var> 4d <temp> <vt> 40`).
 /// A final hidden result temp is passed by address; after the runtime call (0x0a)
 /// the result is loaded (0x60), moved into the target (0x31), and the result temp
-/// freed (0x35). The runtime-call reference index and total argument-byte count
-/// follow the same convention as user calls.
-fn assign_rtc_string(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+/// freed (0x35). The runtime call's constant-table index and total argument-byte
+/// count follow the same convention as user calls.
+fn assign_rtc_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     if !matches!(ctx.module.builtins.get(&site.value_id.0), Some(BuiltinCall::RtcString { .. })) {
         return Ok(false);
@@ -148,7 +149,7 @@ fn assign_rtc_string(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Lower
 
 /// An owned-temp string concatenation (a `&` chain with a runtime-string operand)
 /// is lowered with the cleanup-aware concat opcode family.
-fn assign_owned_concat(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_owned_concat(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     if !is_owned_concat(ctx.module, site.value_id, site.expr_arena) {
         return Ok(false);
@@ -162,7 +163,7 @@ fn assign_owned_concat(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Low
 }
 
 /// `Len` of a runtime-string result (the release-aware Len form) into a Long.
-fn assign_owned_len(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_owned_len(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     if !is_owned_len(ctx.module, site.value_id, site.expr_arena) {
         return Ok(false);
@@ -179,7 +180,7 @@ fn assign_owned_len(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerE
 }
 
 /// A String comparison with a runtime-string operand into an Integer/Boolean.
-fn assign_owned_compare(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_owned_compare(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let cmp_value = unwrap_parens(site.value_id, site.expr_arena);
     if !is_owned_compare(ctx.module, cmp_value, site.expr_arena) {
@@ -198,7 +199,7 @@ fn assign_owned_compare(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Lo
 
 /// Static local target: the value is pushed, then stored into the procedure's
 /// static block (0x5f-addressed) rather than the frame.
-fn assign_static_local(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let Some(local_idx) = site.local_idx() else {
         return Ok(false);
@@ -215,7 +216,7 @@ fn assign_static_local(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Low
     let root = coerce_assign_value(ctx, site.value_id, root, coerce_tag, &mut arena);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
-    out.extend(emitter.into_bytes());
+    out.append(&emitter.into_code());
     emit_static_access(ctx, out, &store_op, off);
     Ok(true)
 }
@@ -223,7 +224,7 @@ fn assign_static_local(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Low
 /// Fixed-length-string source: `s = fx` where `fx` is `As String * n` reads the
 /// fixed buffer length-aware (LdAddr `fx` + 0x33<len>) and moves the resulting
 /// BSTR temp into the target (0x31). The source isn't a plain BSTR-pointer load.
-fn assign_fixed_string_source(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_fixed_string_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     if !matches!(site.expr_arena.get(site.value_id), ExprNode::NameRef { .. }) {
         return Ok(false);
@@ -252,7 +253,7 @@ fn assign_fixed_string_source(site: &AssignSite, out: &mut Vec<u8>) -> Result<bo
 
 /// Variant target: the RHS is converted into a hidden 16-byte Variant temp,
 /// then variant-stored (0xfc 0xf6 = value-emitter index 0x1f6) into the target.
-fn assign_variant_target(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     if !matches!(ctx.module.types.get(&site.target_id.0), Some(VbaType::Variant)) {
         return Ok(false);
@@ -274,7 +275,7 @@ fn emit_variant_temp_init(
     value_id: NodeId,
     temp_off: i16,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     match expr_arena.get(value_id) {
         // Integer literal: init the temp from the inline literal (0x28 index
@@ -289,7 +290,7 @@ fn emit_variant_temp_init(
         ExprNode::NameRef { .. }
             if matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Long)) =>
         {
-            out.extend_from_slice(&lower_expr_to_bytes(ctx, value_id, expr_arena)?);
+            out.append(&lower_expr_to_bytes(ctx, value_id, expr_arena)?);
             out.push(0xfd);
             out.push(0x69);
             out.extend_from_slice(&temp_off.to_le_bytes());
@@ -310,7 +311,7 @@ fn emit_variant_temp_init(
 
 /// Variant source into a non-Variant scalar target: a Variant is read by
 /// address (0x04), converted to the target type, then stored.
-fn assign_variant_source(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let value_id = site.value_id;
     if !matches!(site.expr_arena.get(value_id), ExprNode::NameRef { .. })
@@ -333,7 +334,7 @@ fn assign_variant_source(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, L
     // Variant (tag 0xf) → target conversion, then the plain target store.
     em.emit_conversion(target_tag as i32, 0xf);
     em.emit_var_store(store_ctx, store_off);
-    out.extend(em.into_bytes());
+    out.append(&em.into_code());
     Ok(true)
 }
 
@@ -344,7 +345,7 @@ fn assign_variant_source(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, L
 /// requires `Set r = o.Method(...)` for an Object result) — that shape is
 /// handled by `lower_set_assign`/`lower_set_from_class_method_call`
 /// instead, so it's excluded here rather than guessed.
-fn assign_class_method_result(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_class_method_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let expr_arena = site.expr_arena;
     let ExprNode::Call { func, args } = expr_arena.get(site.value_id) else {
@@ -376,26 +377,23 @@ fn assign_class_method_result(site: &AssignSite, out: &mut Vec<u8>) -> Result<bo
     // steal-load (see `lower_class_method_call`) — it must be
     // consumed with the move-store (ctx 9), the same rule
     // used for a class-member Get returning
-    // String (`value_is_class_get_string` below); see
-    // `c5_func_string`.
+    // String (`value_is_class_get_string` below).
     let sctx = if matches!(target_ty, VbaType::String) {
         9
     } else {
         load_store_ctx(&target_ty).ok_or(LowerError::UnsupportedType)?
     };
     emit_local_var_store(ctx, local_idx, sctx, out);
-    // The staged String/Object argument temps' release comes
-    // AFTER the target store — see `lower_class_method_call`'s
-    // own doc comment on its returned temps. Verified:
-    // `c5_func_string` (String), 
-    // c15_func_with_obj_arg_release` (Object).
+    // The staged String/Object argument temps' release comes after the target
+    // store — see `lower_class_method_call`'s own doc comment on its returned
+    // temps.
     emit_pending_temp_releases(&pending_releases, &pending_object_releases, out)?;
     Ok(true)
 }
 
 /// Function call as the RHS: `r = F(args)` — emit the result-producing call
 /// (0x5e, result left on the stack), then store the result into the target.
-fn assign_proc_result(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let ExprNode::Call { func, args } = site.expr_arena.get(site.value_id) else {
         return Ok(false);
@@ -413,7 +411,7 @@ fn assign_proc_result(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Lowe
 /// Array element load as the RHS: `r = a(i)` — push the Long index, LdAddr the
 /// array descriptor, the element-load opcode (0x9e for Long), then store to the
 /// target.
-fn assign_array_element(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_array_element(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let ExprNode::Call { func, args } = site.expr_arena.get(site.value_id) else {
         return Ok(false);
@@ -427,7 +425,7 @@ fn assign_array_element(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Lo
         VbaType::Integer => 0x9d,
         _ => return Err(LowerError::UnsupportedNode),
     };
-    out.extend_from_slice(&lower_expr_to_bytes_coerced(ctx, idx, site.expr_arena, Some(8))?);
+    out.append(&lower_expr_to_bytes_coerced(ctx, idx, site.expr_arena, Some(8))?);
     out.push(0x04);
     out.extend_from_slice(&arr_off.to_le_bytes());
     out.push(load_op);
@@ -442,7 +440,7 @@ fn assign_array_element(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Lo
 /// each further operand materialize the running result to a hidden temp
 /// (store-keep 0x23) and concat. The final result is moved into the target
 /// (0x31); the intermediate temps are then freed (0x2f) for BSTR cleanup.
-fn assign_concat_chain(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, LowerError> {
+fn assign_concat_chain(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let is_string_cat = matches!(ctx.module.types.get(&site.target_id.0), Some(VbaType::String))
         && matches!(
@@ -471,7 +469,7 @@ pub(super) fn emit_concat_operands(
     ctx: &LowerCtx,
     ops: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<Vec<i16>, LowerError> {
     let mut temps: Vec<i16> = Vec::new();
     for (i, &op) in ops.iter().enumerate() {
@@ -491,7 +489,7 @@ pub(super) fn emit_concat_operands(
 
 /// The generic scalar assignment: the value is lowered coerced to the target's
 /// type and stored into the target's local, parameter or module-variable slot.
-fn lower_plain_assign(site: &AssignSite, out: &mut Vec<u8>) -> Result<(), LowerError> {
+fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerError> {
     let ctx = site.ctx;
     let (value_id, expr_arena) = (site.value_id, site.expr_arena);
     let coerce_tag = match site.resolution {
@@ -518,7 +516,7 @@ fn lower_plain_assign(site: &AssignSite, out: &mut Vec<u8>) -> Result<(), LowerE
     // 0xfa, Single push 0xf9); context 0 would fall to the untyped push (0xf6/0xf5).
     emitter.emit_expr(value_root, 2);
     emit_target_store(site, &mut emitter, value_is_fresh_string)?;
-    out.extend(emitter.into_bytes());
+    out.append(&emitter.into_code());
     Ok(())
 }
 
@@ -599,7 +597,7 @@ pub(super) fn lower_set_assign(
     target_id: NodeId,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if let ExprNode::MemberAccess { base, bang, .. } = expr_arena.get(target_id) {
         let (base, bang) = (*base, *bang);
@@ -611,9 +609,9 @@ pub(super) fn lower_set_assign(
         return lower_set_plain_object_local(ctx, target_class, dest_off, value_id, expr_arena, out);
     }
     // `Set x = o.P` where `x` is declared a plain `Object` (not a specific
-    // class type) — only the class-member-Get value shape is grounded for
+    // class type): only the class-member-Get value shape is implemented for
     // this target kind (see `lower_set_from_class_get`); every other RHS
-    // shape against an `Object`-typed target is ungrounded and gated there.
+    // shape against an `Object`-typed target is rejected there.
     if let Some(dest_off) = object_typed_local(ctx, target_id, expr_arena) {
         return lower_set_from_class_get(ctx, dest_off, value_id, expr_arena, out);
     }
@@ -663,7 +661,7 @@ pub(super) fn lower_set_plain_object_local(
     dest_off: i16,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     match expr_arena.get(value_id) {
         ExprNode::New { type_spec } => {
@@ -673,10 +671,9 @@ pub(super) fn lower_set_plain_object_local(
             if *name != target_class {
                 return Err(LowerError::UnsupportedType);
             }
-            let idx = ctx.intern_class_const(ClassConstKind::Create, target_class);
             out.push(0xfd);
             out.push(0xf4);
-            out.extend_from_slice(&idx.to_le_bytes());
+            out.push_constant(Constant::ClassDescriptor(target_class));
             out.push(0x19);
             out.extend_from_slice(&(dest_off as u16).to_le_bytes());
             Ok(())
@@ -686,11 +683,10 @@ pub(super) fn lower_set_plain_object_local(
             // <type-idx>` (the typed-value coercion opcode — pops the 0,
             // reads the class's type-descriptor const-table entry, pushes a
             // typed-Nothing value) then the AddRef-store.
-            let idx = ctx.intern_interface(target_class);
             out.push(0xfc);
             out.push(0x63);
             out.push(0x3d);
-            out.extend_from_slice(&idx.to_le_bytes());
+            out.push_constant(Constant::Interface(target_class));
             out.push(0x19);
             out.extend_from_slice(&(dest_off as u16).to_le_bytes());
             Ok(())
@@ -703,11 +699,10 @@ pub(super) fn lower_set_plain_object_local(
             if !src_is_new || src_class != target_class {
                 return Err(LowerError::UnsupportedType);
             }
-            let idx = ctx.intern_class_const(ClassConstKind::Create, src_class);
             out.push(0x04);
             out.extend_from_slice(&(src_off as u16).to_le_bytes());
             out.push(0x56);
-            out.extend_from_slice(&idx.to_le_bytes());
+            out.push_constant(Constant::ClassDescriptor(src_class));
             out.push(0xfc);
             out.push(0xf8);
             out.extend_from_slice(&(dest_off as u16).to_le_bytes());
@@ -748,12 +743,12 @@ fn class_object_method_call(
     (member_access_base_is_class(ctx.module, *base) && ret_is_object).then_some((*base, *func, *args))
 }
 
-/// `Set dest = o.P` where `dest` is a SPECIFIC-class-typed local (`Dim x As
+/// `Set dest = o.P` where `dest` is a specific-class-typed local (`Dim x As
 /// Class1`, not plain `Object`) and `o.P` is an Object-returning class-member
-/// Get. A DIFFERENT byte sequence from the plain-`Object`-typed-target case
-/// (`lower_set_from_class_get`, `c1_get_object`'s direct `0x51`
-/// read + `0x19` store, no coercion) — assigning into a specific class needs
-/// an explicit type coercion/check first: the Get's result is read back with
+/// Get. A different byte sequence from the plain-`Object`-typed-target case
+/// (`lower_set_from_class_get`: direct `0x51` read + `0x19` store, no
+/// coercion) — assigning into a specific class needs an explicit type check
+/// first: the Get's result is read back with
 /// a PLAIN generic load (`0x6c`, not `0x51`) into a temp, then `0x3d
 /// <type-idx>` coerces/verifies it against the TARGET's class, THEN the
 /// AddRef-store (`0x19`) and a release (`0x1a`) — the same four-opcode tail
@@ -767,20 +762,19 @@ fn lower_set_class_get_to_specific_class_target(
     dest_off: i16,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     // `Set x = o.Method()` (a Call, not a bare Get) against the same
-    // SPECIFIC-class-typed target kind — byte-IDENTICAL to the bare-Get case
-    // below (same `0x6c`/`0x3d`/`0x19`/`0x1a` tail after the call), proving
-    // this Set-target convention depends only on the TARGET's type, not on
-    // whether the source is a Get or a method call. Verified:
-    // `c13_set_call_to_specific_class_target`.
+    // specific-class-typed target kind — byte-identical to the bare-Get case
+    // below (same `0x6c`/`0x3d`/`0x19`/`0x1a` tail after the call), so this
+    // Set-target convention depends only on the target's type, not on whether
+    // the source is a Get or a method call.
     if let Some((base, func, args)) = class_object_method_call(ctx, value_id, expr_arena) {
         let (pending_releases, pending_object_releases, result_temp) =
             lower_class_method_call(ctx, base, func, args, ClassCallMode::VALUE_RAW_LOAD, expr_arena, out)?;
         let temp_off = result_temp.expect("is_value implies a result temp");
         out.push(0x3d);
-        out.extend_from_slice(&ctx.intern_interface(target_class).to_le_bytes());
+        out.push_constant(Constant::Interface(target_class));
         out.push(0x19);
         out.extend_from_slice(&(dest_off as u16).to_le_bytes());
         out.push(0x1a);
@@ -807,14 +801,14 @@ fn lower_set_class_get_to_specific_class_target(
     out.push(0x04);
     out.extend_from_slice(&(field.obj_offset as u16).to_le_bytes());
     out.push(0x24);
-    out.extend_from_slice(&ctx.intern_class_const(ClassConstKind::Create, field.class_sym).to_le_bytes());
+    out.push_constant(Constant::ClassDescriptor(field.class_sym));
     out.push(0x0d);
     out.extend_from_slice(&get_slot.to_le_bytes());
-    out.extend_from_slice(&ctx.intern_interface(field.class_sym).to_le_bytes());
+    out.push_constant(Constant::Interface(field.class_sym));
     out.push(0x6c);
     out.extend_from_slice(&temp_off.to_le_bytes());
     out.push(0x3d);
-    out.extend_from_slice(&ctx.intern_interface(target_class).to_le_bytes());
+    out.push_constant(Constant::Interface(target_class));
     out.push(0x19);
     out.extend_from_slice(&(dest_off as u16).to_le_bytes());
     out.push(0x1a);
@@ -829,20 +823,19 @@ fn lower_set_class_get_to_specific_class_target(
 /// same store used for `Set o = New`/`Set o = Nothing`
 /// (`lower_set_plain_object_local`). Shared by both a class-typed and a
 /// plain `Object`-typed `dest` local — the store itself doesn't distinguish
-/// them. Verified: `c1_get_object`.
+/// them.
 ///
 /// Also handles `Set dest = o.Method(args)`, an Object-returning class
-/// method CALL (not a bare Get) — `lower_class_method_call` (`is_value =
+/// method call (not a bare Get): `lower_class_method_call` (`is_value =
 /// true`) already reads the result temp back via the same `0x51` opcode
 /// (see its own doc comment), so only the trailing AddRef-store needs
-/// adding here, same as the Get case. Verified (recaptured this
-/// session, HIGH confidence): `c5_func_object`.
+/// adding here, same as the Get case.
 fn lower_set_from_class_get(
     ctx: &LowerCtx,
     dest_off: i16,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     // `module.types` has no entry for a `Call` node (the binder never
     // records one) — the method's return type comes from the resolved
@@ -868,7 +861,7 @@ fn lower_set_from_class_get(
     let value_root = lower_class_field_get(ctx, base, value_id, bang, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(value_root, 2);
-    out.extend(emitter.into_bytes());
+    out.append(&emitter.into_code());
     out.push(0x19);
     out.extend_from_slice(&(dest_off as u16).to_le_bytes());
     Ok(())
@@ -886,7 +879,7 @@ fn lower_udt_field_store(
     bang: bool,
     value_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if bang {
         return Err(LowerError::UnsupportedNode);
@@ -918,6 +911,6 @@ fn lower_udt_field_store(
 
     let mut emitter = Emitter::new(&arena).with_symbol_context(field.sym);
     emitter.emit_expr(node, 0);
-    out.extend(emitter.into_bytes());
+    out.append(&emitter.into_code());
     Ok(())
 }

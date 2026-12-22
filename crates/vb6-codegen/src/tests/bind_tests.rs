@@ -488,7 +488,7 @@ fn global_frame_resolve() {
 #[test]
 fn global_make_load_node_long_emits_global_opcode() {
     // `Public g As Long` → make_load_node → emit_global_load → [0x94, 0x08, 0x00, 0x00, 0x00].
-    // 0x94 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x28. Verified. ✓
+    // 0x94 = RT_LOAD_BY_CTX[Long=2] (0x6c) + 0x28.
     let mut f = GlobalFrame::new(0x0008);
     f.declare_global("g", 2).unwrap(); // Long at field_offset 0
     assert_eq!(global_load_bytes(&f, "g"), &[0x94, 0x08, 0x00, 0x00, 0x00]);
@@ -497,7 +497,7 @@ fn global_make_load_node_long_emits_global_opcode() {
 #[test]
 fn global_make_load_node_second_long_at_field_4() {
     // `Public a As Long : Public b As Long` → b at field_offset 4.
-    // Load b → [0x94, 0x08, 0x00, 0x04, 0x00]. Verified. ✓
+    // Load b → [0x94, 0x08, 0x00, 0x04, 0x00].
     let mut f = GlobalFrame::new(0x0008);
     f.declare_global("a", 2).unwrap();
     f.declare_global("b", 2).unwrap();
@@ -514,7 +514,7 @@ fn global_make_load_node_returns_none_for_undeclared() {
 #[test]
 fn global_make_load_node_double_emits_global_opcode() {
     // `Public g As Double` → [0x97, 0x08, 0x00, 0x00, 0x00].
-    // 0x97 = RT_LOAD_BY_CTX[Double=4] (0x6f) + 0x28. Verified. ✓
+    // 0x97 = RT_LOAD_BY_CTX[Double=4] (0x6f) + 0x28.
     let mut f = GlobalFrame::new(0x0008);
     f.declare_global("g", 4).unwrap();
     assert_eq!(global_load_bytes(&f, "g"), &[0x97, 0x08, 0x00, 0x00, 0x00]);

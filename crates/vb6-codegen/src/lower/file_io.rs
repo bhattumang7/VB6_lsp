@@ -1,6 +1,7 @@
 //! File I/O statements: `Open`, `Close`, `Print #`, `Write #`, `Input #`,
 //! `Line Input #`, `Get`, `Put`, `Seek`, `Lock`, `Unlock`, `Width #`, `Name`.
 
+use crate::constants::{Code, Constant};
 use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
@@ -16,7 +17,7 @@ pub(super) fn lower_file_io(
     ctx: &LowerCtx,
     node_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let ExprNode::FileIoStmt { kind, channel, args, open_mode, open_flags, .. } = expr_arena.get(node_id) else {
         return Err(LowerError::UnsupportedNode);
@@ -44,13 +45,13 @@ pub(super) fn lower_file_io(
 
 // ── Operands ─────────────────────────────────────────────────────────────────
 
-fn emit_tree(ctx: &LowerCtx, arena: &NodeArena, root: NodeRef) -> Vec<u8> {
+fn emit_tree(ctx: &LowerCtx, arena: &NodeArena, root: NodeRef) -> Code {
     let mut emitter = Emitter::new(arena);
     if let Some(symbol) = ctx.member_symbol.borrow_mut().take() {
         emitter = emitter.with_symbol_context(symbol);
     }
     emitter.emit_expr(root, 0);
-    emitter.into_bytes()
+    emitter.into_code()
 }
 
 /// Whether evaluating `node` creates an owned temporary (a concatenation, or a
@@ -83,7 +84,7 @@ fn lower_plain_value(
     ctx: &LowerCtx,
     node: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let node = unwrap_parens(node, expr_arena);
     if creates_temp(ctx.module, node, expr_arena) {
         unimplemented!("file statement value: keep a call's string or Variant result in a temporary");
@@ -105,7 +106,7 @@ fn lower_numeric(
     node: NodeId,
     target: u16,
     expr_arena: &ExprArena,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let node = unwrap_parens(node, expr_arena);
     if creates_temp(ctx.module, node, expr_arena) {
         unimplemented!("file statement number: keep a call's string or Variant result in a temporary");
@@ -195,9 +196,9 @@ fn lower_string(
     converts: bool,
     expr_arena: &ExprArena,
     temps: &mut Vec<i16>,
-) -> Result<Vec<u8>, LowerError> {
+) -> Result<Code, LowerError> {
     let node = unwrap_parens(node, expr_arena);
-    let mut out = Vec::new();
+    let mut out = Code::new();
     if matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. }) {
         let mut ops = Vec::new();
         flatten_concat(node, expr_arena, &mut ops);
@@ -277,9 +278,9 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
 }
 
 /// Push the address of the plain variable `node` names.
-fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<Vec<u8>, LowerError> {
+fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<Code, LowerError> {
     variable_type(ctx, node, expr_arena)?;
-    let mut out = Vec::new();
+    let mut out = Code::new();
     match ctx.module.resolutions.get(&node.0).ok_or(LowerError::Unresolved)? {
         NameResolution::Local { local_idx, .. } => {
             if ctx.proc.locals[*local_idx].is_static {
@@ -307,20 +308,9 @@ fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Res
 }
 
 /// Push a Long constant.
-fn push_long(out: &mut Vec<u8>, value: i32) {
+fn push_long(out: &mut Code, value: i32) {
     out.push(0xf5);
     out.extend_from_slice(&value.to_le_bytes());
-}
-
-/// Add a constant-table entry, or find the equal one already there.
-fn intern_entry(ctx: &LowerCtx, entry: ModuleConstEntry) -> u16 {
-    let mut pool = ctx.const_pool.borrow_mut();
-    if let Some(i) = pool.iter().position(|p| *p == entry) {
-        return i as u16;
-    }
-    pool.push(entry);
-    ctx.call_next.set(ctx.call_next.get() + 1);
-    (pool.len() - 1) as u16
 }
 
 // ── Statements ───────────────────────────────────────────────────────────────
@@ -333,12 +323,12 @@ fn lower_open(
     args: &[NodeId],
     operands: [u8; 2],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let &path = args.first().ok_or(LowerError::UnsupportedNode)?;
     let mut temps = Vec::new();
-    out.extend(lower_string(ctx, path, true, expr_arena, &mut temps)?);
-    out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    out.append(&lower_string(ctx, path, true, expr_arena, &mut temps)?);
+    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
     match args.get(1) {
         Some(&length) => out.extend(lower_numeric(ctx, length, INTEGER, expr_arena)?),
         None => out.extend_from_slice(&[0xf4, 0xff]),
@@ -354,14 +344,14 @@ fn lower_close(
     ctx: &LowerCtx,
     channels: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     if channels.is_empty() {
         out.extend_from_slice(&[0xfd, 0x3e]);
         return Ok(());
     }
     for &channel in channels.iter().rev() {
-        out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+        out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
         out.extend_from_slice(&[0xfd, 0x3d]);
     }
     Ok(())
@@ -371,15 +361,15 @@ fn lower_rename(
     ctx: &LowerCtx,
     paths: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let &[old, new] = paths else {
         return Err(LowerError::UnsupportedNode);
     };
     // Temporaries are taken for the old path before the new one.
     let mut temps = Vec::new();
-    out.extend(lower_string(ctx, old, true, expr_arena, &mut temps)?);
-    out.extend(lower_string(ctx, new, true, expr_arena, &mut temps)?);
+    out.append(&lower_string(ctx, old, true, expr_arena, &mut temps)?);
+    out.append(&lower_string(ctx, new, true, expr_arena, &mut temps)?);
     out.extend_from_slice(&[0xfb, 0xfb]);
     emit_temp_release_list(&temps, out);
     Ok(())
@@ -390,13 +380,13 @@ fn lower_seek(
     channel: NodeId,
     args: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let &[position] = args else {
         return Err(LowerError::UnsupportedNode);
     };
-    out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    out.extend(lower_numeric(ctx, position, LONG, expr_arena)?);
+    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    out.append(&lower_numeric(ctx, position, LONG, expr_arena)?);
     out.extend_from_slice(&[0xfb, 0xfa]);
     Ok(())
 }
@@ -409,7 +399,7 @@ fn lower_lock(
     channel: NodeId,
     args: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let written = |index: usize| {
         args.get(index).copied().filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg))
@@ -421,7 +411,7 @@ fn lower_lock(
     } else if first.is_some() {
         flags |= 4;
     }
-    out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
     match first {
         Some(first) => out.extend(lower_numeric(ctx, first, LONG, expr_arena)?),
         None => push_long(out, 1),
@@ -439,7 +429,7 @@ fn lower_line_input(
     channel: NodeId,
     args: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let &[target] = args else {
         return Err(LowerError::UnsupportedNode);
@@ -450,7 +440,7 @@ fn lower_line_input(
         VbaType::String => unimplemented!("Line Input into a fixed-length string: read a temporary and copy it back"),
         _ => return Err(LowerError::UnsupportedType),
     };
-    out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
     out.extend(variable_address(ctx, target, expr_arena)?);
     out.extend_from_slice(&[0xfc, read]);
     Ok(())
@@ -478,12 +468,11 @@ fn item_type(ty: &VbaType) -> Result<(u8, u16), LowerError> {
 /// Emit the statement opcode shared by the item-list statements: the list's
 /// constant-table entry (a count and one code byte per item) and the number of
 /// bytes to drop: the list's address, the channel and the values.
-fn emit_item_list_op(ctx: &LowerCtx, op: [u8; 2], codes: &[u8], value_bytes: u16, out: &mut Vec<u8>) {
+fn emit_item_list_op(op: [u8; 2], codes: &[u8], value_bytes: u16, out: &mut Code) {
     let mut list = (codes.len() as u16).to_le_bytes().to_vec();
     list.extend_from_slice(codes);
-    let index = intern_entry(ctx, ModuleConstEntry::ItemList(list));
     out.extend_from_slice(&op);
-    out.extend_from_slice(&index.to_le_bytes());
+    out.push_constant(Constant::ItemList(list));
     out.extend_from_slice(&(value_bytes + 8).to_le_bytes());
 }
 
@@ -556,7 +545,7 @@ fn lower_output(
     channel: NodeId,
     args: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let items: Vec<OutputItem> = args
         .iter()
@@ -592,11 +581,11 @@ fn lower_output(
         out.extend(bytes);
     }
     ctx.concat_next.set(next_temp);
-    out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
 
     let codes: Vec<u8> = items.iter().flat_map(|item| item.codes.iter().copied()).collect();
     let value_bytes = items.iter().filter_map(|item| item.value.map(|(_, bytes)| bytes)).sum();
-    emit_item_list_op(ctx, op, &codes, value_bytes, out);
+    emit_item_list_op(op, &codes, value_bytes, out);
     emit_temp_release_list(&temps.concat(), out);
     Ok(())
 }
@@ -607,7 +596,7 @@ fn lower_input(
     channel: NodeId,
     targets: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let mut codes = Vec::with_capacity(targets.len());
     for &target in targets {
@@ -620,8 +609,8 @@ fn lower_input(
     for &target in targets.iter().rev() {
         out.extend(variable_address(ctx, target, expr_arena)?);
     }
-    out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    emit_item_list_op(ctx, [0xff, 0x10], &codes, 4 * targets.len() as u16, out);
+    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    emit_item_list_op([0xff, 0x10], &codes, 4 * targets.len() as u16, out);
     Ok(())
 }
 
@@ -633,7 +622,7 @@ fn lower_record_io(
     channel: NodeId,
     args: &[NodeId],
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     let (record, variable) = match *args {
         [variable] => (None, variable),
@@ -653,9 +642,9 @@ fn lower_record_io(
         // Objects cannot be read or written.
         _ => return Err(LowerError::UnsupportedType),
     };
-    out.extend(lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
     if let Some(record) = record {
-        out.extend(lower_numeric(ctx, record, LONG, expr_arena)?);
+        out.append(&lower_numeric(ctx, record, LONG, expr_arena)?);
     }
     out.extend(variable_address(ctx, variable, expr_arena)?);
     push_long(out, length);

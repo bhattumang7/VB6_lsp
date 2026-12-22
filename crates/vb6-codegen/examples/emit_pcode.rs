@@ -34,12 +34,11 @@ fn main() {
     drop(parser);
     let module = bind(&ctx, &arena, &top, &spans, &vis);
 
-    // `proc_index` of "all" emits every procedure with one module-global string
-    // pool, one line of hex per procedure (in declaration order).
+    // `proc_index` of "all" emits every procedure with one constant table, one line of hex per procedure (in declaration order).
     if args.get(3).map(|s| s.as_str()) == Some("all") {
         let procs = lower_module(&module, &arena, module_desc)
             .unwrap_or_else(|e| panic!("lower_module failed: {e:?}"));
-        for bytes in procs {
+        for bytes in procs.procs.into_iter().map(|p| p.code) {
             let hex: Vec<String> = bytes.iter().map(|b| format!("{b:02x}")).collect();
             println!("{}", hex.join(" "));
         }

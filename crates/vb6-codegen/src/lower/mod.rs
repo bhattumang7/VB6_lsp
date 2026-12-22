@@ -7,9 +7,8 @@
 //! builds a [`NodeArena`] sub-tree and calls [`Emitter::emit_expr`] followed
 //! by the appropriate typed store.
 //!
-//! Only the code paths whose P-code bytes have been verified are
-//! implemented.  Unhandled constructs return [`LowerError::UnsupportedNode`]
-//! or [`LowerError::UnsupportedType`] — never a silently wrong byte.
+//! Unhandled constructs return [`LowerError::UnsupportedNode`] or
+//! [`LowerError::UnsupportedType`] — never a silently wrong byte.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -22,6 +21,7 @@ use vb6_syntax::frontend::ast::{ExprArena, ExprNode, AstLit, BinOpKind, UnOpKind
 use vb6_syntax::support::arena::NodeId;
 
 use crate::bind::{GlobalFrame, GlobalVar, LocalVar, ParamVar, ProcFrame, UdtLocal};
+use crate::constants::{Code, Constant, ConstantTable, ConstantUse};
 use crate::bridge::{load_store_ctx, param_frame_from_types, type_ctx, UnsupportedType};
 use crate::emit::Emitter;
 use crate::node::{NodeArena, NodeRef};
@@ -42,8 +42,8 @@ use stmt::*;
 /// Errors that can arise while lowering a proc.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LowerError {
-    /// A variable or literal has a type whose P-code emission is not yet
-    /// verified (e.g. String, Variant, user-defined type).
+    /// A variable or literal has a type whose P-code emission is not
+    /// implemented (e.g. a user-defined type in an unsupported position).
     UnsupportedType,
     /// A name reference has no entry in `BoundModule.resolutions`.
     Unresolved,
@@ -83,7 +83,7 @@ fn vba_type_to_node_tag(ty: &VbaType) -> Option<u16> {
     }
 }
 
-/// Map a `BinOpKind` to the verified bound-node opcode.
+/// Map a `BinOpKind` to its bound-node opcode.
 /// Returns `None` for operators whose P-code bytes are not implemented.
 fn binop_node_opcode(op: BinOpKind) -> Option<u16> {
     Some(match op {
@@ -181,16 +181,30 @@ fn collect_select_subjects(node_id: NodeId, expr_arena: &ExprArena, out: &mut Ve
 /// These are pre-allocated here by scanning the body first.
 ///
 /// `module_desc` is the compiled module-object descriptor word — `0x0008` for
-/// the primary module in a single-module project (verified).
-/// Lower every procedure of a module in declaration order, sharing one
-/// module-global string pool so string-literal indices are assigned across the
-/// whole module (proc 0's strings first, then proc 1's, deduped by value).
-/// Returns the per-procedure p-code byte streams.
+/// the primary module in a single-module project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleCode {
+    /// The constant table, in operand order.
+    pub constants: Vec<Constant>,
+    /// One entry per procedure, in declaration order. A `Declare` has no code.
+    pub procs: Vec<ProcCode>,
+}
+
+/// The p-code of one procedure.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProcCode {
+    pub code: Vec<u8>,
+    /// The constant operands of the code, in emission order.
+    pub constants: Vec<ConstantUse>,
+}
+
+/// Lower every procedure of a module in declaration order, numbering the
+/// operands of all of them in one constant table.
 pub fn lower_module(
     module: &BoundModule,
     expr_arena: &ExprArena,
     module_desc: u16,
-) -> Result<Vec<Vec<u8>>, LowerError> {
+) -> Result<ModuleCode, LowerError> {
     let empty = HashMap::new();
     lower_module_with_classes(module, expr_arena, module_desc, &empty)
 }
@@ -205,33 +219,28 @@ pub fn lower_module_with_classes(
     expr_arena: &ExprArena,
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
-) -> Result<Vec<Vec<u8>>, LowerError> {
-    let mut pool: Vec<ModuleConstEntry> = Vec::new();
+) -> Result<ModuleCode, LowerError> {
+    let mut table = ConstantTable::default();
     let mut static_base: u16 = 0;
     let mut procs = Vec::with_capacity(module.procs.len());
     for idx in 0..module.procs.len() {
         // A `Declare` (external DLL function) is collected as a callable
-        // procedure with no body (`body == u32::MAX`, so calls to it
-        // resolve instead of falsely erroring "not defined") — but it has
-        // no p-code of its own to lower; it's metadata only. Skipping it
-        // preserves every OTHER proc's index (this Vec is indexed the same
-        // way `NameResolution::Proc(idx)` is), rather than crashing trying
-        // to read a body that doesn't exist. A DLL call site (`r = GetTickCount()`)
-        // needs its own p-code convention, which is not implemented.
+        // procedure with no body (`body == u32::MAX`). Keeping an entry for it
+        // keeps every other procedure's index.
         if module.procs[idx].body == u32::MAX {
-            procs.push(Vec::new());
+            procs.push(ProcCode::default());
             continue;
         }
-        let (bytes, next_pool, next_static) = lower_proc_pooled(
-            module, idx, expr_arena, module_desc, pool, static_base,
-        )?;
-        pool = next_pool;
+        let (code, next_static) = lower_body(module, idx, expr_arena, module_desc, static_base)?;
         static_base = next_static;
-        procs.push(bytes);
+        let (code, constants) = table.number(code);
+        procs.push(ProcCode { code, constants });
     }
-    Ok(procs)
+    Ok(ModuleCode { constants: table.into_entries(), procs })
 }
 
+/// Lower one procedure as if it were the only one of its module: its constant
+/// operands are numbered from zero.
 pub fn lower_proc(
     module: &BoundModule,
     proc_idx: usize,
@@ -251,26 +260,27 @@ pub fn lower_proc_with_classes(
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<Vec<u8>, LowerError> {
-    // A standalone single-procedure lowering starts with an empty string pool.
-    let (bytes, _pool, _static) = lower_proc_pooled(
-        module, proc_idx, expr_arena, module_desc, Vec::new(), 0,
-    )?;
-    Ok(bytes)
+    let (code, _static) = lower_body(module, proc_idx, expr_arena, module_desc, 0)?;
+    Ok(ConstantTable::default().number(code).0)
 }
 
-/// Lower one procedure, threading the module-global constant/global-pointer
-/// pool (string literals AND class-constant entries, one shared index space
-/// — see `ModuleConstEntry`) in and out so its entries continue across
-/// procedures. `pool_in` carries the entries interned by earlier procedures;
-/// the returned pool adds this one's.
-fn lower_proc_pooled(
+/// Lower one procedure's body. Returns its code and the static-block cursor
+/// after its `Static` locals.
+///
+/// Frame layout: locals at negative offsets from -136 downward (4 bytes per
+/// Integer/Long/Single/Object, 8 bytes per Double/Currency), parameters at
+/// positive offsets from +12 upward. Each `For` loop needs two hidden Long
+/// slots below the user locals, found by scanning the body first.
+///
+/// `module_desc` is the compiled module-object descriptor word — `0x0008` for
+/// the primary module in a single-module project.
+fn lower_body(
     module: &BoundModule,
     proc_idx: usize,
     expr_arena: &ExprArena,
     module_desc: u16,
-    pool_in: Vec<ModuleConstEntry>,
     static_base: u16,
-) -> Result<(Vec<u8>, Vec<ModuleConstEntry>, u16), LowerError> {
+) -> Result<(Code, u16), LowerError> {
     let proc = module.procs.get(proc_idx).ok_or(LowerError::ProcIndexOutOfRange)?;
 
     let user_local_count = proc.locals.len();
@@ -372,12 +382,10 @@ fn lower_proc_pooled(
         owned_copy_base,
         owned_copy_next: Cell::new(0),
         class_member_bases,
-        call_next: Cell::new(0),
         redimmed_arrays: RefCell::new(std::collections::HashSet::new()),
         labels: RefCell::new(Vec::new()),
         goto_patches: RefCell::new(Vec::new()),
         exit_stack: RefCell::new(Vec::new()),
-        const_pool: RefCell::new(pool_in),
         module_desc,
         static_offsets,
         line_tracking: proc_needs_line_tracking(NodeId(proc.body), expr_arena),
@@ -385,7 +393,7 @@ fn lower_proc_pooled(
         member_symbol: RefCell::new(None),
     };
 
-    let mut out = Vec::new();
+    let mut out = Code::new();
     // When the procedure needs line tracking, the table opens with a header marker
     // (0x00 + delta to the first statement marker).
     if ctx.line_tracking {
@@ -402,25 +410,16 @@ fn lower_proc_pooled(
     }
 
     patch_goto_jumps(&ctx, &mut out)?;
-    // Every procedure's p-code ends with exactly one implicit-return opcode
-    // `0x14`, unconditionally — verified (six independent VB6
-    // checks spanning a scalar assign, a class field access, a
-    // Property Get/Let, a class-method call, a `GoTo`/line-tracking body, and
-    // a `Function` return) to be appended by the compiler regardless of what
-    // the body's last statement was, with NO deduplication when that last
-    // statement is itself an explicit `Exit Sub`/`Exit Function` (which
-    // already emits its own `0x14` via `ExitStmt` in `lower/stmt.rs`): a bare
-    // `Sub Main() : Exit Sub : End Sub` compiles to `14 14`, two bytes, not
-    // one. So this append is unconditional, never a "last byte already 0x14"
-    // check.
+    // Every procedure's p-code ends with one implicit-return opcode `0x14`,
+    // whatever the last statement is: after an explicit `Exit Sub` there are
+    // two (`Sub Main() : Exit Sub : End Sub` is `14 14`).
     out.push(0x14);
-    let pool_out = ctx.const_pool.into_inner();
-    Ok((out, pool_out, static_cursor))
+    Ok((out, static_cursor))
 }
 
 /// Backpatch the line-table markers into a forward-delta chain: each marker's
 /// 1-byte operand is the byte distance to the next marker.
-fn patch_line_markers(ctx: &LowerCtx, out: &mut [u8]) -> Result<(), LowerError> {
+fn patch_line_markers(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
     let markers = ctx.line_markers.borrow();
     for w in markers.windows(2) {
         // Marker = 0x00 opcode + 1-byte delta to the next marker.
@@ -435,7 +434,7 @@ fn patch_line_markers(ctx: &LowerCtx, out: &mut [u8]) -> Result<(), LowerError> 
 
 /// Resolve forward/backward `GoTo` jumps now that every label's byte offset
 /// is known.
-fn patch_goto_jumps(ctx: &LowerCtx, out: &mut [u8]) -> Result<(), LowerError> {
+fn patch_goto_jumps(ctx: &LowerCtx, out: &mut Code) -> Result<(), LowerError> {
     let labels = ctx.labels.borrow();
     for (target, patch) in ctx.goto_patches.borrow().iter() {
         let off = labels
@@ -524,7 +523,7 @@ fn layout_frame_local(
     }
     if let Some(n) = v.fixed_string_len {
         // A fixed-length string (`As String * n`) holds an inline Unicode
-        // buffer of `n` chars = 2*n bytes (verified for n=1,4,8,10,16,20).
+        // buffer of `n` chars = 2*n bytes.
         let size = 2 * (n as i16);
         return Ok((frame.declare_anon_bytes(size), None, None));
     }
@@ -636,15 +635,12 @@ struct LowerCtx<'m> {
     /// actually needs; absent entirely when the proc has no class-member
     /// access at all.
     class_member_bases: std::collections::HashMap<usize, usize>,
-    /// Sequential index of the next call site within this procedure (each call's
-    /// 2-byte callee-reference operand is its emission-order index, 0,1,2,…).
-    call_next: Cell<usize>,
     /// Array-local indices that have already had a `ReDim` (Preserve or not)
-    /// lowered earlier in this procedure (textual/tree-walk order) — a
-    /// `ReDim Preserve` reaching this SAME local a second time pushes an
-    /// explicit lower-bound-0 literal for a bare upper bound; the FIRST
-    /// `c20_redim_preserve_first_use`: a lone `ReDim Preserve` omits the push. The
-    /// behaviour across branches and loops follows textual order.
+    /// lowered earlier in this procedure (textual/tree-walk order). A
+    /// `ReDim Preserve` reaching the same local again pushes an explicit
+    /// lower-bound-0 literal for a bare upper bound; a first `ReDim Preserve`
+    /// omits the push. The behaviour across branches and loops follows textual
+    /// order.
     redimmed_arrays: RefCell<std::collections::HashSet<usize>>,
     /// Label definitions: `(label, byte offset)`, filled as labels are emitted.
     labels: RefCell<Vec<(LabelRef, u16)>>,
@@ -653,20 +649,6 @@ struct LowerCtx<'m> {
     /// Stack of `Exit For`/`Exit Do` patch lists — one per active loop; each entry
     /// is a byte offset to backpatch with the loop-end offset.
     exit_stack: RefCell<Vec<Vec<usize>>>,
-    /// Module-wide constant/global-pointer table: string literals AND
-    /// class-constant entries (the operand the `New`/lazy-`As New`-fetch/
-    /// typed-`Nothing`/object-resolve opcodes consume) share ONE sequential
-    /// index space, in first-use emission order — verified
-    /// (`c2_let_string`: a string literal pushed BEFORE a class resolve in
-    /// the same statement gets index 0, and the class resolve gets index 1,
-    /// not a fresh 0 of its own; `e2e_module_global_string_pool__2` already
-    /// established separately that this table is MODULE-wide, not
-    /// per-procedure — a second procedure's first string literal continues
-    /// the index sequence rather than restarting). Deduped independently
-    /// within each entry kind (two identical string literals share a slot;
-    /// two class-const entries share a slot only when `(kind, class sym)`
-    /// match — see `intern_string`/`intern_class_const`).
-    const_pool: RefCell<Vec<ModuleConstEntry>>,
     /// Compiled module-object descriptor word (used to address module globals and
     /// per-procedure static storage).
     module_desc: u16,
@@ -688,81 +670,6 @@ struct LowerCtx<'m> {
     /// `member_symbol.borrow_mut().take()`) and attaches it before emitting,
     /// same pattern as this context's other `Cell`/`RefCell` scratch state.
     member_symbol: RefCell<Option<crate::emit::SymbolContext>>,
-}
-
-/// A class-object table entry kind — see `ModuleConstEntry::Class`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ClassConstKind {
-    /// The `New ClassName` / lazy-`As New`-fetch create-descriptor entry
-    /// (opcodes `fd f4` and `56`) — ALSO the entry an object-resolve (`0x24`)
-    /// consumes for its own lazy-New fallback, verified sharing this
-    /// same slot (`c2_let_string`).
-    Create,
-}
-
-/// One entry in the module-wide constant/global-pointer table — see
-/// `LowerCtx::const_pool`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum ModuleConstEntry {
-    Str(String),
-    Class(ClassConstKind, u32),
-    /// A class's interface, by the class name's symbol: the operand of the
-    /// cast (`3d`) and type-test (`fe 8d`, `fc 6f`) opcodes and the second
-    /// operand of a vtable call. One entry per interface.
-    Interface(u32),
-    /// The interface of `As Object` (IDispatch).
-    ObjectInterface,
-    /// The item list of a `Print #`, `Write #` or `Input #` statement: a count
-    /// and one code byte per item.
-    ItemList(Vec<u8>),
-}
-
-impl LowerCtx<'_> {
-    /// Intern a string literal, returning its pool index (deduped by value
-    /// among `Str` entries; shares the index space with `Class` entries —
-    /// see `const_pool`'s field doc).
-    fn intern_string(&self, s: &str) -> u16 {
-        let mut pool = self.const_pool.borrow_mut();
-        if let Some(i) = pool.iter().position(|p| matches!(p, ModuleConstEntry::Str(v) if v == s))
-        {
-            return i as u16;
-        }
-        pool.push(ModuleConstEntry::Str(s.to_string()));
-        (pool.len() - 1) as u16
-    }
-
-    /// Intern a class-constant-table entry, returning its 16-bit operand
-    /// index (deduped by `(kind, class_sym)` among `Class` entries; shares
-    /// the index space with `Str` entries — see `const_pool`'s field doc).
-    pub(super) fn intern_class_const(&self, kind: ClassConstKind, class_sym: u32) -> u16 {
-        let mut pool = self.const_pool.borrow_mut();
-        if let Some(i) = pool.iter().position(
-            |p| matches!(p, ModuleConstEntry::Class(k, s) if *k == kind && *s == class_sym),
-        ) {
-            return i as u16;
-        }
-        pool.push(ModuleConstEntry::Class(kind, class_sym));
-        (pool.len() - 1) as u16
-    }
-
-    /// Intern a class's interface entry, returning its 16-bit operand index.
-    pub(super) fn intern_interface(&self, class_sym: u32) -> u16 {
-        self.intern_entry(ModuleConstEntry::Interface(class_sym))
-    }
-
-    /// Intern the interface entry of `As Object`.
-    pub(super) fn intern_object_interface(&self) -> u16 {
-        self.intern_entry(ModuleConstEntry::ObjectInterface)
-    }
-
-    fn intern_entry(&self, entry: ModuleConstEntry) -> u16 {
-        let mut pool = self.const_pool.borrow_mut();
-        if let Some(i) = pool.iter().position(|p| *p == entry) {
-            return i as u16;
-        }
-        pool.push(entry);
-        (pool.len() - 1) as u16
-    }
 }
 
 impl<'m> LowerCtx<'m> {

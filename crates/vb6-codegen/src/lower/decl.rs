@@ -1,3 +1,4 @@
+use crate::constants::Code;
 use super::*;
 use super::file_io::file_io_string_temps;
 use super::expr::*;
@@ -44,7 +45,7 @@ pub(super) fn flatten_concat(node_id: NodeId, expr_arena: &ExprArena, out: &mut 
 /// materializes its N-2 intermediate results to temps (for BSTR cleanup).
 /// Allocate the next concat temp slot, emit a store-keep (0x23) of the top-of-stack
 /// BSTR into it, and return its frame offset (recorded for later release).
-pub(super) fn alloc_concat_temp(ctx: &LowerCtx, out: &mut Vec<u8>) -> i16 {
+pub(super) fn alloc_concat_temp(ctx: &LowerCtx, out: &mut Code) -> i16 {
     let ti = ctx.concat_next.get();
     ctx.concat_next.set(ti + 1);
     let t_off = ctx.local_slots[ctx.concat_base + ti].frame_offset;
@@ -61,7 +62,7 @@ pub(super) fn emit_concat_operand(
     ctx: &LowerCtx,
     op_id: NodeId,
     expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
+    out: &mut Code,
 ) -> Result<(), LowerError> {
     match ctx.module.types.get(&op_id.0) {
         Some(VbaType::String) => {
@@ -77,7 +78,7 @@ pub(super) fn emit_concat_operand(
                     return Ok(());
                 }
             }
-            out.extend_from_slice(&lower_expr_to_bytes(ctx, op_id, expr_arena)?);
+            out.append(&lower_expr_to_bytes(ctx, op_id, expr_arena)?);
             Ok(())
         }
         Some(_) => {
@@ -88,11 +89,11 @@ pub(super) fn emit_concat_operand(
             let mut emitter = Emitter::new(&arena);
             emitter.emit_expr(root, 2);
             emitter.emit_conversion(0x10, src_tag);
-            out.extend(emitter.into_bytes());
+            out.append(&emitter.into_code());
             Ok(())
         }
         None => {
-            out.extend_from_slice(&lower_expr_to_bytes(ctx, op_id, expr_arena)?);
+            out.append(&lower_expr_to_bytes(ctx, op_id, expr_arena)?);
             Ok(())
         }
     }
@@ -320,17 +321,15 @@ pub(super) struct ClassMemberRegion {
 }
 
 /// Assign each staged argument of one class-method call its own
-/// `(type_ctx, index-within-that-context's-bucket)`, in PARAMETER
-/// DECLARATION order (bucket-creation order — verified:
-/// `c4_sub_2arg_mixed_call`'s `DoIt(x As Long, s As String)`
-/// creates the Long bucket before the String bucket, matching declaration
-/// order, not right-to-left push order). `result_ctx` (a `Function` call in
-/// value position) claims one more slot in ITS OWN return type's bucket,
-/// positioned AFTER that bucket's own argument slots — verified:
-/// `c5_func_string`'s result temp and its two `String`
-/// arguments all share the one String bucket; the result's frame offset is
-/// SMALLER than either argument's (frame offsets decrement per allocation),
-/// meaning it was allocated LAST, i.e. after the args. Returns the
+/// `(type_ctx, index-within-that-context's-bucket)`, in parameter
+/// declaration order, which is the bucket-creation order (`DoIt(x As Long,
+/// s As String)` creates the Long bucket before the String bucket, not the
+/// right-to-left push order). `result_ctx` (a `Function` call in value
+/// position) claims one more slot in its own return type's bucket,
+/// positioned after that bucket's own argument slots (a `String` result and
+/// two `String` arguments share one bucket; the result's frame offset is
+/// smaller than either argument's (frame offsets decrement per allocation),
+/// meaning it was allocated LAST, i.e. after the args). Returns the
 /// per-argument assignment (`None` for an arg needing no staging), each
 /// bucket's final size in creation order, and the result's own assignment.
 pub(super) type BucketSlot = (usize, usize);
@@ -379,8 +378,7 @@ pub(super) fn bucket_method_call_slots(
 /// and every class-method call's own argument/result buckets
 /// (`bucket_method_call_slots`), each merged into the running per-context
 /// max (not summed — the same physical region is reused across every call
-/// site needing that context, exactly like the already-grounded same-type
-/// repeated-Get case).
+/// site needing that context, as for repeated Gets of one type).
 pub(super) fn class_member_regions(
     module: &BoundModule,
     node_id: NodeId,
@@ -580,12 +578,11 @@ pub(super) fn class_method_arg_needs_staging(
     by_val: bool,
     expr_arena: &ExprArena,
 ) -> bool {
-    // An `Array` argument is ALWAYS staged, even when it's a plain same-
-    // declared-type variable (the ONLY shape arrays can appear as — VB6 has
-    // no array literals) — matching `Object`'s own unconditional staging.
-    // Verified: `c19_array_arg_ref`/`c19_array_arg_
-    // mixed_with_long` both stage the array-descriptor address into a temp
-    // rather than taking the plain-variable ByRef fast path.
+    // An `Array` argument is always staged, even when it's a plain
+    // same-declared-type variable (the only shape arrays can appear as — VB6 has
+    // no array literals), matching `Object`'s own unconditional staging: the
+    // array-descriptor address goes into a temp rather than taking the
+    // plain-variable ByRef fast path.
     if matches!(param_ty, VbaType::Object | VbaType::Array(_)) {
         return true;
     }
@@ -618,7 +615,7 @@ pub(super) fn class_method_arg_needs_staging(
 /// `UDT` is not implemented (`LowerError::UnsupportedNode`); ByVal needs a
 /// per-shape size and copy convention, which `static_var_size`'s fixed sizes do
 /// not give.
-pub(super) fn class_method_param_is_grounded(ty: &VbaType, by_val: bool) -> bool {
+pub(super) fn class_method_param_is_supported(ty: &VbaType, by_val: bool) -> bool {
     if matches!(ty, VbaType::Array(_)) {
         return !by_val;
     }
@@ -728,7 +725,7 @@ pub(super) fn static_load_op(ty: &VbaType) -> Option<Vec<u8>> {
 /// Emit a per-procedure static-block access: `0x5f <module_desc> 0x0004 <op>
 /// <var_offset>`. The `0x0004` is the module field holding this single
 /// procedure's static-block handle.
-pub(super) fn emit_static_access(ctx: &LowerCtx, out: &mut Vec<u8>, op: &[u8], var_off: u16) {
+pub(super) fn emit_static_access(ctx: &LowerCtx, out: &mut Code, op: &[u8], var_off: u16) {
     out.push(0x5f);
     out.extend_from_slice(&ctx.module_desc.to_le_bytes());
     out.extend_from_slice(&0x0004u16.to_le_bytes());
@@ -765,7 +762,7 @@ pub(super) fn vba_type_to_vartype(ty: &VbaType) -> Option<u8> {
 /// used to push a same-typed ByVal argument: 1→0xfc 0xe0, 2→0x6b, 4→0x6c, 8→0x6d,
 /// 16->0xfc 0xed (Variant: `fc ed <offset:i16 LE>`, the same "opcode(s) + 2-byte
 /// offset" shape as the other cases).
-pub(super) fn emit_sized_value_load(size: u16, off: i16, buf: &mut Vec<u8>) {
+pub(super) fn emit_sized_value_load(size: u16, off: i16, buf: &mut Code) {
     match size {
         1 => buf.extend_from_slice(&[0xfc, 0xe0]),
         2 => buf.push(0x6b),
@@ -808,7 +805,7 @@ pub(super) fn alloc_string_rtc_temp(ctx: &LowerCtx) -> i16 {
 /// Emit the variant-temp free for a set of owned temps: a single temp uses the
 /// short free (0x35); two or more use the combined free (0x36 <count*2> <offsets…>),
 /// offsets in allocation order.
-pub(super) fn emit_variant_temp_free(out: &mut Vec<u8>, offsets: &[i16]) {
+pub(super) fn emit_variant_temp_free(out: &mut Code, offsets: &[i16]) {
     if offsets.len() == 1 {
         out.push(0x35);
         out.extend_from_slice(&offsets[0].to_le_bytes());

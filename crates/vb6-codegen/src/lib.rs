@@ -28,6 +28,7 @@ pub mod bind;
 pub mod binder;
 pub mod bridge;
 pub mod buffer;
+mod constants;
 pub mod decl;
 pub mod emit;
 pub mod heap;
@@ -37,19 +38,18 @@ pub mod proc_binder;
 pub mod resolver;
 pub mod sym_record;
 pub mod tables;
-pub mod type_pool;
 pub mod typenode;
 
 pub use bind::{DeclError, GlobalFrame, GlobalVar, LocalVar, ParamFrame, ParamVar, ProcFrame, PROC_PARAM_BASE};
 pub use buffer::PcodeStream;
+pub use constants::{Constant, ConstantUse};
 pub use emit::{Emitter, RefDescriptor, SymbolContext};
 pub use heap::{HeapContext, NIL};
 pub use lower::{
     lower_proc, lower_proc_with_classes, lower_module, lower_module_with_classes,
-    global_frame_from_types, LowerError,
+    global_frame_from_types, LowerError, ModuleCode, ProcCode,
 };
 pub use node::{NodeArena, NodeRef, RawNode};
 pub use proc_binder::ProcBinder;
 pub use resolver::init_expr_descriptor;
 pub use sym_record::{CalleeTypeInfo, MemberRecord};
-pub use type_pool::TypePool;

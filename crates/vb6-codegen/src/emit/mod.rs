@@ -34,7 +34,7 @@
 use crate::buffer::PcodeStream;
 use crate::node::{NodeArena, NodeRef, RawNode};
 use crate::tables::{RT_BINOP_BASE, RT_CALL_TYPECODE, RT_DISPATCH_FLAG, RT_LOAD_BY_CTX, RT_OPCODE_BYTE, RT_RESULT_TYPE, RT_STORE_BY_CTX, RT_TYPE_OFFSET};
-use crate::type_pool::TypePool;
+use crate::constants::{Code, Constant};
 
 mod assign;
 mod calls;
@@ -52,7 +52,7 @@ mod stmt;
 ///
 /// `callee_type` and `mask` come from the callee's resolved descriptor (the
 /// symbol-table model supplies them); this kernel is a pure function of its
-/// inputs and the extracted table.
+/// inputs and the opcode table.
 pub fn call_type_code(callee_type: i32, is_ref: bool, mask: bool) -> u16 {
     let idx = if is_ref {
         (callee_type != 1) as usize + 4
@@ -97,6 +97,14 @@ pub struct RefDescriptor {
     pub word6: u16,
     pub word8: u16,
     pub flags1: u8,
+    pub constant: Option<u32>,
+}
+
+/// An operand that is either known or names a constant-table entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Operand {
+    Word(u16),
+    Constant(Constant),
 }
 
 /// A resolved call site — the input to [`Emitter::emit_call`]. The binder
@@ -150,7 +158,6 @@ pub struct SymbolContext {
 pub struct Emitter<'a> {
     arena: &'a NodeArena,
     stream: PcodeStream,
-    type_pool: TypePool,
     sym: Option<SymbolContext>,
 }
 
@@ -159,7 +166,6 @@ impl<'a> Emitter<'a> {
         Self {
             arena,
             stream: PcodeStream::new(),
-            type_pool: TypePool::new(),
             sym: None,
         }
     }
@@ -171,19 +177,23 @@ impl<'a> Emitter<'a> {
         self
     }
 
-    /// The type-intern pool accumulated during emission (for inspection/tests).
-    pub fn type_pool(&self) -> &TypePool {
-        &self.type_pool
-    }
-
-    /// The runtime P-code bytes emitted so far.
+    /// The runtime P-code bytes emitted so far. Constant operands read as zero
+    /// until the code is consumed.
     pub fn bytes(&self) -> &[u8] {
         self.stream.bytes()
     }
 
     /// Consume the emitter, yielding the full runtime P-code byte stream.
+    /// Constant operands are numbered as in a table that holds only this
+    /// emitter's constants.
     pub fn into_bytes(self) -> Vec<u8> {
         self.stream.into_bytes()
+    }
+
+    /// Consume the emitter, leaving its constant operands to be numbered with
+    /// the rest of the module's.
+    pub(crate) fn into_code(self) -> Code {
+        self.stream.into_code()
     }
 }
 
