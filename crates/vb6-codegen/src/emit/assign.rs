@@ -184,9 +184,9 @@ impl<'a> Emitter<'a> {
         self.emit_value_of(Storage::Imported(variable), type_ctx);
     }
 
-    /// Move a Variant temporary into another module's variable.
-    pub(crate) fn emit_import_variant_move(&mut self, variable: Constant) {
-        self.emit_variable(Storage::Imported(variable), VARIANT_CODE, STORE, 0);
+    /// Move a Variant temporary into a variable.
+    pub(crate) fn emit_variant_move(&mut self, target: Storage) {
+        self.emit_variable(target, VARIANT_CODE, STORE, 0);
     }
 
     /// Push the address of another module's variable.

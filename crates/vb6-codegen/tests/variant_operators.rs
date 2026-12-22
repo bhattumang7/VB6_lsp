@@ -155,8 +155,94 @@ fn a_moved_result_leaves_its_temporary_to_the_next_statement() {
 
 #[test]
 fn operands_that_are_not_implemented_are_refused() {
-    refused("x = v + Empty", LowerErrorKind::UnsupportedNode);
     refused("Dim o As Object\nx = v + o", LowerErrorKind::UnsupportedNode);
-    refused("Dim i As Integer\nx = v + (i + 1)", LowerErrorKind::UnsupportedNode);
+    // A part made of constants alone is computed at compile time.
+    refused("Dim i As Integer\nx = v + (i + (1.5 + 2.5))", LowerErrorKind::UnsupportedNode);
+    refused("x = v + (\"a\" & \"b\")", LowerErrorKind::UnsupportedNode);
     refused("x = v + Len(\"a\")", LowerErrorKind::UnsupportedNode);
+}
+
+#[test]
+fn a_computed_number_is_converted_where_it_stands() {
+    check(
+        "Dim i As Integer\nx = v + (i + 1)",
+        "04 6c ff 6b 4a ff f4 01 a9 44 38 ff fb 94 28 ff fc f6 4c ff 14",
+    );
+    check(
+        "Dim i As Integer\nx = v = i + 1",
+        "04 6c ff 6b 4a ff f4 01 a9 44 38 ff 5d fb 2f 28 ff fc f6 4c ff 14",
+    );
+    check(
+        "Dim i As Integer\nx = -i * v",
+        "6b 4a ff b7 44 38 ff 04 6c ff fb b4 28 ff fc f6 4c ff 14",
+    );
+    check(
+        "Dim d As Double\nx = (d * d) + v",
+        "6f 44 ff 6f 44 ff b3 fd 6b 34 ff 04 6c ff fb 94 24 ff fc f6 4c ff 14",
+    );
+    check(
+        "Dim i As Long, d As Single\nx = (i + d) * d + v",
+        "6c 48 ff ec 6e 44 ff ab 6e 44 ff b3 fd 6b 34 ff 04 6c ff fb 94 24 ff fc f6 4c ff 14",
+    );
+}
+
+#[test]
+fn a_variant_made_of_a_joined_string_owns_it() {
+    check(
+        "Dim s As String, t As String\nx = v + (s & t)",
+        "04 6c ff 6c 48 ff 6c 44 ff 2a 46 34 ff fb 94 24 ff fc f6 4c ff 35 34 ff 14",
+    );
+    check(
+        "Dim s As String, t As String\nx = v = s & t",
+        "04 6c ff 6c 48 ff 6c 44 ff 2a 46 34 ff 5d fb 2f 24 ff fc f6 4c ff 35 34 ff 14",
+    );
+    check(
+        "Dim s As String\nx = v & (\"a\" & s)",
+        "04 6c ff 1b 00 00 6c 48 ff 2a 46 38 ff fb ef 28 ff fc f6 4c ff 35 38 ff 14",
+    );
+}
+
+#[test]
+fn a_by_reference_variant_takes_a_moved_result() {
+    for (body, code) in [
+        ("p = v + w", "04 6c ff 04 5c ff fb 94 3c ff 62 0c 00 14"),
+        ("p = p + v", "6c 0c 00 04 6c ff fb 94 3c ff 62 0c 00 14"),
+        ("p = 5", "28 3c ff 05 00 62 0c 00 14"),
+    ] {
+        check_source(&format!("Sub S(p As Variant)\nDim v, w, x\n{body}\nEnd Sub\n"), code);
+    }
+}
+
+#[test]
+fn empty_and_null_are_variants_with_temporaries_taken_where_they_are_written() {
+    for (body, code) in [
+        ("x = v + Empty", "04 6c ff fc 67 3c ff fb 94 2c ff fc f6 4c ff 14"),
+        ("x = Empty & v", "fc 67 3c ff 04 6c ff fb ef 2c ff fc f6 4c ff 14"),
+        ("x = v = Null", "04 6c ff fc 64 3c ff fb 2f 2c ff fc f6 4c ff 14"),
+        (
+            "x = Null + (v + w)",
+            "fc 64 3c ff 04 6c ff 04 5c ff fb 94 2c ff fb 94 1c ff fc f6 4c ff 35 2c ff 14",
+        ),
+        (
+            "x = (v + w) + Null",
+            "04 6c ff 04 5c ff fb 94 3c ff fc 64 2c ff fb 94 1c ff fc f6 4c ff 35 3c ff 14",
+        ),
+    ] {
+        check(body, code);
+    }
+}
+
+#[test]
+fn two_constants_with_a_variant_result_are_operated_on_at_run_time() {
+    for (body, code) in [
+        ("x = Null + Empty", "fc 64 3c ff fc 67 2c ff fb 94 1c ff fc f6 4c ff 14"),
+        ("x = Empty + 1", "fc 67 3c ff 28 2c ff 01 00 fb 94 1c ff fc f6 4c ff 14"),
+        ("x = Null & \"a\"", "fc 64 3c ff 3a 2c ff 00 00 fb ef 1c ff fc f6 4c ff 14"),
+    ] {
+        check(body, code);
+    }
+    check(
+        "Dim s As String\ns = True & \"x\"",
+        "63 38 ff 3a 28 ff 00 00 fb ef 18 ff 60 31 48 ff 35 18 ff 14",
+    );
 }

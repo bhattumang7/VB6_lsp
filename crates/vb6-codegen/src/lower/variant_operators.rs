@@ -37,13 +37,13 @@ struct Value {
     owned: Option<i16>,
 }
 
-/// The expression inside any parentheses around an operator.
+/// The expression inside any parentheses around an operator or a constant.
 fn without_grouping(id: NodeId, expr_arena: &ExprArena) -> NodeId {
     let mut inner = id;
     while let ExprNode::Paren { inner: next } = expr_arena.get(inner) {
         inner = *next;
     }
-    if matches!(expr_arena.get(inner), ExprNode::BinOp { .. }) {
+    if matches!(expr_arena.get(inner), ExprNode::BinOp { .. } | ExprNode::Literal { .. }) {
         inner
     } else {
         id
@@ -81,9 +81,6 @@ pub(super) fn assign_variant_operator(
     // The target's type tag and store context; a `Variant` takes the result
     // as it is.
     let conversion = match ty {
-        VbaType::Variant if matches!(target, Slot::ByRef(_)) => {
-            return Err(LowerErrorKind::UnsupportedNode)
-        }
         VbaType::Variant => None,
         VbaType::Object => return Err(LowerErrorKind::UnsupportedType),
         _ => {
@@ -107,7 +104,7 @@ pub(super) fn assign_variant_operator(
             let mut emitter = Emitter::new(&arena);
             emitter.emit_expr(value.node, 2);
             out.append(&emitter.into_code());
-            emit_variant_move(ctx, target, out)?;
+            emit_variant_move(ctx, target, out);
         }
         Some((tag, store)) => {
             releases.extend(value.owned);
@@ -161,20 +158,24 @@ fn lower_operator(
     {
         return Err(LowerErrorKind::UnsupportedType);
     }
-    // Two constants are computed at compile time, which is not implemented.
-    let literal = |id: NodeId| matches!(expr_arena.get(id), ExprNode::Literal { .. });
-    if literal(lhs) && literal(rhs) {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
     let opcode = match op {
         BinOpKind::Pow => POWER,
         _ => binop_node_opcode(op).ok_or(LowerErrorKind::UnsupportedNode)?,
     };
 
+    // `Empty` and `Null` are `Variant`s already: their temporaries are taken
+    // where they are written, ahead of the other constants'.
     let mut nested = |id: NodeId, arena: &mut NodeArena| {
-        is_variant_operator(ctx, id, expr_arena)
-            .then(|| lower_operator(ctx, id, expr_arena, arena, releases))
-            .transpose()
+        if is_variant_operator(ctx, id, expr_arena) {
+            return lower_operator(ctx, id, expr_arena, arena, releases).map(Some);
+        }
+        match expr_arena.get(id) {
+            ExprNode::Literal { lit: lit @ (AstLit::Empty | AstLit::Null) } => {
+                let node = lower_constant(ctx, lit, false, arena)?;
+                Ok(Some(Value { node, owned: None }))
+            }
+            _ => Ok(None),
+        }
     };
     let left = nested(lhs, arena)?;
     let right = nested(rhs, arena)?;
@@ -198,8 +199,65 @@ fn lower_operator(
     Ok(Value { node: arena.alloc(node), owned })
 }
 
-/// An operand that is not itself a `Variant` operator: a constant or a
-/// variable.
+/// Whether `id` is a value computed from variables that can be converted to a
+/// `Variant` as it stands: a number, or the join of two strings. A part made of
+/// constants alone is computed at compile time, which is not implemented.
+fn is_computed(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let join = match expr_arena.get(without_grouping(id, expr_arena)) {
+        ExprNode::BinOp { op: BinOpKind::Cat | BinOpKind::Add, lhs, rhs } => {
+            operand_type(ctx, id, expr_arena) == Some(VbaType::String)
+                && [*lhs, *rhs].iter().all(|&part| {
+                    ctx.module.types.get(&part.0) == Some(&VbaType::String)
+                        && (is_literal(expr_arena, part) || ctx.is_variable_name(expr_arena, part))
+                })
+                && [*lhs, *rhs].iter().any(|&part| ctx.is_variable_name(expr_arena, part))
+        }
+        _ => false,
+    };
+    join || is_computed_number(ctx, id, expr_arena)
+}
+
+fn is_computed_number(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let number = |id: NodeId| {
+        matches!(
+            operand_type(ctx, id, expr_arena),
+            Some(
+                VbaType::Boolean
+                    | VbaType::Byte
+                    | VbaType::Integer
+                    | VbaType::Long
+                    | VbaType::Single
+                    | VbaType::Double
+                    | VbaType::Currency
+                    | VbaType::Date
+            )
+        )
+    };
+    // A part of a computed number: a numeric variable or constant, or another
+    // computed number.
+    let part = |id: NodeId| {
+        number(id)
+            && (is_literal(expr_arena, id)
+                || ctx.is_variable_name(expr_arena, id)
+                || is_computed_number(ctx, id, expr_arena))
+    };
+    let varies = |id: NodeId| !is_literal(expr_arena, id);
+    number(id)
+        && match expr_arena.get(without_grouping(id, expr_arena)) {
+            ExprNode::BinOp { op, lhs, rhs } if *op != BinOpKind::Is => {
+                part(*lhs) && part(*rhs) && (varies(*lhs) || varies(*rhs))
+            }
+            ExprNode::UnOp { operand, .. } => part(*operand) && varies(*operand),
+            _ => false,
+        }
+}
+
+fn is_literal(expr_arena: &ExprArena, id: NodeId) -> bool {
+    matches!(expr_arena.get(id), ExprNode::Literal { .. })
+}
+
+/// An operand that is not itself a `Variant` operator: a constant, a variable
+/// or a computed value.
 fn lower_operand(
     ctx: &LowerCtx,
     id: NodeId,
@@ -211,17 +269,24 @@ fn lower_operand(
     if let ExprNode::Literal { lit } = expr_arena.get(id) {
         return plain(lower_constant(ctx, lit, compared, arena)?);
     }
-    if !ctx.is_variable_name(expr_arena, id) {
+    let computed = is_computed(ctx, id, expr_arena);
+    let ty = if computed {
+        operand_type(ctx, id, expr_arena).ok_or(LowerErrorKind::Unresolved)?
+    } else if ctx.is_variable_name(expr_arena, id) {
+        let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
+        let (slot, ty) = variable_slot(ctx, resolution)?;
+        // A `Variant` variable is the operand itself: its address is taken as
+        // it stands, with no conversion and no temporary.
+        if *ty == VbaType::Variant {
+            return plain(variant_variable(ctx, slot, arena));
+        }
+        ty.clone()
+    } else {
         return Err(LowerErrorKind::UnsupportedNode);
-    }
-    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
-    let (slot, ty) = variable_slot(ctx, resolution)?;
-    // A `Variant` variable is the operand itself: its address is taken as it
-    // stands, with no conversion and no temporary.
-    if *ty == VbaType::Variant {
-        return plain(variant_variable(ctx, slot, arena));
-    }
-    let source = match ty {
+    };
+    // The `Variant` made of a computed string owns it.
+    let owns = computed && ty == VbaType::String;
+    let source = match &ty {
         VbaType::Boolean
         | VbaType::Byte
         | VbaType::Integer
@@ -230,16 +295,17 @@ fn lower_operand(
         | VbaType::Double
         | VbaType::Currency
         | VbaType::Date
-        | VbaType::String => conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?,
+        | VbaType::String => conversion_tag(&ty).ok_or(LowerErrorKind::UnsupportedType)?,
         _ => return Err(LowerErrorKind::UnsupportedType),
     };
     let value = lower_expr(ctx, id, expr_arena, arena)?;
-    let temp = temporary(ctx.take_temp(10, false), arena);
+    let offset = ctx.take_temp(10, owns);
+    let temp = temporary(offset, arena);
     let mut node = NodeArena::node(CONVERSION, VARIANT, value.0, u32::from(source), temp.0, 0);
     if compared {
         node.w[1] |= TYPED_CONVERSION;
     }
-    plain(arena.alloc(node))
+    Ok(Value { node: arena.alloc(node), owned: owns.then_some(offset) })
 }
 
 fn variant_variable(ctx: &LowerCtx, slot: Slot, arena: &mut NodeArena) -> NodeRef {
@@ -264,12 +330,14 @@ fn lower_constant(
         AstLit::Date(v) => (7, v.to_bits()),
         AstLit::Str(s) => (8, u64::from(arena.alloc_constant(Constant::Str(s.to_string())))),
         AstLit::Bool(v) => (11, u64::from(*v)),
-        AstLit::Empty | AstLit::Null => return Err(LowerErrorKind::UnsupportedNode),
+        // Already `Variant`s, so a comparison leaves them as they are.
+        AstLit::Empty => (0, 0),
+        AstLit::Null => (1, 0),
     };
     let temp = temporary(ctx.take_temp(10, false), arena);
     let (low, high) = (value as u32, (value >> 32) as u32);
     let mut node = NodeArena::node(VARIANT_CONSTANT, VARIANT, vt, low, temp.0, high);
-    if compared {
+    if compared && !matches!(lit, AstLit::Empty | AstLit::Null) {
         node.w[1] |= TYPED_CONSTANT;
     }
     Ok(arena.alloc(node))

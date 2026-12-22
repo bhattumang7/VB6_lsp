@@ -148,15 +148,18 @@ impl Slot {
     /// Store as `emit_store` does; `on_fpu` tells whether a floating-point
     /// value was left on the floating-point stack.
     pub(super) fn store_with(self, ctx: &LowerCtx, store_ctx: usize, on_fpu: bool, em: &mut Emitter) {
-        let storage = match self {
+        em.emit_store_value(self.storage(ctx), store_ctx, on_fpu);
+    }
+
+    fn storage(self, ctx: &LowerCtx) -> Storage {
+        match self {
             Slot::Frame(offset) => Storage::Frame(offset),
             Slot::ByRef(offset) => Storage::ByRef(offset),
             Slot::Module(offset) => Storage::Module { module_desc: ctx.module_desc, offset },
             Slot::Imported { module, var } => {
                 Storage::Imported(Constant::ModuleVariable { module, var_idx: var })
             }
-        };
-        em.emit_store_value(storage, store_ctx, on_fpu);
+        }
     }
 
     /// Push the variable's address.
@@ -382,35 +385,16 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     let (target, _) = site.variable()?;
     let temp_off = ctx.take_temp(10, false);
     emit_variant_temp_init(ctx, site.value_id, temp_off, site.expr_arena, out)?;
-    emit_variant_move(ctx, target, out)?;
+    emit_variant_move(ctx, target, out);
     Ok(true)
 }
 
 /// Move the `Variant` temporary whose address is on the stack into `target`.
-pub(super) fn emit_variant_move(
-    ctx: &LowerCtx,
-    target: Slot,
-    out: &mut Code,
-) -> Result<(), LowerErrorKind> {
-    match target {
-        Slot::Frame(offset) => {
-            out.extend_from_slice(&[0xfc, 0xf6]);
-            out.extend_from_slice(&offset.to_le_bytes());
-        }
-        Slot::Module(offset) => {
-            out.extend_from_slice(&[0xfd, 0xe6]);
-            out.extend_from_slice(&ctx.module_desc.to_le_bytes());
-            out.extend_from_slice(&offset.to_le_bytes());
-        }
-        Slot::Imported { module, var } => {
-            let arena = NodeArena::new();
-            let mut em = Emitter::new(&arena);
-            em.emit_import_variant_move(Constant::ModuleVariable { module, var_idx: var });
-            out.append(&em.into_code());
-        }
-        Slot::ByRef(_) => return Err(LowerErrorKind::UnsupportedNode),
-    }
-    Ok(())
+pub(super) fn emit_variant_move(ctx: &LowerCtx, target: Slot, out: &mut Code) {
+    let arena = NodeArena::new();
+    let mut em = Emitter::new(&arena);
+    em.emit_variant_move(target.storage(ctx));
+    out.append(&em.into_code());
 }
 
 /// Initialize a hidden Variant temp from the assigned value.

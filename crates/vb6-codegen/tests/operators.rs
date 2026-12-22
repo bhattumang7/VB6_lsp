@@ -197,14 +197,16 @@ fn a_variant_join_is_moved_into_a_variant_and_converted_into_a_number() {
 }
 
 #[test]
-fn variant_joins_without_an_implemented_form_are_refused() {
-    // Two constants.
-    refused("Dim s As String\ns = True & \"x\"", LowerErrorKind::UnsupportedNode);
-    // An operand that is neither a constant, a variable nor a join.
-    refused(
+fn a_joined_string_joined_with_a_boolean_is_converted_to_a_variant() {
+    check(
         "Dim s As String, b As Boolean\ns = s & s & b",
-        LowerErrorKind::UnsupportedNode,
+        "6c 78 ff 6c 78 ff 2a 46 64 ff 6b 76 ff fd f8 54 ff fb ef 44 ff 60 31 78 ff \
+         36 04 00 64 ff 44 ff 14",
     );
+}
+
+#[test]
+fn variant_joins_without_an_implemented_form_are_refused() {
     refused("Dim b As Boolean\nCall T(b & \"x\")", LowerErrorKind::UnsupportedNode);
 }
 
