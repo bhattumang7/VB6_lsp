@@ -239,11 +239,45 @@ fn a_record_that_releases_nothing_has_no_entry() {
 }
 
 #[test]
+fn a_member_array_of_two_dimensions_lists_the_last_one_first() {
+    let section = text_section(
+        "Type T\n    s As String\n    a(1, 2 To 4) As Long\n    z As String\nEnd Type\nDim v As T\n",
+    );
+    let layout = table(
+        &section,
+        "4c 00 20 00 01 00 03 00 20 00 04 2c \
+         | 00 00 01 04 01 00 \
+         | 04 00 05 04 05 00 00 00 00 00 00 00 00 00 00 00 \
+           02 00 96 00 04 00 00 00 00 00 00 00 00 00 00 00 \
+           03 00 00 00 02 00 00 00 02 00 00 00 00 00 00 00 03 00 00 00 \
+         | 1c 00 01 04 1d 00",
+        &[],
+    );
+    let variable = record_variable(&section, 0x24, "69 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
+fn a_member_array_of_fixed_length_strings_numbers_the_record() {
+    let section = text_section(
+        "Type T\n    a(1 To 2) As String * 5\n    s As String\nEnd Type\nDim v As T\n",
+    );
+    let layout = table(
+        &section,
+        "40 00 18 00 01 00 02 00 10 00 04 3c \
+         | 00 00 05 24 01 00 00 00 0a 20 00 00 05 00 00 00 \
+           01 00 96 00 0a 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 01 00 00 00 20 00 00 00 \
+         | 14 00 01 24 0d 00 0c 00",
+        &[],
+    );
+    let variable = record_variable(&section, 0x1C, "69 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
 fn record_members_that_cannot_be_described_are_refused() {
     for members in [
         "a(1) As Object",
-        "a(1, 2) As Long",
-        "a(1) As String * 2",
         "a(1) As U",
         "f As String * 1\n    e As E",
     ] {
@@ -278,7 +312,7 @@ fn every_declared_record_has_a_layout_whether_used_or_not() {
 fn an_unused_record_that_cannot_be_described_is_refused() {
     let source = parse(
         "Module1",
-        "Type U\n    x As Long\nEnd Type\nType T\n    a(1, 2) As Long\nEnd Type\n",
+        "Type U\n    x As Long\nEnd Type\nType T\n    a(1) As Object\nEnd Type\n",
     );
     let name = source.bound().type_decls[1].sym_id;
     let expected = Unsupported::VariableType {

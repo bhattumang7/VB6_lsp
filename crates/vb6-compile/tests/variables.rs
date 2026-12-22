@@ -154,22 +154,70 @@ fn module() -> String {
 }
 
 #[test]
-fn fixed_arrays_of_objects_and_of_several_dimensions_are_refused() {
-    for (text, element) in [
-        ("Dim a(3) As Object\n", VbaType::Object),
-        ("Dim a(1, 2) As Long\n", VbaType::Long),
-    ] {
-        let vba_type = VbaType::Array(Box::new(element));
-        assert_eq!(refused(text), Unsupported::VariableType { module: module(), vba_type });
+fn fixed_arrays_of_objects_are_refused() {
+    let vba_type = VbaType::Array(Box::new(VbaType::Object));
+    let part = Unsupported::VariableType { module: module(), vba_type };
+    assert_eq!(refused("Dim a(3) As Object\n"), part);
+}
+
+#[test]
+fn a_fixed_array_lists_its_dimensions_from_the_last_to_the_first() {
+    // 2 by 3 by 4 elements: three bound pairs, last dimension first.
+    let entry = fixed(
+        "54 ff",
+        "00 00",
+        "96 00",
+        "04",
+        "04 00 00 00 07 00 00 00 03 00 00 00 ff ff ff ff 02 00 00 00 00 00 00 00",
+        "03",
+    )
+    .replacen("| 01 00", "| 03 00", 1);
+    check(&local("a(1, -1 To 1, 7 To 10) As Long"), 0x2C, table(1, &entry));
+}
+
+#[test]
+fn every_dimension_counts_towards_the_size_of_a_fixed_array() {
+    let source = parse("Module1", "Dim a(7, 8188) As Byte\n");
+    assert!(compile(project(vec![source.module()])).is_ok());
+    // Two bytes over, then a count that is too large before its last dimension.
+    for text in ["Dim a(1, 32756) As Byte\n", "Dim a(255, 255, 255) As Byte\n"] {
+        assert_eq!(refused(text), Unsupported::ArrayTooLarge { module: module() });
     }
 }
 
 #[test]
-fn an_array_of_fixed_length_strings_is_refused() {
-    for text in ["Dim a() As String * 5\n", "Dim a(1) As String * 5\n"] {
+fn a_fixed_array_of_fixed_length_strings() {
+    // Five characters take ten bytes; the element's type code follows the descriptor.
+    let entry = fixed("04 00", "00 00", "96 00", "0a", "02 00 00 00 00 00 00 00", "20");
+    let expected = format!("38 00 20 00 01 00 01 00 00 00 00 00 {entry}");
+    described("Dim a(1) As String * 5\n", &expected);
+}
+
+#[test]
+fn a_dynamic_array_of_fixed_length_strings() {
+    described(
+        "Dim a() As String * 5\n",
+        "16 00 08 00 00 00 01 00 00 00 00 00 | 00 00 05 01 00 00 00 00 00 00",
+    );
+}
+
+#[test]
+fn a_local_array_of_fixed_length_strings_is_refused() {
+    for text in ["a() As String * 5", "a(1) As String * 5"] {
         let vba_type = VbaType::Array(Box::new(VbaType::String));
-        assert_eq!(refused(text), Unsupported::VariableType { module: module(), vba_type });
+        let part = Unsupported::VariableType { module: module(), vba_type };
+        assert_eq!(refused(&local(text)), part);
     }
+}
+
+#[test]
+fn a_fixed_array_of_fixed_length_strings_is_limited_in_bytes() {
+    // 3276 elements of 20 bytes are 65,520.
+    let source = parse("Module1", "Dim a(3274) As String * 10\n");
+    assert!(compile(project(vec![source.module()])).is_ok());
+    assert_eq!(refused("Dim a(3276) As String * 10\n"), Unsupported::ArrayTooLarge {
+        module: module()
+    });
 }
 
 #[test]

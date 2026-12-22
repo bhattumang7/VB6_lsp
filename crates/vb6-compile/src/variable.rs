@@ -64,17 +64,11 @@ impl Kinds<'_> {
     pub(crate) fn slot_kind(&mut self, declared: &Declared) -> Result<SlotKind, KindError> {
         match declared.vba_type {
             VbaType::Array(element) => match declared.dimensions {
-                None if declared.fixed_length.is_none() => {
-                    let element = self.scalar(element, None, &mut Vec::new())?.0;
+                None => {
+                    let element = self.scalar(element, declared.fixed_length, &mut Vec::new())?.0;
                     Ok(dynamic_array(element))
                 }
-                // Arrays of fixed-length strings are not implemented.
-                None => Err(KindError::Unsupported),
-                Some(1) if declared.fixed_length.is_none() => {
-                    Ok(fixed_array(element, declared.bounds)?.0)
-                }
-                // The order of the bounds of several dimensions is not implemented.
-                Some(_) => Err(KindError::Unsupported),
+                Some(_) => Ok(fixed_array(element, declared.fixed_length, declared.bounds)?.0),
             },
             other => match declared.fixed_length {
                 Some(length) if length > LONGEST_PLAIN_FIXED_STRING => Err(KindError::Unsupported),
@@ -148,9 +142,10 @@ impl Kinds<'_> {
                 let element = self.scalar(element, member.fixed_string_len, open)?.0;
                 Ok((dynamic_array(element), Extent::same(4)))
             }
-            // Fixed-length string elements and several dimensions are not implemented.
-            Some(1) if member.fixed_string_len.is_none() => {
-                let (kind, element, count) = fixed_array(element, member.array_bounds.as_deref())?;
+            Some(_) => {
+                let bounds = member.array_bounds.as_deref();
+                let (kind, element, count) =
+                    fixed_array(element, member.fixed_string_len, bounds)?;
                 let stride = |size: u64| size.next_multiple_of(element.alignment) * count;
                 let extent = Extent {
                     size: stride(element.size),
@@ -159,7 +154,6 @@ impl Kinds<'_> {
                 };
                 Ok((kind, extent))
             }
-            Some(_) => Err(KindError::Unsupported),
         }
     }
 
@@ -246,55 +240,77 @@ fn dynamic_array(element: SlotKind) -> SlotKind {
     }))
 }
 
-/// A one-dimensional array of fixed size, with the descriptor it starts out with; also the extent
-/// of one element and the number of them.
+/// An array of fixed size, with the descriptor it starts out with; also the extent of one element
+/// and the number of them in all dimensions together.
 ///
-/// Arrays of objects, records, enumerations and fixed-length strings are not implemented.
+/// Arrays of objects, records and enumerations are not implemented.
 fn fixed_array(
     element: &VbaType,
+    fixed_length: Option<u16>,
     bounds: Option<&[ArrayBound]>,
 ) -> Result<(SlotKind, Extent, u64), KindError> {
-    let (element_code, size, features, kind) = match element {
-        VbaType::Byte => (17, 1_u16, 0, SlotKind::Number { size: 1 }),
-        VbaType::Boolean => (11, 2, 0, SlotKind::Number { size: 2 }),
-        VbaType::Integer => (2, 2, 0, SlotKind::Number { size: 2 }),
-        VbaType::Long => (3, 4, 0, SlotKind::Number { size: 4 }),
-        VbaType::Single => (4, 4, 0, SlotKind::Number { size: 4 }),
-        VbaType::Double => (5, 8, 0, SlotKind::Number { size: 8 }),
-        VbaType::Currency => (6, 8, 0, SlotKind::Number { size: 8 }),
-        VbaType::Date => (7, 8, 0, SlotKind::Number { size: 8 }),
-        VbaType::String => (8, 4, STRING_ELEMENTS, SlotKind::Text),
-        VbaType::Variant => (12, 16, VARIANT_ELEMENTS, SlotKind::Variant),
-        VbaType::Object
-        | VbaType::UserDefined(_)
-        | VbaType::Decimal
-        | VbaType::Any
-        | VbaType::Array(_) => return Err(KindError::Unsupported),
+    let (element_code, size, features, kind) = if let Some(length) = fixed_length {
+        // Two bytes a character in memory, one once converted.
+        (32, 2 * u32::from(length), 0, SlotKind::FixedText { length })
+    } else {
+        match element {
+            VbaType::Byte => (17, 1_u32, 0, SlotKind::Number { size: 1 }),
+            VbaType::Boolean => (11, 2, 0, SlotKind::Number { size: 2 }),
+            VbaType::Integer => (2, 2, 0, SlotKind::Number { size: 2 }),
+            VbaType::Long => (3, 4, 0, SlotKind::Number { size: 4 }),
+            VbaType::Single => (4, 4, 0, SlotKind::Number { size: 4 }),
+            VbaType::Double => (5, 8, 0, SlotKind::Number { size: 8 }),
+            VbaType::Currency => (6, 8, 0, SlotKind::Number { size: 8 }),
+            VbaType::Date => (7, 8, 0, SlotKind::Number { size: 8 }),
+            VbaType::String => (8, 4, STRING_ELEMENTS, SlotKind::Text),
+            VbaType::Variant => (12, 16, VARIANT_ELEMENTS, SlotKind::Variant),
+            VbaType::Object
+            | VbaType::UserDefined(_)
+            | VbaType::Decimal
+            | VbaType::Any
+            | VbaType::Array(_) => return Err(KindError::Unsupported),
+        }
     };
-    let Some([bound]) = bounds else {
-        return Err(KindError::Unsupported);
-    };
-    let count = bound
-        .upper
-        .checked_sub(bound.lower)
-        .and_then(|span| span.checked_add(1))
-        .and_then(|count| u64::try_from(count).ok())
-        .ok_or(KindError::Unsupported)?;
-    if count > MOST_FIXED_DATA || count * u64::from(size) > MOST_FIXED_DATA {
+    let bounds = bounds.filter(|bounds| !bounds.is_empty()).ok_or(KindError::Unsupported)?;
+    let mut count = 1_u64;
+    // The descriptor lists the last dimension first.
+    let mut list = Vec::with_capacity(8 * bounds.len());
+    for bound in bounds.iter().rev() {
+        let elements = bound
+            .upper
+            .checked_sub(bound.lower)
+            .and_then(|span| span.checked_add(1))
+            .and_then(|elements| u64::try_from(elements).ok())
+            .filter(|&elements| elements > 0)
+            .ok_or(KindError::Unsupported)?;
+        count = count.checked_mul(elements).ok_or(KindError::ArrayTooLarge)?;
+        if count > MOST_FIXED_DATA {
+            return Err(KindError::ArrayTooLarge);
+        }
+        let lower = i32::try_from(bound.lower).map_err(|_| KindError::Unsupported)?;
+        // The count is at most the largest data size.
+        list.extend((elements as u32).to_le_bytes());
+        list.extend(lower.to_le_bytes());
+    }
+    if count * u64::from(size) > MOST_FIXED_DATA {
         return Err(KindError::ArrayTooLarge);
     }
-    let lower = i32::try_from(bound.lower).map_err(|_| KindError::Unsupported)?;
 
+    let extent = match kind {
+        SlotKind::FixedText { .. } => {
+            Extent { size: size.into(), converted: u64::from(size / 2), alignment: 1 }
+        }
+        _ => Extent::same(size.into()),
+    };
     let features = STATIC_FIXED | EMBEDDED | HAS_ELEMENT_TYPE | features;
-    let mut header = Vec::with_capacity(0x18);
-    header.extend(1u16.to_le_bytes());
+    let dimensions = u16::try_from(bounds.len()).map_err(|_| KindError::Unsupported)?;
+    let mut header = Vec::with_capacity(0x10 + list.len());
+    header.extend(dimensions.to_le_bytes());
     header.extend(features.to_le_bytes());
-    header.extend(u32::from(size).to_le_bytes());
+    header.extend(size.to_le_bytes());
     // No locks and no data yet.
     header.extend([0; 8]);
-    // The count is at most the largest data size.
-    header.extend((count as u32).to_le_bytes());
-    header.extend(lower.to_le_bytes());
+    header.extend(list);
     let array = SlotKind::Array(Box::new(ArrayType {
         in_frame: false,
         no_header: false,
@@ -304,5 +320,5 @@ fn fixed_array(
         header,
         header_target: None,
     }));
-    Ok((array, Extent::same(size.into()), count))
+    Ok((array, extent, count))
 }
