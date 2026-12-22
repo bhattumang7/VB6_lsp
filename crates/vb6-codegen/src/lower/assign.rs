@@ -467,7 +467,7 @@ fn assign_concat_chain(site: &AssignSite, out: &mut Vec<u8>) -> Result<bool, Low
 /// temps to release. Every operand that materializes a fresh BSTR (a converted
 /// numeric or a fixed-length string) is store-kept (0x23) to a temp for later
 /// cleanup; so is every intermediate concat result except the last.
-fn emit_concat_operands(
+pub(super) fn emit_concat_operands(
     ctx: &LowerCtx,
     ops: &[NodeId],
     expr_arena: &ExprArena,

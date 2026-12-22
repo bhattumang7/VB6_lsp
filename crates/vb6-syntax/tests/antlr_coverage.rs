@@ -110,6 +110,7 @@ fn kind_name(n: &ExprNode) -> &'static str {
         OptionCompare { .. } => "OptionCompare",
         DeclareDecl { .. } => "DeclareDecl",
         FileIoStmt { .. } => "FileIoStmt",
+        PrintItem { .. } => "PrintItem",
         Label { .. } => "Label",
         JumpTarget { .. } => "JumpTarget",
         DefType { .. } => "DefType",
@@ -610,7 +611,7 @@ fn print_blank_to_channel() {
     assert!(!errors, "Print #n (blank) must parse without errors");
     let (has_channel, nargs) = fileio(&arena, FileIoKind::Print);
     assert!(has_channel, "Print #1 records the channel even with no items");
-    assert_eq!(nargs, 0, "blank Print prints no items → 0 args");
+    assert_eq!(nargs, 1, "blank Print holds only the empty entry that ends the line");
 }
 
 #[test]
@@ -628,7 +629,7 @@ fn write_blank_to_channel() {
     assert!(!errors, "Write #n (blank) must parse without errors");
     let (has_channel, nargs) = fileio(&arena, FileIoKind::Write);
     assert!(has_channel, "Write #1 records the channel even with no items");
-    assert_eq!(nargs, 0, "blank Write writes no items → 0 args");
+    assert_eq!(nargs, 1, "blank Write holds only the empty entry that ends the line");
 }
 
 #[test]
@@ -1826,7 +1827,10 @@ fn print_variable_channel() {
         "the channel is the variable f (NameRef), not a literal",
     );
     assert_eq!(args.len(), 1, "one print item");
-    assert!(matches!(at(&arena, args[0]), ExprNode::Literal { lit: AstLit::Str(_) }), "the item is the string \"x\"");
+    let ExprNode::PrintItem { value: Some(value), .. } = at(&arena, args[0]) else {
+        panic!("the argument is a print item with a value");
+    };
+    assert!(matches!(at(&arena, *value), ExprNode::Literal { lit: AstLit::Str(_) }), "the item is the string \"x\"");
 }
 
 #[test]

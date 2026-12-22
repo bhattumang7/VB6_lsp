@@ -2,6 +2,7 @@ use super::*;
 use super::assign::*;
 use super::decl::*;
 use super::expr::*;
+use super::file_io::lower_file_io;
 use super::intrinsics::*;
 
 
@@ -222,17 +223,7 @@ pub(super) fn lower_stmt(
             push_label_patch(ctx, out, *target);
             Ok(())
         }
-        ExprNode::FileIoStmt {
-            kind: FileIoKind::Open,
-            channel: Some(channel),
-            args,
-            channel_marks: _,
-            open_mode,
-            open_flags,
-        } => lower_file_open(ctx, *channel, args, *open_mode, *open_flags, expr_arena, out),
-        ExprNode::FileIoStmt { kind: FileIoKind::Close, args, .. } => {
-            lower_file_close(args, expr_arena, out)
-        }
+        ExprNode::FileIoStmt { .. } => lower_file_io(ctx, node_id, expr_arena, out),
         // `Debug.Print`/`Debug.Assert`/any other `Debug.X` statement: the
         // real VB6 compiler strips the ENTIRE construct at compile time —
         // it emits ZERO p-code, not merely a no-op opcode — for BOTH native
@@ -556,72 +547,6 @@ fn lower_on_go(
         };
         push_label_patch(ctx, out, target);
     }
-    Ok(())
-}
-
-/// A literal file number usable as a direct 1-byte immediate operand.
-fn literal_file_number(expr_arena: &ExprArena, id: NodeId) -> Result<u8, LowerError> {
-    match expr_arena.get(id) {
-        ExprNode::Literal { lit: AstLit::Int(v) } if (0..=255).contains(v) => Ok(*v as u8),
-        _ => Err(LowerError::UnsupportedNode),
-    }
-}
-
-/// `Open path For mode [Access access] [Lock lock | Shared] As #n`
-/// (a literal string path and a literal file number, no `Len=`
-/// clause): `1b <pool idx (2 bytes)>` pushes the interned path
-/// string, `f4 <n>` pushes the file number as a direct 1-byte
-/// immediate (same convention as Close), `f4 ff` pushes a fixed
-/// sentinel byte (invariant across every mode/access/lock
-/// combination captured; the `Len=` clause is a separate, ungrounded
-/// mechanism so is gated off rather than guessed), then `fe 5d
-/// <mode> <flags>` is the Open runtime call: `mode` is the file-mode
-/// byte and `flags` packs `(lock_code << 4) | access_code` exactly
-/// as `open_mode`/`open_flags` are encoded on the AST node.
-/// Oracle-confirmed across eleven captures spanning every mode
-/// (Input/Output/Random/Append/Binary), every Access combination
-/// (Read/Write/ReadWrite), and every Lock/Shared combination —
-/// `oracle_bank/c24_fileio_open_*`.
-fn lower_file_open(
-    ctx: &LowerCtx,
-    channel: NodeId,
-    args: &[NodeId],
-    open_mode: u8,
-    open_flags: u8,
-    expr_arena: &ExprArena,
-    out: &mut Vec<u8>,
-) -> Result<(), LowerError> {
-    if args.len() != 1 || open_flags == 0xf {
-        return Err(LowerError::UnsupportedNode);
-    }
-    let path = match expr_arena.get(args[0]) {
-        ExprNode::Literal { lit: AstLit::Str(s) } => s.clone(),
-        _ => return Err(LowerError::UnsupportedNode),
-    };
-    let n = literal_file_number(expr_arena, channel)?;
-    let idx = ctx.intern_string(&path);
-    ctx.call_next.set(ctx.call_next.get() + 1);
-    out.push(0x1b);
-    out.extend_from_slice(&idx.to_le_bytes());
-    out.extend_from_slice(&[0xf4, n, 0xf4, 0xff, 0xfe, 0x5d, open_mode, open_flags]);
-    Ok(())
-}
-
-/// `Close #n` (a SINGLE literal file number): `0xf4 <n>` (the file
-/// number as a direct 1-byte immediate operand, not a general stack
-/// push) then `0xfd 0x3d` (the Close runtime call), no further
-/// operand. Oracle-confirmed: `oracle_bank/c23_fileio_close`
-/// (`Close #1`) and `oracle_bank/c23_fileio_close_chan5` (`Close
-/// #5`, confirming the operand tracks the literal channel number,
-/// not some other fixed value). `Close #expr` (a non-literal channel
-/// expression) and `Close #a, #b` (2+ channels) are BOTH gated — no
-/// capture distinguishes either shape from this one.
-fn lower_file_close(args: &[NodeId], expr_arena: &ExprArena, out: &mut Vec<u8>) -> Result<(), LowerError> {
-    if args.len() != 1 {
-        return Err(LowerError::UnsupportedNode);
-    }
-    let n = literal_file_number(expr_arena, args[0])?;
-    out.extend_from_slice(&[0xf4, n, 0xfd, 0x3d]);
     Ok(())
 }
 

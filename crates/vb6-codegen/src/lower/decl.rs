@@ -1,4 +1,5 @@
 use super::*;
+use super::file_io::file_io_string_temps;
 use super::expr::*;
 use super::stmt::*;
 
@@ -138,6 +139,7 @@ pub(super) fn count_concat_temps(module: &BoundModule, proc: &BoundProc, node_id
                 0
             }
         }
+        ExprNode::FileIoStmt { .. } => file_io_string_temps(module, proc, node_id, expr_arena),
         other => sum_nested(other, c),
     }
 }

@@ -4,7 +4,7 @@
 mod common;
 use common::{parse, parse_kind};
 use vb6_syntax::frontend::parser::ModuleKind;
-use vb6_syntax::frontend::ast::{ExprNode, FileIoKind};
+use vb6_syntax::frontend::ast::{AstLit, ExprNode, FileIoKind, PrintItemKind, PrintSeparator};
 
 fn clean(body: &str) {
     let p = parse_kind(&format!("Sub S()\n{body}\nEnd Sub\n"), ModuleKind::Class);
@@ -38,11 +38,12 @@ fn tab_keeps_its_argument_in_the_tree() {
         panic!("not a Print")
     };
     assert_eq!(args.len(), 2);
-    let ExprNode::Call { func, args: call_args } = p.node(args[0]) else { panic!("not a call") };
-    let ExprNode::NameRef { sym, .. } = p.node(*func) else { panic!("not a name") };
-    assert_eq!(p.name(*sym), "Tab");
-    let ExprNode::ArgList { args: a } = p.node(*call_args) else { panic!("no arglist") };
-    assert_eq!(a.len(), 1);
+    let ExprNode::PrintItem { kind: PrintItemKind::Tab, value: Some(column), separator: PrintSeparator::Semicolon } =
+        p.node(args[0])
+    else {
+        panic!("not a Tab item")
+    };
+    assert!(matches!(p.node(*column), ExprNode::Literal { lit: AstLit::Int(5) }));
 }
 
 #[test]

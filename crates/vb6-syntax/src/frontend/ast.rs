@@ -462,6 +462,12 @@ pub enum ExprNode {
         open_flags: u8,
     },
 
+    /// One entry of a `Print #` / `Write #` output list. `value` is `None` for an
+    /// empty entry (nothing written before the separator) and for `Tab` without a
+    /// column. The list of a statement ends with the entry whose separator is
+    /// [`PrintSeparator::End`], so `Print #1, a;` holds `a` and an empty last entry.
+    PrintItem { kind: PrintItemKind, value: Option<NodeId>, separator: PrintSeparator },
+
     /// Line label definition at the start of a statement: a named label
     /// (`Foo:`) or a numeric line label (`100`). `target` carries the interned
     /// label symbol or the line-number value, so a numeric label is preserved
@@ -485,6 +491,28 @@ pub enum ExprNode {
     /// the `Attribute Member.VB_UserMemId = 0` form (`None` for module-level
     /// attributes); `values` are the literal value expressions.
     Attribute { target: Option<u32>, name: u32, values: Vec<NodeId> },
+}
+
+/// What a [`ExprNode::PrintItem`] writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintItemKind {
+    /// The value of an expression.
+    Value,
+    /// `Spc(n)`.
+    Spc,
+    /// `Tab` or `Tab(n)`.
+    Tab,
+}
+
+/// What follows a [`ExprNode::PrintItem`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrintSeparator {
+    /// `;`, or no punctuation before the next item.
+    Semicolon,
+    /// `,`.
+    Comma,
+    /// The end of the statement.
+    End,
 }
 
 /// Kind of file I/O statement for [`ExprNode::FileIoStmt`].

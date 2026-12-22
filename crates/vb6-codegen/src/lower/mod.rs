@@ -31,6 +31,7 @@ mod argcoerce;
 mod assign;
 mod decl;
 mod expr;
+mod file_io;
 mod intrinsics;
 mod stmt;
 
@@ -752,6 +753,9 @@ pub(super) enum ModuleConstEntry {
     /// proc to reveal the class-dependence. Deduped by `(kind, class_sym)`
     /// like `Class`, not a bare unit value.
     MemberType(u32),
+    /// The item list of a `Print #`, `Write #` or `Input #` statement: a count
+    /// and one code byte per item.
+    ItemList(Vec<u8>),
 }
 
 impl LowerCtx<'_> {

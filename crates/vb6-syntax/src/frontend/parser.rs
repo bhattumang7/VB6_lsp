@@ -18,6 +18,7 @@ const CC_NOT_BP: u8 = 10;
 const CC_SIGN_BP: u8 = 26;
 use crate::frontend::ast::{
     AstLit, BinOpKind, DoKind, ExitKind, ExprArena, ExprNode, FileIoKind, LabelRef, NodeId,
+    PrintItemKind, PrintSeparator,
     NodeSpans, OnErrorKind, ProcKind, Radix, ResumeTarget, UnOpKind,
 };
 use crate::frontend::diagnostics::*;
@@ -1402,8 +1403,20 @@ impl<'src> Parser<'src> {
         }
         let lines = self.line_continuations as usize + 1;
         let mut total = cost::ASSIGNMENT + cost::PER_PHYSICAL_LINE * lines + extra;
-        for (i, item) in items.iter().enumerate() {
+        // Empty entries of a file output list cost nothing.
+        let written = items.iter().filter(|item| {
+            !matches!(arena.get(**item), ExprNode::PrintItem { kind: PrintItemKind::Value, value: None, .. })
+        });
+        for (i, item) in written.enumerate() {
+            let separator_cost = if i > 0 { cost::ITEM_SEPARATOR } else { 0 };
             let (expr, wrapper) = match arena.get(*item) {
+                // A bare `Tab` costs what a name does.
+                ExprNode::PrintItem { value: None, .. } => {
+                    total += cost::NAME_OR_INTEGER + separator_cost;
+                    continue;
+                }
+                ExprNode::PrintItem { kind: PrintItemKind::Value, value: Some(value), .. } => (*value, 0),
+                ExprNode::PrintItem { value: Some(value), .. } => (*value, cost::SPC_OR_TAB),
                 ExprNode::Call { func, args } if self.is_spc_or_tab(arena, *func) => match arena.get(*args) {
                     ExprNode::ArgList { args } if args.len() == 1 => (args[0], cost::SPC_OR_TAB),
                     _ => return false,
@@ -1411,7 +1424,7 @@ impl<'src> Parser<'src> {
                 _ => (*item, 0),
             };
             let Some(size) = line_size::expression_part(arena, expr) else { return false };
-            total += size + wrapper + if i > 0 { cost::ITEM_SEPARATOR } else { 0 };
+            total += size + wrapper + separator_cost;
         }
         total > MAX_LINE_CODE_SIZE
     }
@@ -2231,6 +2244,61 @@ impl<'src> Parser<'src> {
                 break;
             }
         }
+    }
+
+    /// The items of a `Print #` / `Write #` list, each with the separator that
+    /// follows it; the list ends with the entry that ends the statement.
+    fn parse_file_output_items(&mut self, arena: &mut ExprArena, args: &mut Vec<NodeId>) {
+        loop {
+            let before = self.peek().span.start;
+            let next = self.peek().kind.clone();
+            let (kind, value) = match next {
+                TokenKind::Kw(Kw::Spc) => (PrintItemKind::Spc, self.parse_position_operand(arena, true)),
+                TokenKind::Kw(Kw::Tab) => (PrintItemKind::Tab, self.parse_position_operand(arena, false)),
+                TokenKind::Kw(Kw::Semi) | TokenKind::Kw(Kw::Comma) => (PrintItemKind::Value, None),
+                _ if self.at_output_list_end() => (PrintItemKind::Value, None),
+                _ => match self.try_parse_expr(arena) {
+                    Some(value) if self.peek().span.start != before => (PrintItemKind::Value, Some(value)),
+                    _ => return,
+                },
+            };
+            let separator = if self.eat(TokenKind::Kw(Kw::Semi)) {
+                PrintSeparator::Semicolon
+            } else if self.eat(TokenKind::Kw(Kw::Comma)) {
+                PrintSeparator::Comma
+            } else if self.at_output_list_end() {
+                PrintSeparator::End
+            } else {
+                PrintSeparator::Semicolon
+            };
+            args.push(arena.alloc(ExprNode::PrintItem { kind, value, separator }));
+            if separator == PrintSeparator::End || self.peek().span.start == before {
+                return;
+            }
+        }
+    }
+
+    /// Whether an output list stops here: at the end of the line, at a colon, or at
+    /// the `Else` of a single-line `If`.
+    fn at_output_list_end(&mut self) -> bool {
+        self.at_statement_end()
+            || self.peek().kind == TokenKind::Kw(Kw::Colon)
+            || (self.in_inline_if && self.peek().kind == TokenKind::Kw(Kw::Else))
+    }
+
+    /// The bracketed operand of `Spc` or `Tab`; `Spc` requires it. The item ends at
+    /// the closing bracket, so nothing is chained onto it.
+    fn parse_position_operand(&mut self, arena: &mut ExprArena, required: bool) -> Option<NodeId> {
+        self.advance();
+        if self.eat(TokenKind::Kw(Kw::LParen)) {
+            let operand = self.parse_expr(arena, 0);
+            self.expect(TokenKind::Kw(Kw::RParen), ERR_EXPECTED_RPAREN);
+            return Some(operand);
+        }
+        if required {
+            self.expect(TokenKind::Kw(Kw::LParen), ERR_UNEXPECTED_TOKEN);
+        }
+        None
     }
 
     /// One item of a `Print`-family list: an expression, or the `Tab[(n)]` /
@@ -5444,7 +5512,7 @@ impl<'src> Parser<'src> {
         let mut args = Vec::new();
         let first_span = self.current_span();
         if self.expect_comma() {
-            self.parse_print_method_items(arena, &mut args);
+            self.parse_file_output_items(arena, &mut args);
         }
         // `Print #n, expr` and `Write #n, expr` cost 2 more than an assignment of the first
         // expression, and the channel's own expression.
