@@ -97,6 +97,11 @@ fn char_len(text: &[u8], code_page: &'static Encoding) -> usize {
     }
 }
 
+/// The help file path as the program header holds it.
+pub fn header_help_file<'a>(path: &'a [u8], code_page: &'static Encoding) -> &'a [u8] {
+    cut(path, HELP_FILE_LIMIT, code_page)
+}
+
 fn cut<'a>(text: &'a [u8], limit: usize, code_page: &'static Encoding) -> &'a [u8] {
     if text.len() <= limit {
         return text;

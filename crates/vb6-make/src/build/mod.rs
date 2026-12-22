@@ -39,12 +39,15 @@ pub struct BuildInput {
     /// The code page of the project's files and of every name in the program.
     pub code_page: &'static Encoding,
     pub code_page_id: u16,
+    /// The default locale of the user building, which decides how names compare.
     pub lcid: u32,
     /// The language of the development environment, which the version
     /// resource is written in.
     pub environment_language: u16,
     /// The identifier made for this build, if one could be made.
     pub project_id: Option<[u8; 16]>,
+    /// The identifier made for the project's type library, if one could be made.
+    pub library_id: Option<[u8; 16]>,
     pub timestamp: u32,
 }
 

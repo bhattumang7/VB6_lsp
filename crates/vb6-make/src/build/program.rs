@@ -10,6 +10,7 @@ use vb6_compile::{
    
 };
 use vb6_formats::res::{ResourceEntry, ResourceType};
+use vb6_formats::vbp::ProjectType;
 use vb6_image::{ProcCode, PROJECT_HEADER_LEN};
 use vb6_link::{Input, LinkOptions, Subsystem, Version};
 use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags, SectionId};
@@ -18,7 +19,9 @@ use super::project::{Module, Project};
 use super::{BuildError, BuildInput};
 use crate::icon::{icon_resources, IconIds};
 use crate::options::BuildOptions;
-use crate::program::{place_program, Names, ProgramError, ProgramInput};
+use crate::program::{
+    header_help_file, place_program, registration_data, Names, ProgramError, ProgramInput, Registration, TypeLibrary,
+};
 use crate::settings::{is_in_process, leading_number, ProjectSettings};
 use crate::user_resources::user_resources;
 use crate::version::{version_resource, VersionDetails};
@@ -27,7 +30,7 @@ use crate::version::{version_resource, VersionDetails};
 const ENTRY_SYMBOL: &str = "__vbaS";
 /// Section flags of the resources of the project's resource file and of the version.
 const USER_RESOURCE: u32 = 2;
-/// The first of the two locales in the project tables, whatever the system's is.
+/// The first of the two locales in the project tables, whatever the user's is.
 const ENGLISH_US: u32 = 0x409;
 
 /// Names go to the object file in the code page it is written with.
@@ -99,6 +102,15 @@ pub(super) fn make(
             Ok::<_, BuildError>(stub.name.unwrap_or_default())
         })
         .transpose()?;
+    let description = optional("Description")?;
+    let registration = registration_data(&Registration {
+        kind: project.file.project_type,
+        project_name: &project_name,
+        description: description.as_deref(),
+        help_file: help_file.as_deref(),
+        library: type_library(input, project.file.project_type),
+        code_page,
+    });
     let program = ProgramInput {
         kind: project.file.project_type,
         settings: settings.clone(),
@@ -108,12 +120,12 @@ pub(super) fn make(
         names: Names {
             base_name: encode(&output_stem)?,
             title: encode(title)?,
-            help_file: help_file.clone().unwrap_or_default(),
+            help_file: header_help_file(help_file.as_deref().unwrap_or_default(), code_page).to_vec(),
             project_name: project_name.clone(),
         },
         sub_main,
         project_info: None,
-        registration: Vec::new(),
+        registration,
         icon: input.default_icon.clone(),
         used_builtin_controls: 0,
         dispatch_slots: 0,
@@ -133,7 +145,7 @@ pub(super) fn make(
     let source = ProjectSource {
         facts: ProjectFacts {
             name: project_name,
-            description: optional("Description")?,
+            description,
             help_file,
             help_context: project.text.value("HelpContextID").map_or(0, |v| leading_number(v) as u32),
             id: input.project_id.unwrap_or_default(),
@@ -199,6 +211,16 @@ pub(super) fn make(
         timestamp: input.timestamp,
     };
     vb6_link::link(&link, &[Input { name: object_name, data: object }]).map_err(BuildError::Link)
+}
+
+/// The attributes of the project's type library when no compatible component
+/// supplies them: a new identifier and the first version.
+fn type_library(input: &BuildInput, kind: ProjectType) -> TypeLibrary {
+    let flags = match kind {
+        ProjectType::Control => unimplemented!("the type library flags of a control project"),
+        _ => 0,
+    };
+    TypeLibrary { id: input.library_id.unwrap_or_default(), major: 1, minor: 0, flags }
 }
 
 /// The first unused object file name beside the output.

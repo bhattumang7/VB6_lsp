@@ -126,7 +126,7 @@ fn headers(file: &mut Pieces) {
     optional.extend(dwords(&[0x10_0000, 0x1000, 0x10_0000, 0x1000, 0, 16]));
     file.add(0xC8, "optional header", optional);
     let mut directories = [(0, 0); 16];
-    directories[1] = (0x1474, 0x28);
+    directories[1] = (0x14B4, 0x28);
     directories[2] = (RESOURCES, 0x310);
     directories[12] = (0x1000, 0x10);
     let directories: Vec<u32> = directories.iter().flat_map(|&(a, s)| [a, s]).collect();
@@ -134,7 +134,7 @@ fn headers(file: &mut Pieces) {
     file.add(
         0x1A8,
         ".text header",
-        section_header(".text", 0x4E4, 0x1000, 0x1000, 0x1000, 0x6000_0020),
+        section_header(".text", 0x524, 0x1000, 0x1000, 0x1000, 0x6000_0020),
     );
     file.add(
         0x1D0,
@@ -149,6 +149,19 @@ fn headers(file: &mut Pieces) {
     file.pad(0x1000);
 }
 
+/// The registration data: the offsets of the project name and of the help
+/// file's directory, the type library's identifier, then its flags, major and
+/// minor version, followed by the two strings.
+fn registration() -> Vec<u8> {
+    let mut bytes = dwords(&[0, 0x30, 0x40, 0]);
+    bytes.extend([0x5A; 16]);
+    bytes.extend(words(&[0, 0, 0, 1, 0, 0, 0, 0]));
+    bytes.extend(b"Project1\0\0\0\0\0\0\0\0\0");
+    // Up to the next multiple of four.
+    bytes.resize(0x44, 0);
+    bytes
+}
+
 /// The import slots, the thunks, the start of the program and what the module
 /// compiles to before the program header.
 fn start_and_module(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
@@ -156,7 +169,7 @@ fn start_and_module(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
     piece(
         0x000,
         "import slots",
-        dwords(&[0x14BA, 0x14D0, 0x8000_0064, 0]),
+        dwords(&[0x14FA, 0x1510, 0x8000_0064, 0]),
     );
     for (at, slot) in [(0x10, 0x00), (0x16, 0x04), (0x1C, 0x08)] {
         piece(
@@ -168,35 +181,37 @@ fn start_and_module(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
     piece(0x022, "alignment", vec![0; 2]);
     // Push the program header's address and call the thunk of ordinal 100.
     let mut start = vec![0x68];
-    start.extend(dwords(&[text(0x78)]));
+    start.extend(dwords(&[text(0xBC)]));
     start.push(0xE8);
     start.extend(dwords(&[0x1C_u32.wrapping_sub(0x2E)]));
     piece(0x024, "entry code", start);
     piece(0x02E, "alignment", vec![0; 2]);
 
+    piece(0x030, "registration data", registration());
+
     // Object information: index, object table, no private object, descriptor,
     // storage, one method and its table, no constants and their table.
     let mut information = words(&[1, 0]);
     information.extend(dwords(&[
-        text(0x10C),
+        text(0x150),
         0,
         u32::MAX,
         u32::MAX,
         0,
-        text(0x160),
+        text(0x1A4),
         DATA,
     ]));
     information.extend(dwords(&[1]));
-    information.extend(dwords(&[text(0x68), 0]));
-    information.extend(dwords(&[0, 0, text(0x68)]));
-    piece(0x030, "object information", information);
-    piece(0x068, "method table", dwords(&[text(0x424)]));
+    information.extend(dwords(&[text(0xAC), 0]));
+    information.extend(dwords(&[0, 0, text(0xAC)]));
+    piece(0x074, "object information", information);
+    piece(0x0AC, "method table", dwords(&[text(0x468)]));
     let mut stub = vec![0xBA];
-    stub.extend(dwords(&[text(0x424)]));
+    stub.extend(dwords(&[text(0x468)]));
     stub.push(0xB9);
     stub.extend(dwords(&[text(0x16)]));
     stub.extend([0xFF, 0xE1]);
-    piece(0x06C, "stub of Sub Main", stub);
+    piece(0x0B0, "stub of Sub Main", stub);
 }
 
 fn program_header(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
@@ -206,53 +221,53 @@ fn program_header(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
     header.extend(b"*\0\0\0\0\0\0\0\0\0\0\0\0\0");
     header.extend(words(&[10]));
     // Both locales, Sub Main's stub, the project information.
-    header.extend(dwords(&[0x409, 0x409, text(0x6C), text(0x1B0)]));
+    header.extend(dwords(&[0x409, 0x409, text(0xB0), text(0x1F4)]));
     // Built-in classes: the ones every program uses, the rest of the mask set.
     header.extend(dwords(&[0x0030_F000, 0xFFFF_FF00]));
     // Single threaded; one thread; no designed modules, components or slots.
     header.extend(dwords(&[8, 1]));
     header.extend(words(&[0, 0, 0, 0]));
-    // The empty tables of designed modules, components and registration.
-    header.extend(dwords(&[text(0x30), text(0x30), text(0x24)]));
+    // The empty tables of designed modules and components; the registration data.
+    header.extend(dwords(&[text(0x74), text(0x74), text(0x30)]));
     // Offsets of the base name, title, help file and project name.
     header.extend(dwords(&[0x78, 0x81, 0x8A, 0x8B]));
     header.extend([0; 16]);
     assert_eq!(header.len(), 0x78);
-    piece(0x078, "program header", header);
-    piece(0x0F0, "names", b"Project1\0Project1\0\0Project1\0".to_vec());
+    piece(0x0BC, "program header", header);
+    piece(0x134, "names", b"Project1\0Project1\0\0Project1\0".to_vec());
 }
 
 fn object_table(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
     // Storage of the project's objects, the project information, the scratch area.
-    let mut table = dwords(&[0, DATA + 0x20, text(0x3F0), u32::MAX, 0, DATA + 0x10]);
+    let mut table = dwords(&[0, DATA + 0x20, text(0x434), u32::MAX, 0, DATA + 0x10]);
     // No identifier, flagged as having one; one object.
     table.extend([0; 16]);
     table.extend(words(&[8, 1, 1, 0]));
-    table.extend(dwords(&[text(0x160), 0, 0, 0, text(0x198)]));
+    table.extend(dwords(&[text(0x1A4), 0, 0, 0, text(0x1DC)]));
     table.extend(dwords(&[0x409, 0x409, 0, 2]));
     assert_eq!(table.len(), 0x54);
-    piece(0x10C, "object table", table);
+    piece(0x150, "object table", table);
     // Object information, data description, storage, name, one method and no
     // list of names, the code page, a standard module.
     let descriptor = dwords(&[
-        text(0x30),
+        text(0x74),
         u32::MAX,
-        text(0x1A4),
+        text(0x1E8),
         0,
         DATA + 8,
         0,
-        text(0x190),
+        text(0x1D4),
         1,
         0,
         1252,
         0x1_0001,
         0,
     ]);
-    piece(0x160, "module descriptor", descriptor);
-    piece(0x190, "module name", b"Module1\0".to_vec());
-    piece(0x198, "project name", b"Project1\0\0\0\0".to_vec());
+    piece(0x1A4, "module descriptor", descriptor);
+    piece(0x1D4, "module name", b"Module1\0".to_vec());
+    piece(0x1DC, "project name", b"Project1\0\0\0\0".to_vec());
     piece(
-        0x1A4,
+        0x1E8,
         "data description",
         [words(&[12, 8]), vec![0; 8]].concat(),
     );
@@ -262,73 +277,73 @@ fn project_records(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
     let mut root = vec![0; 0x23C];
     for (at, value) in [
         (0x00, 500),
-        (0x04, text(0x10C)),
+        (0x04, text(0x150)),
         // The code's bounds, and the size and start of the uninitialised data.
-        (0x0C, text(0x460)),
-        (0x10, text(0x470)),
+        (0x0C, text(0x4A0)),
+        (0x10, text(0x4B0)),
         (0x14, 0x2C4),
         (0x18, DATA),
         // The exception handler's thunk and the empty table of external functions.
         (0x1C, text(0x10)),
-        (0x234, text(0x30)),
+        (0x234, text(0x74)),
     ] {
         root[at..at + 4].copy_from_slice(&dwords(&[value]));
     }
-    piece(0x1B0, "root record", root);
-    piece(0x3EC, "module pointer table", dwords(&[u32::MAX]));
+    piece(0x1F4, "root record", root);
+    piece(0x430, "module pointer table", dwords(&[u32::MAX]));
     let information = dwords(&[
         0,
-        text(0x10C),
+        text(0x150),
         u32::MAX,
         0,
-        text(0x3EC),
+        text(0x430),
         0,
         0,
         0,
         u32::MAX,
         0,
     ]);
-    piece(0x3F0, "project information", information);
+    piece(0x434, "project information", information);
 }
 
 fn procedure_and_imports(piece: &mut impl FnMut(u32, &'static str, Vec<u8>)) {
     // Push the constant 5, store it in the local at -0x88, leave.
     piece(
-        0x418,
+        0x45C,
         "p-code",
         vec![0xF5, 5, 0, 0, 0, 0x71, 0x78, 0xFF, 0x14],
     );
-    piece(0x421, "alignment", vec![0; 3]);
-    let mut descriptor = dwords(&[text(0x30)]);
+    piece(0x465, "alignment", vec![0; 3]);
+    let mut descriptor = dwords(&[text(0x74)]);
     // Argument bytes, frame bytes, code bytes, descriptor size, no release tables.
     descriptor.extend(words(&[4, 4, 12, 0x24, 0, 0, 0, 0]));
-    piece(0x424, "procedure descriptor", descriptor);
-    piece(0x438, "descriptor end", vec![0; 4]);
-    piece(0x43C, "first release table", dwords(&[12, 0, 0]));
-    piece(0x448, "second release table", dwords(&[12, 0, 0]));
-    piece(0x454, "filler", vec![0xCC; 12]);
-    piece(0x460, "start of code", vec![0xE9; 4]);
-    piece(0x464, "filler", vec![0xCC; 12]);
-    piece(0x470, "end of code", vec![0x9E; 4]);
+    piece(0x468, "procedure descriptor", descriptor);
+    piece(0x47C, "descriptor end", vec![0; 4]);
+    piece(0x480, "first release table", dwords(&[12, 0, 0]));
+    piece(0x48C, "second release table", dwords(&[12, 0, 0]));
+    piece(0x498, "filler", vec![0xCC; 8]);
+    piece(0x4A0, "start of code", vec![0xE9; 4]);
+    piece(0x4A4, "filler", vec![0xCC; 12]);
+    piece(0x4B0, "end of code", vec![0x9E; 4]);
     // One library: its lookup list, name and import slots; then the empty entry.
     piece(
-        0x474,
+        0x4B4,
         "import descriptor",
-        dwords(&[0x149C, 0, 0, 0x14AC, 0x1000]),
+        dwords(&[0x14DC, 0, 0, 0x14EC, 0x1000]),
     );
-    piece(0x488, "last import descriptor", vec![0; 20]);
+    piece(0x4C8, "last import descriptor", vec![0; 20]);
     piece(
-        0x49C,
+        0x4DC,
         "lookup list",
-        dwords(&[0x14BA, 0x14D0, 0x8000_0064, 0]),
+        dwords(&[0x14FA, 0x1510, 0x8000_0064, 0]),
     );
-    piece(0x4AC, "library name", b"MSVBVM60.DLL\0\0".to_vec());
+    piece(0x4EC, "library name", b"MSVBVM60.DLL\0\0".to_vec());
     piece(
-        0x4BA,
+        0x4FA,
         "exception handler name",
         b"\0\0__vbaExceptHandler\0\0".to_vec(),
     );
-    piece(0x4D0, "engine name", b"\0\0ProcCallEngine\0\0".to_vec());
+    piece(0x510, "engine name", b"\0\0ProcCallEngine\0\0".to_vec());
 }
 
 /// One block of a version resource: its size, the size and type of its value,

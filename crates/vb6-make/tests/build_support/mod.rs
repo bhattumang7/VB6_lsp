@@ -60,6 +60,7 @@ impl Folder {
             lcid: 0x409,
             environment_language: 0x409,
             project_id: None,
+            library_id: Some([0x5a; 16]),
             timestamp: 0x1234_5678,
         }
     }

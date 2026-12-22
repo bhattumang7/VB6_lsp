@@ -149,7 +149,7 @@ fn the_builds_identifier_and_the_environments_language() {
 }
 
 #[test]
-fn the_systems_locale_is_only_the_second_of_the_tables_two() {
+fn the_users_locale_is_only_the_second_of_the_tables_two() {
     let folder = Folder::new("locales");
     folder.write("p.vbp", PCODE);
     folder.write("Module1.bas", MODULE);
@@ -218,4 +218,82 @@ fn each_modules_descriptor_counts_its_procedures() {
         assert_eq!(image.dword(descriptor + 0x1C), count, "module {index}");
         assert_eq!(image.dword(descriptor + 0x20), 0, "module {index}");
     }
+}
+
+/// The program header and the registration data of a project of one standard
+/// module with `settings` added to its project file.
+fn header_and_registration(
+    test: &str,
+    settings: &str,
+    library_id: Option<[u8; 16]>,
+    length: usize,
+) -> (Vec<u8>, Vec<u8>) {
+    let folder = Folder::new(test);
+    folder.write("p.vbp", &format!("{PCODE}Name=\"Project1\"\r\n{settings}"));
+    folder.write("Module1.bas", MODULE);
+    let mut input = folder.input("p.vbp");
+    input.library_id = library_id;
+    let image = Image::read(&std::fs::read(build(&input).unwrap()).unwrap());
+    let header_address = dword(image.at(image.entry, 5), 1);
+    // The header, then room for its strings.
+    let header = image.at(header_address, 0x78 + 0x140).to_vec();
+    let registration = image.at(dword(&header, 0x54), length).to_vec();
+    (header, registration)
+}
+
+/// The record of the registration data: the string offsets and the library's
+/// identifier, flags and version.
+fn registration_record(name: u32, directory: u32, description: u32, id: [u8; 16]) -> Vec<u8> {
+    let mut record: Vec<u8> =
+        [0, name, directory, description].iter().flat_map(|value| value.to_le_bytes()).collect();
+    record.extend(id);
+    record.extend([0; 4]);
+    // No flags; version 1.0.
+    record.extend([0, 0, 1, 0, 0, 0, 0, 0]);
+    record
+}
+
+#[test]
+fn the_registration_data_holds_the_type_library_and_the_projects_texts() {
+    let id = *b"LIBRARY-IDENTITY";
+    let (_, data) = header_and_registration(
+        "registration_texts",
+        "Description=\"About it\"\r\nHelpFile=\"C:\\help\\a.hlp\"\r\n",
+        Some(id),
+        0x58,
+    );
+    let mut expected = registration_record(0x30, 0x50, 0x40, id);
+    expected.resize(0x30, 0);
+    expected.extend_from_slice(b"Project1\0\0\0\0\0\0\0\0");
+    expected.extend_from_slice(b"About it\0\0\0\0\0\0\0\0");
+    expected.extend_from_slice(b"C:\\help\0");
+    assert_eq!(data, expected);
+}
+
+#[test]
+fn an_empty_description_and_no_library_identifier_leave_nothing() {
+    let (_, data) = header_and_registration("registration_empty", "Description=\"\"\r\n", None, 0x41);
+    let mut expected = registration_record(0x30, 0x40, 0, [0; 16]);
+    expected.resize(0x30, 0);
+    expected.extend_from_slice(b"Project1\0\0\0\0\0\0\0\0\0");
+    assert_eq!(data, expected);
+}
+
+#[test]
+fn the_header_keeps_259_bytes_of_the_help_file() {
+    let path = format!("C:\\d\\{}", "a".repeat(300));
+    let (header, data) = header_and_registration(
+        "long_help_file",
+        &format!("HelpFile=\"{path}\"\r\n"),
+        Some([7; 16]),
+        0x45,
+    );
+    let at = dword(&header, 0x60) as usize;
+    assert_eq!(&header[at..at + 260], [&path.as_bytes()[..259], &[0]].concat());
+    // The project name follows straight after.
+    assert_eq!(dword(&header, 0x64) as usize, at + 260);
+    let mut expected = registration_record(0x30, 0x40, 0, [7; 16]);
+    expected.resize(0x30, 0);
+    expected.extend_from_slice(b"Project1\0\0\0\0\0\0\0\0C:\\d\0");
+    assert_eq!(data, expected);
 }
