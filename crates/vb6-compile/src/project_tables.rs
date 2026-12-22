@@ -1,4 +1,4 @@
-//! The object table and the project information of a project of standard modules.
+//! The object table and the project information of a project.
 
 use vb6_image::{
     ArenaId, Arenas, Body, BssSymbol, ObjectDescriptor, ObjectStorage, ObjectTable, ProjectInfo,
@@ -79,7 +79,7 @@ pub struct ModuleStatics {
     pub storage: u32,
 }
 
-/// What one compiled standard module puts in its descriptor.
+/// What one compiled module puts in its descriptor.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleEntry {
     /// The module's object information.
@@ -93,6 +93,8 @@ pub struct ModuleEntry {
     /// The word at offset 0x24 of the descriptor.
     pub word_24: u32,
     pub option: ModuleOption,
+    /// A class module: it has no data storage and lists its methods by name.
+    pub class: bool,
 }
 
 /// The two project records and the text they point at. The records take their places when the
@@ -173,15 +175,19 @@ impl ProjectTables {
                     info: Some(entry.info),
                     public_bytes: Some(entry.data),
                     static_bytes: entry.statics.map(|statics| statics.data),
-                    storage: Some(ObjectStorage {
+                    storage: (!entry.class).then(|| ObjectStorage {
                         public: BssSymbol { offset: entry.storage, name: Some(symbol) },
                         statics: entry.statics.map(|statics| statics.storage),
                     }),
                     name: Some(*name),
                     method_count: entry.method_count,
-                    method_names: None,
+                    method_names: entry.class.then(Vec::new),
                     header_24: entry.word_24,
-                    flags: PROJECT_MODULE | FULLY_COMPILED | entry.option.flags(),
+                    flags: if entry.class {
+                        class_descriptor_flags(entry.option)
+                    } else {
+                        PROJECT_MODULE | FULLY_COMPILED | entry.option.flags()
+                    },
                     header_2c: 0,
                 }
             })

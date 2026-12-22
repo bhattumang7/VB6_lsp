@@ -1,9 +1,13 @@
-//! The optional part of the object information of a class module that declares nothing.
+//! The records of a class module that declares nothing.
 //!
 //! Such a class has one coclass identifier, one interface identifier, no source interface and
 //! one event source: the class itself, with its two events `Initialize` and `Terminate`.
 
-use vb6_image::{BssSymbol, Control, OptionalInfo, Ref};
+use vb6_image::{
+    Arenas, Body, BssSymbol, Control, OptionalInfo, PrivateObject, Record, Ref,
+};
+
+use crate::{ModuleDataRecords, NameRecords};
 
 /// The length of the object information record with its optional part.
 const LEN: usize = 0x78;
@@ -14,15 +18,51 @@ const SOURCE_EVENTS: usize = 2;
 const INITIALIZE_OFFSET: u16 = 0x0C;
 const TERMINATE_OFFSET: u16 = 0x10;
 const NONE: u32 = u32::MAX;
+/// The identifier every class module has as its coclass.
+const COCLASS: [u8; 16] = [
+    0x2A, 0x3D, 0xFB, 0xFC, 0xFA, 0xA0, 0x68, 0x10, 0xA7, 0x38, 0x08, 0x00, 0x2B, 0x33, 0x71, 0xB5,
+];
+/// The identifier of the events interface of every class module.
+const EVENTS: [u8; 16] = [
+    0x21, 0x3D, 0xFB, 0xFC, 0xFA, 0xA0, 0x68, 0x10, 0xA7, 0x38, 0x08, 0x00, 0x2B, 0x33, 0x71, 0xB5,
+];
+const SOURCE_NAME: &[u8] = b"Class";
+/// The size and alignment of an instance of a class with no member variables.
+pub(crate) const INSTANCE_SIZE: u16 = 0x3C;
+const INSTANCE_ALIGNMENT: u8 = 4;
+/// The uninitialised storage of a class module.
+pub(crate) const CLASS_STORAGE: u32 = 0x14;
+/// Where in that storage the part named after the object's project data starts.
+const DATA_SYMBOL_OFFSET: u32 = 8;
 
-/// What differs between classes, and between two builds of the same class.
+/// What differs between two builds of the same class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassIdentity {
+    /// The identifier made for this build that offset 0x3C of the object information leads to.
+    pub build_id: [u8; 16],
+    /// The identifier of the class's default interface, made for this build.
+    pub interface_id: [u8; 16],
+    /// Offset 0x74 of the object information: a word of the building process that the image keeps.
+    pub build_word: u32,
+    /// Offset 0x1C of the event source: another such word.
+    pub source_build_word: u32,
+}
+
+/// The class module at position `module` of the project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClassModule {
+    pub module: usize,
+    pub identity: ClassIdentity,
+}
+
+/// The records and values the object information of a class is made of.
 #[derive(Debug, Clone)]
 pub struct ClassFacts {
-    /// The record holding the identifier new in this build that offset 0x3C leads to.
+    /// The record holding the identifier that offset 0x3C leads to.
     pub link: Ref,
     /// The record holding the coclass identifier.
     pub coclass: Ref,
-    /// The record holding the identifier of the default interface, new in this build.
+    /// The record holding the identifier of the default interface.
     pub interface: Ref,
     /// The record holding the identifier of the class's events interface.
     pub events: Ref,
@@ -30,17 +70,70 @@ pub struct ClassFacts {
     pub source_name: Ref,
     /// The module's name.
     pub module_name: Vec<u8>,
-    /// Offset 0x74: a word of the building process that the image keeps and nothing reads.
+    /// Where the module's uninitialised storage starts.
+    pub storage: u32,
+    /// Offset 0x74.
     pub build_word: u32,
-    /// Offset 0x1C of the event source: another such word.
+    /// Offset 0x1C of the event source.
     pub source_build_word: u32,
-    /// The name registered for the event link storage.
-    pub event_link_name: Option<Vec<u8>>,
-    /// The storage named after the object's project data.
-    pub data_symbol: BssSymbol,
 }
 
 impl ClassFacts {
+    /// Makes, in the project's order of first use, the records a class refers to.
+    pub(crate) fn intern(
+        arenas: &mut Arenas,
+        data: &mut ModuleDataRecords,
+        names: &mut NameRecords,
+        identity: &ClassIdentity,
+        module_name: &[u8],
+        storage: u32,
+    ) -> Self {
+        let coclass = data.guid(arenas, COCLASS);
+        let link = data.guid(arenas, identity.build_id);
+        let interface = data.guid(arenas, identity.interface_id);
+        let events = data.guid(arenas, EVENTS);
+        let source_name = names.intern(arenas, SOURCE_NAME);
+        ClassFacts {
+            link,
+            coclass,
+            interface,
+            events,
+            source_name,
+            module_name: module_name.to_vec(),
+            storage,
+            build_word: identity.build_word,
+            source_build_word: identity.source_build_word,
+        }
+    }
+
+    /// The object information of the class, from the record a module without the optional part
+    /// would have.
+    pub(crate) fn object_info(&self, mut record: Record, private_object: Ref) -> Record {
+        let Body::ObjectInfo(info) = &mut record.body else {
+            unreachable!("an object information record");
+        };
+        info.data.resize(LEN, 0);
+        info.optional = Some(self.optional_info(&mut info.data));
+        info.private_object = Some(private_object);
+        record
+    }
+
+    /// The private object of the class, whose object information is at `info`.
+    pub fn private_object(info: Ref) -> PrivateObject {
+        let mut data = vec![0; 0x40];
+        data[0x08..0x0C].copy_from_slice(&NONE.to_le_bytes());
+        data[0x38..0x3C].copy_from_slice(&u32::from(INSTANCE_SIZE).to_le_bytes());
+        data[0x3C] = INSTANCE_ALIGNMENT;
+        PrivateObject {
+            data,
+            info,
+            link_2c: None,
+            variables: Vec::new(),
+            methods: Vec::new(),
+            events: Vec::new(),
+            links_28: Vec::new(),
+        }
+    }
     /// Fills offsets 0x38 to 0x78 of `data` and returns what that part points at.
     ///
     /// # Panics
@@ -68,8 +161,9 @@ impl ClassFacts {
             resource_name: self.module_name.clone(),
             controls: vec![self.event_source()],
             event_links: Vec::new(),
-            event_link_name: self.event_link_name.clone(),
-            data_symbol: self.data_symbol.clone(),
+            // Neither storage has a name of its own.
+            event_link_name: None,
+            data_symbol: BssSymbol { offset: self.storage + DATA_SYMBOL_OFFSET, name: None },
         }
     }
 

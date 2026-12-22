@@ -1,4 +1,5 @@
-//! A project of standard modules, from its bound modules to the bytes of its object file.
+//! A project of standard modules and empty class modules, from its bound modules to the bytes
+//! of its object file.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -9,23 +10,25 @@ use vb6_codegen::{
     ModuleVariable, ProcCode as Lowered, StaticVariable, ProcedureFrame, TemporaryKind, TemporaryList,
 };
 use vb6_image::{
-    ArenaId, Arenas, Emitter, ImageError, ModuleOutput, ProcCode, Ref, TypeArena,
+    ArenaId, Arenas, Body, Emitter, ImageError, ModuleOutput, ProcCode, Record, Ref, TypeArena,
     PROJECT_HEADER_LEN,
 };
 use vb6_object::{ObjectBuilder, ObjectError, SectionFlags, SectionId};
-use vb6_sema::frontend::ast::{ExprArena, NodeId, NodeSpans, ProcKind};
+use vb6_sema::frontend::ast::{AstLit, ExprArena, ExprNode, NodeId, NodeSpans, ProcKind};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{
     bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, VbaType,
 };
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
+use crate::class_object::{CLASS_STORAGE, INSTANCE_SIZE};
 use crate::scope::{Declarations, StandardModules};
 use crate::variable::{Declared, KindError, Kinds, NamedTypes, TypedModule};
 use crate::{
-    order_locals, procedure_stub, ConstantEntry, ConstantTable, LineNumber, ModuleDataRecords,
-    ModuleEntry, ModuleOption, ModuleStatics, Procedure, ProcedureError, ProcedureKind, ProjectFacts,
-    ProjectTables, Slot, SlotKind, StandardModule, StringLiterals,
+    order_locals, procedure_stub, ClassFacts, ClassIdentity, ClassModule, ConstantEntry,
+    ConstantTable, LineNumber, ModuleDataRecords, ModuleEntry, ModuleOption, ModuleStatics,
+    NameRecords, Procedure, ProcedureError, ProcedureKind, ProjectFacts, ProjectTables, Slot,
+    SlotKind, StandardModule, StringLiterals,
 };
 
 const RUNTIME_LIBRARY: &[u8] = b"MSVBVM60.DLL";
@@ -47,7 +50,7 @@ const OWN_DATA_WORD: u16 = 8;
 const COMPARES_TEXT: u16 = 2;
 const COMPARES_DATABASE: u16 = 4;
 
-/// One parsed standard module and what the project says about it. The symbols are those of
+/// One parsed module and what the project says about it. The symbols are those of
 /// `context`, and the nodes those of `arena`.
 pub struct ModuleSource<'a> {
     pub name: &'a str,
@@ -61,7 +64,7 @@ pub struct ModuleSource<'a> {
     pub method_count: u32,
 }
 
-/// A project of standard modules.
+/// A project.
 pub struct ProjectSource<'a> {
     pub facts: ProjectFacts,
     /// The code page of every name in the program.
@@ -76,6 +79,10 @@ pub struct ProjectSource<'a> {
 /// A part of a project that cannot be compiled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
+    /// A class module that declares something.
+    ClassMember { module: String },
+    /// A class module with an attribute other than those a private, creatable class has.
+    ClassAttribute { module: String, attribute: String },
     /// A `Declare` statement.
     Declare { module: String },
     /// A variable of a type whose frame or data entry cannot be described.
@@ -174,7 +181,45 @@ struct Shared {
     data: ModuleDataRecords,
 }
 
-/// Compiles a project into an object file.
+/// Refuses a class module that declares anything or is not a private, creatable class.
+fn check_class(source: &ModuleSource) -> Result<(), CompileError> {
+    let module = || source.name.to_owned();
+    for &node in source.top {
+        match source.arena.get(node) {
+            ExprNode::OptionExplicit
+            | ExprNode::OptionBase { .. }
+            | ExprNode::OptionCompare { .. }
+            | ExprNode::DefType { .. } => {}
+            ExprNode::Attribute { target: None, name, values } => {
+                let attribute = source.context.sym_name(*name as usize);
+                if !is_private_class_attribute(source, attribute, values) {
+                    let attribute = attribute.to_owned();
+                    return Err(Unsupported::ClassAttribute { module: module(), attribute }.into());
+                }
+            }
+            _ => return Err(Unsupported::ClassMember { module: module() }.into()),
+        }
+    }
+    Ok(())
+}
+
+fn is_private_class_attribute(source: &ModuleSource, name: &str, values: &[NodeId]) -> bool {
+    let expected = match name.to_ascii_lowercase().as_str() {
+        "vb_name" => return true,
+        "vb_creatable" => true,
+        "vb_globalnamespace" | "vb_predeclaredid" | "vb_exposed" => false,
+        _ => return false,
+    };
+    matches!(
+        values,
+        [value] if matches!(
+            source.arena.get(*value),
+            ExprNode::Literal { lit: AstLit::Bool(written) } if *written == expected
+        )
+    )
+}
+
+/// Compiles a project of standard modules into an object file.
 ///
 /// `program` adds what starts the program, the entry point among it. It is given the section of
 /// the project's root record, which the start-up data points at.
@@ -184,6 +229,24 @@ pub fn compile_project(
     file_name: &[u8],
     timestamp: u32,
 ) -> Result<Vec<u8>, CompileError> {
+    compile_project_with_classes(project, &[], program, file_name, timestamp)
+}
+
+/// [`compile_project`] for a project in which the modules named by `classes` are class modules.
+/// A class module must declare nothing.
+pub fn compile_project_with_classes(
+    project: ProjectSource,
+    classes: &[ClassModule],
+    program: impl FnOnce(&mut ObjectBuilder, SectionId) -> Result<(), ObjectError>,
+    file_name: &[u8],
+    timestamp: u32,
+) -> Result<Vec<u8>, CompileError> {
+    for class in classes {
+        check_class(&project.modules[class.module])?;
+    }
+    let identity = |index: usize| {
+        classes.iter().find(|class| class.module == index).map(|class| class.identity)
+    };
     let code_page = project.code_page;
     let code_page_id = project.code_page_id;
     let locale = project.facts.second_lcid;
@@ -207,7 +270,7 @@ pub fn compile_project(
     let mut arenas = Arenas::default();
     let first = arenas.push(TypeArena { section: sections.project, records: Vec::new() });
     let second = arenas.push(TypeArena { section: sections.project_info, records: Vec::new() });
-    let tables = ProjectTables::begin(&mut arenas, first, second, project.facts, &names);
+    let mut tables = ProjectTables::begin(&mut arenas, first, second, project.facts, &names);
     let mut shared = Shared {
         arenas,
         project: first,
@@ -219,16 +282,27 @@ pub fn compile_project(
     // Every module's code and storage is known before any module's records are made, since a
     // module's constants point into the others.
     let mut lowered = Vec::new();
+    let mut next_arena = shared.arenas.0.len();
     for (index, module) in project.modules.iter().enumerate() {
         let code = lower_module_in_project(&standard, index, module.arena, OWN_DATA_WORD)
             .map_err(|error| CompileError::Lower { module: module.name.to_owned(), error })?;
-        let data_base = builder.reserve_uninitialized(MODULE_STORAGE);
-        let storage = builder.reserve_uninitialized(code.data.size.into());
+        let class = identity(index);
+        let data_base = builder.reserve_uninitialized(match class {
+            Some(_) => CLASS_STORAGE,
+            None => MODULE_STORAGE,
+        });
+        // A class has no data of its own: what it declares belongs to its instances.
+        let storage = match class {
+            Some(_) => 0,
+            None => builder.reserve_uninitialized(code.data.size.into()),
+        };
         // The `Static` locals' storage follows, being sized once the procedures are compiled.
         let statics = (code.statics.size != 0)
             .then(|| builder.reserve_uninitialized(code.statics.size.into()));
-        let arena = ArenaId(shared.arenas.0.len() + index);
-        lowered.push(Laid { arena, data_base, storage, statics, code });
+        let arena = ArenaId(next_arena);
+        // A class has a second arena, for its private object.
+        next_arena += if class.is_some() { 2 } else { 1 };
+        lowered.push(Laid { arena, data_base, storage, statics, code, class });
     }
 
     let mut entries = Vec::new();
@@ -243,8 +317,15 @@ pub fn compile_project(
             code_page_id,
             locale,
         };
-        let (entry, output) =
-            compile_module(&mut builder, &mut shared, module, &typed, &lowered, &place)?;
+        let (entry, output) = compile_module(
+            &mut builder,
+            &mut shared,
+            &mut tables.names,
+            module,
+            &typed,
+            &lowered,
+            &place,
+        )?;
         entries.push(entry);
         outputs.push(output);
     }
@@ -324,6 +405,8 @@ struct Laid {
     /// Where the storage of its `Static` locals starts, if it has any. It follows the module's
     /// data and comes before the next module's.
     statics: Option<u32>,
+    /// Set for a class module.
+    class: Option<ClassIdentity>,
 }
 
 impl Laid {
@@ -347,6 +430,7 @@ struct Place<'a> {
 fn compile_module(
     builder: &mut ObjectBuilder,
     shared: &mut Shared,
+    names: &mut NameRecords,
     source: &ModuleSource,
     typed: &[TypedModule],
     modules: &[Laid],
@@ -364,6 +448,10 @@ fn compile_module(
     let section = builder.add_section(SectionFlags(NAMED_DATA));
     let arena = shared.arenas.push(TypeArena { section, records: Vec::new() });
     assert_eq!(arena.0, own.arena.0, "one arena per module, in order");
+    let private = own.class.map(|_| {
+        let section = builder.add_section(SectionFlags(DATA));
+        shared.arenas.push(TypeArena { section, records: Vec::new() })
+    });
     // The object information comes first in the module's records; the stubs follow it.
     let info = Ref { arena, record: 0, offset: 0 };
     let constants = constant_table(shared, source, modules, own)?;
@@ -384,10 +472,15 @@ fn compile_module(
         })
         .collect::<Result<Vec<_>, ProcedureError>>()?;
 
+    let class = own.class.map(|identity| {
+        let (arenas, data) = (&mut shared.arenas, &mut shared.data);
+        ClassFacts::intern(arenas, data, names, &identity, place.name, own.data_base)
+    });
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let variables = variables(source, bound, code, &mut kinds)?;
-    let data = shared.data.intern(&mut shared.arenas, code.data.size, &variables)?;
+    let size = if class.is_some() { INSTANCE_SIZE } else { code.data.size };
+    let data = shared.data.intern(&mut shared.arenas, size, &variables)?;
     let statics = match own.statics {
         Some(storage) => {
             let (arenas, tables) = (&mut shared.arenas, &mut shared.data);
@@ -426,6 +519,15 @@ fn compile_module(
         constants: &constants,
     }
     .object_info();
+    let object_info = match (&class, private) {
+        (Some(class), Some(private)) => {
+            let at = Ref { arena: private, record: 0, offset: 0 };
+            let body = Body::PrivateObject(Box::new(ClassFacts::private_object(info)));
+            shared.arenas.0[private.0].records = vec![Record { name: None, body }];
+            class.object_info(object_info, at)
+        }
+        _ => object_info,
+    };
     records.insert(0, object_info);
     shared.arenas.0[arena.0].records = records;
 
@@ -434,11 +536,12 @@ fn compile_module(
         data,
         storage: own.storage,
         statics,
-        method_count: source.method_count,
+        method_count: if class.is_some() { 0 } else { source.method_count },
         word_24: place.code_page_id.into(),
         option,
+        class: class.is_some(),
     };
-    Ok((entry, ModuleOutput { arena, second_arena: None, procedures: outputs }))
+    Ok((entry, ModuleOutput { arena, second_arena: private, procedures: outputs }))
 }
 
 /// The module's constant table, with an entry for every one of the code's operands.

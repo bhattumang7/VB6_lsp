@@ -1,5 +1,5 @@
 use vb6_compile::{class_descriptor_flags, ClassFacts, ModuleOption};
-use vb6_image::{ArenaId, BssSymbol, Ref};
+use vb6_image::{ArenaId, Ref};
 
 fn at(record: usize) -> Ref {
     Ref {
@@ -19,11 +19,7 @@ fn facts() -> ClassFacts {
         module_name: b"Class1".to_vec(),
         build_word: 0x1122_3344,
         source_build_word: 0x5566_7788,
-        event_link_name: Some(b"links".to_vec()),
-        data_symbol: BssSymbol {
-            offset: 0x40,
-            name: Some(b"data".to_vec()),
-        },
+        storage: 0x40,
     }
 }
 
@@ -48,9 +44,9 @@ fn a_class_without_members_has_one_interface_and_itself_as_event_source() {
     assert_eq!(optional.source_interfaces, vec![]);
     assert_eq!(optional.resource_name, b"Class1");
     assert_eq!(optional.event_links, vec![]);
-    assert_eq!(optional.event_link_name, Some(b"links".to_vec()));
-    assert_eq!(optional.data_symbol.offset, 0x40);
-    assert_eq!(optional.data_symbol.name, Some(b"data".to_vec()));
+    assert_eq!(optional.event_link_name, None);
+    assert_eq!(optional.data_symbol.offset, 0x48);
+    assert_eq!(optional.data_symbol.name, None);
 
     assert_eq!(optional.controls.len(), 1);
     let source = &optional.controls[0];
@@ -90,4 +86,21 @@ fn the_descriptor_flags_of_a_class_follow_its_compare_option() {
 #[should_panic(expected = "the record has its optional part")]
 fn a_record_without_the_optional_part_is_refused() {
     facts().optional_info(&mut [0; 0x38]);
+}
+
+#[test]
+fn the_private_object_of_a_class_without_members() {
+    let private = ClassFacts::private_object(at(7));
+
+    let mut expected = [0; 0x40];
+    expected[0x08..0x0C].copy_from_slice(&[0xFF; 4]);
+    expected[0x38] = 0x3C;
+    expected[0x3C] = 4;
+    assert_eq!(private.data, expected);
+    assert_eq!(private.info, at(7));
+    assert_eq!(private.link_2c, None);
+    assert!(private.variables.is_empty());
+    assert!(private.methods.is_empty());
+    assert!(private.events.is_empty());
+    assert!(private.links_28.is_empty());
 }

@@ -14,8 +14,11 @@ mod scope;
 mod stubs;
 mod variable;
 
-pub use class_object::ClassFacts;
-pub use compile::{compile_project, CompileError, ModuleSource, ProjectSource, Unsupported};
+pub use class_object::{ClassFacts, ClassIdentity, ClassModule};
+pub use compile::{
+    compile_project, compile_project_with_classes, CompileError, ModuleSource, ProjectSource,
+    Unsupported,
+};
 pub use constants::{ConstantEntry, ConstantTable};
 pub use literals::StringLiterals;
 pub use local_order::order_locals;

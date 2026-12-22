@@ -49,6 +49,7 @@ fn entry(arena: ArenaId, number: usize, option: ModuleOption) -> ModuleEntry {
         statics: None,
         word_24: 7 + number as u32,
         option,
+        class: false,
     }
 }
 
@@ -153,4 +154,23 @@ fn a_very_long_description_is_not_supported() {
     let (mut arenas, project, project_info) = arenas();
     let facts = ProjectFacts { description: Some(vec![b'a'; 1023]), ..ProjectFacts::default() };
     ProjectTables::begin(&mut arenas, project, project_info, facts, &[]);
+}
+
+#[test]
+fn a_class_module_has_no_data_storage_and_lists_its_methods() {
+    let (mut arenas, project, project_info) = arenas();
+    let facts = ProjectFacts { name: b"P".to_vec(), ..ProjectFacts::default() };
+    let tables = ProjectTables::begin(&mut arenas, project, project_info, facts, &[b"Class1".to_vec()]);
+    let class = ModuleEntry { class: true, method_count: 0, ..entry(project, 0, ModuleOption::TextCompare) };
+    tables.finish(&mut arenas, &[class]);
+
+    let object = &table(&arenas, project).objects[0];
+    assert_eq!(object.info, Some(at(project, 10)));
+    assert_eq!(object.public_bytes, Some(at(project, 20)));
+    assert_eq!(object.static_bytes, None);
+    assert!(object.storage.is_none());
+    assert_eq!(object.name, Some(at(project, 1)));
+    assert_eq!(object.method_count, 0);
+    assert_eq!(object.method_names, Some(Vec::new()));
+    assert_eq!((object.header_24, object.flags, object.header_2c), (7, 0x0011_8043, 0));
 }
