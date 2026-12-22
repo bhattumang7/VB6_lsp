@@ -46,6 +46,33 @@ struct Walk<'a> {
     out: Vec<u8>,
 }
 
+/// A loaded control with the controls it holds once the form is loaded.
+struct Node<'a> {
+    block: &'a BeginBlock,
+    /// How many pixels the control was moved after it was read.
+    moved: Option<[i32; 2]>,
+    /// Those with a window, from the first in the stack to the last.
+    windows: Vec<Node<'a>>,
+    /// Those their container draws.
+    drawn: Vec<Node<'a>>,
+}
+
+impl<'a> Node<'a> {
+    fn new(block: &'a BeginBlock) -> Self {
+        Self {
+            block,
+            moved: None,
+            windows: Vec::new(),
+            drawn: Vec::new(),
+        }
+    }
+
+    /// The records' order: controls with a window before the drawn ones.
+    fn children(&self) -> impl Iterator<Item = &Node<'a>> {
+        self.windows.iter().chain(&self.drawn)
+    }
+}
+
 pub fn build<'a>(
     root: &BeginBlock,
     old_format: bool,
@@ -77,9 +104,13 @@ pub fn build<'a>(
         aligned: HashMap::new(),
         out: Vec::new(),
     };
-    walk.aligned = walk.align(root)?;
+    let mut form = Node::new(root);
+    for child in root.children.iter().filter(|c| !is_menu(c)) {
+        walk.load(child, &mut form)?;
+    }
+    walk.aligned = walk.align(&form)?;
 
-    walk.control(root, Scale::TWIPS)?;
+    walk.control(&form, Scale::TWIPS)?;
     let menus: Vec<&BeginBlock> = root.children.iter().filter(|c| is_menu(c)).collect();
     if !menus.is_empty() {
         walk.out.push(MENUS);
@@ -238,57 +269,119 @@ impl Walk<'_> {
         self.ids[&block.name.to_ascii_lowercase()]
     }
 
-    /// The record of a control and those of the controls inside it.
-    fn control(&mut self, block: &BeginBlock, container: Scale) -> Result<(), FormError> {
+    /// Create the control of `block` in `container`, then read the blocks inside
+    /// it. A control that holds none leaves those to its container, and each time
+    /// one has been read, moves what follows it by its own place.
+    fn load<'b>(&self, block: &'b BeginBlock, container: &mut Node<'b>) -> Result<(), FormError> {
         let class = class_of(block);
-        let id = self.id(block);
-        let context = Context {
+        let external = external_of(block, self.environment, self.companions)?;
+        let drawn = external.map_or_else(|| class.is_windowless(), |e| !e.has_window());
+        let mut node = Node::new(block);
+        if let Some(menu) = block.children.iter().find(|c| is_menu(c)) {
+            return Err(FormError::MisplacedMenu(menu.name.clone()));
+        }
+        let mut inner = block.children.iter();
+        if holds_controls(block, class, external) {
+            for child in inner.by_ref() {
+                self.load(child, &mut node)?;
+            }
+        }
+        if drawn {
+            container.drawn.push(node);
+        } else {
+            container.windows.push(node);
+        }
+        for child in inner {
+            self.load(child, container)?;
+            self.move_followers(block, container)?;
+        }
+        Ok(())
+    }
+
+    /// Offset the controls after that of `block` by its place, and put its window
+    /// behind the last of them.
+    fn move_followers(
+        &self,
+        block: &BeginBlock,
+        container: &mut Node<'_>,
+    ) -> Result<(), FormError> {
+        let is_it = |n: &Node<'_>| std::ptr::eq(n.block, block);
+        let window = container.windows.iter().position(is_it);
+        let (moved, after_windows, after_drawn) = match window {
+            Some(at) => (container.windows[at].moved, at + 1, 0),
+            None => {
+                let at = container.drawn.iter().position(is_it);
+                let at = at.expect("the control was created");
+                (container.drawn[at].moved, container.windows.len(), at + 1)
+            }
+        };
+        let class = class_of(block);
+        if class.name == "Line" {
+            unimplemented!(
+                "place the controls after the line {} by the rectangle its end points span",
+                block.name
+            )
+        }
+        let context = self.context(block, self.scale_of(container.block)?, moved)?;
+        let by = record::origin(class, block, &context)?;
+        if by != [0, 0] {
+            let followers = container.windows[after_windows..]
+                .iter_mut()
+                .chain(&mut container.drawn[after_drawn..]);
+            for follower in followers {
+                let [x, y] = follower.moved.unwrap_or_default();
+                follower.moved = Some([x.wrapping_add(by[0]), y.wrapping_add(by[1])]);
+            }
+        }
+        if let Some(at) = window {
+            let behind = container.windows.remove(at);
+            container.windows.push(behind);
+        }
+        Ok(())
+    }
+
+    fn context<'c>(
+        &'c self,
+        block: &BeginBlock,
+        container: Scale,
+        moved: Option<[i32; 2]>,
+    ) -> Result<Context<'c>, FormError> {
+        Ok(Context {
             environment: self.environment,
             companions: self.companions,
             form_font: &self.form_font,
             old_format: self.old_format,
             container,
             has_submenu: false,
+            moved,
             aligned: self.aligned.get(&std::ptr::from_ref(block)).copied(),
             tab_index: self.tab_order.get(&std::ptr::from_ref(block)).copied(),
             external: external_of(block, self.environment, self.companions)?,
-        };
-        record::write(&mut self.out, class, id, block, &context)?;
+        })
+    }
 
-        // Controls with a window of their own come before those drawn by their container.
-        let mut children: Vec<&BeginBlock> =
-            block.children.iter().filter(|c| !is_menu(c)).collect();
-        if children.is_empty() {
+    /// The record of a control and those of the controls inside it.
+    fn control(&mut self, node: &Node<'_>, container: Scale) -> Result<(), FormError> {
+        let block = node.block;
+        let class = class_of(block);
+        let id = self.id(block);
+        let mut out = std::mem::take(&mut self.out);
+        let context = self.context(block, container, node.moved)?;
+        record::write(&mut out, class, id, block, &context)?;
+        self.out = out;
+
+        if node.children().next().is_none() {
             return Ok(());
         }
-        if !holds_controls(block, class, context.external) {
-            unimplemented!(
-                "move the controls nested in {}, which holds none, out to its container, \
-                 placed relative to it and behind them",
-                block.name
-            )
-        }
-        let mut drawn = HashSet::new();
-        for child in &children {
-            let external = external_of(child, self.environment, self.companions)?;
-            if external.map_or_else(|| class_of(child).is_windowless(), |e| !e.has_window()) {
-                drawn.insert(std::ptr::from_ref(*child));
-            }
-        }
-        children.sort_by_key(|c| drawn.contains(&std::ptr::from_ref(*c)));
-
         let inner = if class.own_scale {
             self.scale_of(block)?
         } else {
             Scale::TWIPS
         };
         self.out.push(FIRST_CHILD);
-        for (position, child) in children.into_iter().enumerate() {
+        for (position, child) in node.children().enumerate() {
             if position > 0 {
                 self.out.push(NEXT_CHILD);
-            }
-            if let Some(menu) = child.children.iter().find(|c| is_menu(c)) {
-                return Err(FormError::MisplacedMenu(menu.name.clone()));
             }
             self.control(child, inner)?;
         }
@@ -297,14 +390,16 @@ impl Walk<'_> {
     }
 
     /// Where the form puts its aligned controls. A minimized form moves none.
-    fn align(&self, root: &BeginBlock) -> Result<HashMap<*const BeginBlock, [i32; 4]>, FormError> {
+    fn align(&self, form: &Node<'_>) -> Result<HashMap<*const BeginBlock, [i32; 4]>, FormError> {
+        let root = form.block;
         let state = value::find(root, "WindowState", self.companions);
         if state.map(|v| v.integer()).transpose()? == Some(1) {
             return Ok(HashMap::new());
         }
         let container = self.scale_of(root)?;
         let mut controls = Vec::new();
-        for child in root.children.iter().filter(|c| !is_menu(c)) {
+        for node in form.children() {
+            let child = node.block;
             let class = class_of(child);
             let external = external_of(child, self.environment, self.companions)?;
             if !external.map_or_else(|| class.knows("Align"), |e| e.has("Align")) {
@@ -317,6 +412,7 @@ impl Walk<'_> {
                 old_format: self.old_format,
                 container,
                 has_submenu: false,
+                moved: node.moved,
                 aligned: None,
                 tab_index: None,
                 external,
@@ -358,6 +454,7 @@ impl Walk<'_> {
                 old_format: self.old_format,
                 container: Scale::TWIPS,
                 has_submenu: !below.is_empty(),
+                moved: None,
                 aligned: None,
                 tab_index: None,
                 external: None,

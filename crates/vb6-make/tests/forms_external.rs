@@ -483,7 +483,7 @@ fn the_status_and_the_interface_decide_the_container_properties() {
 #[test]
 fn every_container_property_is_stored_in_table_order() {
     let lines = "CausesValidation = 0\n WhatsThisHelpID = 9\n DataSource = \"d\"\n \
-                 DataField = \"f\"\n LinkMode = 2\n LinkItem = \"i\"\n LinkTopic = \"t\"\n \
+                 DataField = \"f\"\n LinkMode = 2\n LinkItem = \"i\"\n LinkTopic = \"a|t\"\n \
                  LinkTimeout = 60\n Negotiate = -1\n Align = 1";
     let control = ExternalControl {
         link_capable: true,
@@ -496,7 +496,7 @@ fn every_container_property_is_stored_in_table_order() {
         vec![59, 1],
         vec![60, 0xFF],
         vec![61, 60, 0],
-        [vec![62], text("t")].concat(),
+        [vec![62], text("a|t")].concat(),
         [vec![63], text("i")].concat(),
         vec![64, 2],
         [vec![66], text("f")].concat(),
@@ -513,16 +513,23 @@ fn every_container_property_is_stored_in_table_order() {
 }
 
 #[test]
-#[should_panic(expected = "move the controls nested in L, which holds none")]
-fn controls_nested_in_an_external_control_that_holds_none_are_not_moved_yet() {
-    let inner = "Begin VB.Label M\n Width = 0\n Height = 0\n End";
-    let _ = try_with(&form(&view("L", inner)), vec![placed("L", &[])]);
+fn what_follows_a_label_in_an_external_control_that_holds_none_is_moved() {
+    let lines = "Begin VB.Label M\n Left = 30\n Top = 60\n Width = 1000\n Height = 500\n End";
+    let output = try_with(&form(&view("L", lines)), vec![placed("L", &[])]).unwrap();
+    // The view is at 8, 20 pixels; the label read inside it was at 2, 5 and is
+    // now one of the form's controls at 10, 25, its size in whole pixels.
+    let label = record(2, None, "M", 1, &[5, 150, 0, 44, 1, 237, 3, 248, 1, 18, 1, 0]);
+    let alone = try_with(&form(&view("L", "")), vec![placed("L", &[])]).unwrap();
+    let view_record = &body_of(&alone)[form_record(&[], &[]).len() + 1..body_of(&alone).len() - 2];
+    assert_eq!(body_of(&output), body_with(&[view_record.to_vec(), label]));
 }
 
 #[test]
-#[should_panic(expected = "move the controls nested in C, which holds none")]
-fn controls_nested_in_a_built_in_control_that_holds_none_are_not_moved_yet() {
-    let inner = "Begin VB.CommandButton C\n Width = 0\n Height = 0\n \
-                 Begin VB.Label M\n Width = 0\n Height = 0\n End\n End";
-    let _ = try_with(&form(inner), Vec::new());
+#[should_panic(expected = "find whether an external control refuses this value of LinkTopic")]
+fn a_topic_that_a_built_in_control_refuses_is_not_judged_for_an_external_one() {
+    let control = ExternalControl {
+        link_capable: true,
+        ..placed("V", &[])
+    };
+    let _ = try_with(&form(&view("V", "LinkTopic = \"t\"")), vec![control]);
 }

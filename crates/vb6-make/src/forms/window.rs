@@ -41,6 +41,45 @@ pub fn follow(twips: &mut [i32; 4], window: [i32; 4], environment: &Environment)
     }
 }
 
+/// Where a window is created for a position in pixels: no further from the origin
+/// than window positions reach when a window is made.
+pub fn within_reach(pixel: i32) -> i32 {
+    pixel.clamp(-FURTHEST_PIXEL - 1, FURTHEST_PIXEL)
+}
+
+/// Move a control `by` pixels: all four numbers become whole pixels. A `windowed`
+/// control starts from the window as created, which is within reach and no larger
+/// than the reach either way, and is then moved as far as asked. What has no window
+/// of its own has no such bounds.
+pub fn move_by(twips: &mut [i32; 4], by: [i32; 2], windowed: bool, environment: &Environment) {
+    let x = environment.twips_per_pixel_x;
+    let y = environment.twips_per_pixel_y;
+    let [left, top, width, height] = *twips;
+    let at = |value: i32, offset: i32| {
+        if !windowed {
+            return value.wrapping_add(offset);
+        }
+        let moved = within_reach(value).wrapping_add(offset);
+        if i16::try_from(moved).is_err() {
+            unimplemented!("find where a window moved to pixel {moved} is held")
+        }
+        moved
+    };
+    let size = |value: i32| {
+        if windowed {
+            value.min(FURTHEST_PIXEL)
+        } else {
+            value
+        }
+    };
+    *twips = [
+        at(pixels(left, x), by[0]) * x,
+        at(pixels(top, y), by[1]) * y,
+        size(pixels(width, x)) * x,
+        size(pixels(height, y)) * y,
+    ];
+}
+
 /// A simple combo box, a list with `IntegralHeight` and a file list are moved once
 /// more after loading, and follow the height their window then takes. Every other
 /// list and combo box keeps what the designer section says.

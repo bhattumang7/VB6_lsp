@@ -12,6 +12,7 @@ use super::{syntax, window, FormError};
 const END_OF_PROPERTIES: u8 = 0xFF;
 
 /// Where a control sits and what it inherits.
+#[derive(Clone, Copy)]
 pub struct Context<'a> {
     pub environment: &'a Environment,
     pub companions: &'a Companions<'a>,
@@ -23,6 +24,8 @@ pub struct Context<'a> {
     pub container: Scale,
     /// Whether the control is a menu with menus below it.
     pub has_submenu: bool,
+    /// How many pixels a control read inside one that holds none was moved.
+    pub moved: Option<[i32; 2]>,
     /// The window the form gives an aligned control: left, top, width, height in pixels.
     pub aligned: Option<[i32; 4]>,
     /// The place in the tab order, for the classes that have one.
@@ -157,6 +160,19 @@ fn check_refusals(
             Some(Limit::Value(maximum)) => v.integer()? as u16 > u16::from(maximum),
             Some(Limit::Length(maximum)) => v.string()?.len() > usize::from(maximum),
             None => match property.name.to_ascii_lowercase().as_str() {
+                "backcolor" | "bordercolor" | "fillcolor" | "forecolor" | "maskcolor" => {
+                    !is_color(v.integer()? as u32)
+                }
+                // The sixteen ways a pen combines with what is under it.
+                "drawmode" => !(1..=16).contains(&(v.integer()? as u16)),
+                "drawwidth" => v.short()? < 1,
+                "borderwidth" if class.name == "Shape" => !(1..=8192).contains(&v.short()?),
+                "borderwidth" if class.name == "Line" => v.short()? < 1,
+                "dragicon" | "mouseicon" => !is_icon(&v)?,
+                "icon" if is_top_window(class) => !is_icon(&v)?,
+                "linktopic" if is_top_window(class) => v.string()?.len() > 255,
+                "linktopic" => !is_link_topic(&v.string()?),
+                "linkitem" => v.string()?.len() >= 255,
                 "mousepointer" => {
                     let pointer = v.integer()? as u16;
                     pointer > 15 && pointer != 99
@@ -169,14 +185,95 @@ fn check_refusals(
                     .container
                     .size(Axis::Vertical, v.single()?)
                     .is_none(),
+                // An array element is numbered from zero; -1 is no element.
+                "index" if context.external.is_none() => v.short()? < -1,
+                "smallchange" | "largechange" if is_scroll_bar(class) => v.short()? < 1,
                 _ => false,
             },
         };
         if refused {
+            let name = property.name.to_ascii_lowercase();
+            if matches!(name.as_str(), "dragicon" | "linktopic" | "linkitem") {
+                only_built_in(context, &property.name);
+            }
             return Err(v.refused());
         }
     }
+    if is_scroll_bar(class) {
+        check_scroll_value(block, context)?;
+    }
+    // A control can only be linked once it says what to.
+    if !is_top_window(class) {
+        let line = |name| value::find(block, name, context.companions);
+        if let Some(mode) = line("LinkMode").filter(|_| reads_line(context, "LinkMode")) {
+            let topic = line("LinkTopic").map(|v| v.string()).transpose()?;
+            if mode.integer()? != 0 && topic.is_none_or(|t| t.is_empty()) {
+                only_built_in(context, "LinkMode");
+                return Err(mode.refused());
+            }
+        }
+    }
     Ok(())
+}
+
+/// The values these properties refuse are known for built-in controls only.
+fn only_built_in(context: &Context<'_>, property: &str) {
+    if context.external.is_some() {
+        unimplemented!("find whether an external control refuses this value of {property}");
+    }
+}
+
+fn is_top_window(class: &Class) -> bool {
+    matches!(class.name, "Form" | "MDIForm")
+}
+
+/// Whether a picture can serve as an icon or cursor: an icon, a cursor or nothing.
+fn is_icon(value: &Value<'_>) -> Result<bool, FormError> {
+    Ok(value.picture_data()?.is_none_or(|data| {
+        data.is_empty() || data.starts_with(&[0, 0, 1, 0]) || data.starts_with(&[0, 0, 2, 0])
+    }))
+}
+
+/// Whether a text is empty or names an application and a topic, as `app|topic`.
+fn is_link_topic(text: &[u8]) -> bool {
+    text.is_empty()
+        || text.len() < 256
+            && text
+                .iter()
+                .position(|&b| b == b'|')
+                .is_some_and(|at| at > 0 && at + 1 < text.len())
+}
+
+/// Whether a number is a colour: red, green and blue, an entry of the default
+/// palette, a colour matched to the palette, or one of the system's colours.
+fn is_color(color: u32) -> bool {
+    match color >> 24 {
+        0x00 | 0x02 => true,
+        0x01 => color & 0x00FF_0000 == 0,
+        0x80 => color & 0xFFFF <= 24,
+        _ => false,
+    }
+}
+
+fn is_scroll_bar(class: &Class) -> bool {
+    matches!(class.name, "HScrollBar" | "VScrollBar")
+}
+
+/// A scroll bar's value lies between its ends, whichever of them is the larger. It is
+/// set after them, also when the designer section gives none.
+fn check_scroll_value(block: &BeginBlock, context: &Context<'_>) -> Result<(), FormError> {
+    let line = |name| value::find(block, name, context.companions);
+    let (min, max, value) = (line("Min"), line("Max"), line("Value"));
+    let number = |v: &Option<Value<'_>>, unset| v.as_ref().map_or(Ok(unset), Value::short);
+    let low = number(&min, 0)?;
+    let high = number(&max, i16::MAX)?;
+    let at = number(&value, 0)?;
+    if (low.min(high)..=low.max(high)).contains(&at) {
+        return Ok(());
+    }
+    // Without a `Value` line it is the end that leaves zero out which cannot be met.
+    let culprit = value.or(if (low > 0) == (low < high) { min } else { max });
+    Err(culprit.expect("zero is within the ends of a new bar").refused())
 }
 
 /// Whether a line of this name sets a property of the object.
@@ -335,11 +432,29 @@ fn write_property(
         | Kind::Y
         | Kind::Width
         | Kind::Height => match line {
-            Some(v) => write_number(out, property, v, context.container)?,
+            Some(v) => match (context.moved, property.name) {
+                (Some(by), "Left" | "Top" | "IconLeft" | "IconTop") => {
+                    let (side, per_pixel) = if line_name == "Left" {
+                        (0, context.environment.twips_per_pixel_x)
+                    } else {
+                        (1, context.environment.twips_per_pixel_y)
+                    };
+                    // `origin` includes the distance moved.
+                    let at = origin(class, block, &Context { moved: Some(by), ..*context })?;
+                    out.push(code);
+                    out.extend_from_slice(&at[side].wrapping_mul(per_pixel).to_le_bytes());
+                }
+                _ => write_number(out, property, v, context.container)?,
+            },
             None if property.default.is_some() => {}
             None if matches!(line_name, "Left" | "Top") => {
+                let at = if line_name == "Left" {
+                    context.moved.map_or(0, |by| by[0]) * context.environment.twips_per_pixel_x
+                } else {
+                    context.moved.map_or(0, |by| by[1]) * context.environment.twips_per_pixel_y
+                };
                 out.push(code);
-                out.extend_from_slice(&0i32.to_le_bytes());
+                out.extend_from_slice(&at.to_le_bytes());
             }
             None => match initial_value(class, property.name) {
                 Some(bytes) => {
@@ -534,7 +649,47 @@ pub fn place(
     ];
     window::settle(&mut twips, class, block, context)?;
     window::fit_picture(&mut twips, class, block, context)?;
+    if let Some(by) = context.moved {
+        window::move_by(&mut twips, by, windowed(class, context), context.environment);
+    }
     Ok(twips)
+}
+
+/// Whether moving the control moves a window made for it here: an external control
+/// places its own, whether or not it has one.
+fn windowed(class: &Class, context: &Context<'_>) -> bool {
+    context.external.is_none() && !class.is_windowless()
+}
+
+/// Where a control is, in pixels of its container's window.
+pub fn origin(
+    class: &Class,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<[i32; 2], FormError> {
+    let sides = [
+        ("Left", Axis::Horizontal, context.environment.twips_per_pixel_x),
+        ("Top", Axis::Vertical, context.environment.twips_per_pixel_y),
+    ];
+    let mut at = [0; 2];
+    for (i, (name, axis, per_pixel)) in sides.into_iter().enumerate() {
+        let line = value::find(block, name, context.companions);
+        let twips = line.map(|v| v.single()).transpose()?.map_or(0, |n| {
+            // A timer keeps its place as it keeps the other numbers of its icon.
+            if class.name == "Timer" {
+                context.container.coordinate(axis, n)
+            } else {
+                context.container.position(axis, n)
+            }
+        });
+        let mut pixel = window::pixels(twips, per_pixel);
+        if windowed(class, context) {
+            pixel = window::within_reach(pixel);
+        }
+        let moved = context.moved.map_or(0, |by| by[i]);
+        at[i] = pixel.wrapping_add(moved);
+    }
+    Ok(at)
 }
 
 fn write_position(

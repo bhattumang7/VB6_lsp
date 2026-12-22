@@ -47,6 +47,8 @@ pub struct ExternalControl {
     /// The library and class name, as the component spells them.
     pub class_name: String,
     /// The `OLEMISC` status bits the class registers for its content.
+    /// A project's own control has the simple-frame bit when `ControlContainer` is set
+    /// and `Windowless` is not.
     pub misc_status: u32,
     /// Whether the class implements the interface that makes link conversations
     /// (`LinkMode`, `LinkTopic`) available.

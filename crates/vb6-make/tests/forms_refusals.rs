@@ -253,3 +253,253 @@ fn a_number_with_a_fraction_is_the_longest_the_text_starts_with() {
         }
     }
 }
+
+/// A scroll bar named `S` with these lines.
+fn bar(lines: &str) -> String {
+    format!("Begin VB.HScrollBar S\n {lines}\n End")
+}
+
+#[test]
+fn a_scroll_value_outside_its_ends() {
+    for lines in ["Min = 5\n Max = 10\n Value = 4", "Max = 10\n Value = 11", "Value = -1"] {
+        let value = lines.rsplit(' ').next().unwrap();
+        assert_eq!(error(&bar(lines)), refused("S", "Value", value), "{lines}");
+    }
+    // Also with the larger end first.
+    assert_eq!(
+        error(&bar("Min = 10\n Max = 5\n Value = 11")),
+        refused("S", "Value", "11")
+    );
+}
+
+#[test]
+fn a_new_scroll_value_of_zero_outside_the_ends() {
+    assert_eq!(error(&bar("Min = 5\n Max = 10")), refused("S", "Min", "5"));
+    assert_eq!(error(&bar("Min = 10\n Max = 5")), refused("S", "Max", "5"));
+    assert_eq!(error(&bar("Min = -10\n Max = -5")), refused("S", "Max", "-5"));
+    assert_eq!(error(&bar("Min = -5\n Max = -10")), refused("S", "Min", "-5"));
+}
+
+#[test]
+fn a_scroll_value_at_or_between_its_ends() {
+    for lines in [
+        "Min = 5\n Max = 10\n Value = 5",
+        "Min = 10\n Max = 5\n Value = 10",
+        "Min = 10\n Max = 5\n Value = 7",
+        "Min = -5\n Max = 5",
+    ] {
+        assert!(encode_with(&form(&bar(lines)), &[]).is_ok(), "{lines}");
+    }
+}
+
+#[test]
+fn a_scroll_step_below_one() {
+    for name in ["SmallChange", "LargeChange"] {
+        assert_eq!(
+            error(&bar(&format!("{name} = 0"))),
+            refused("S", name, "0")
+        );
+        assert!(encode_with(&form(&bar(&format!("{name} = 1"))), &[]).is_ok());
+    }
+}
+
+#[test]
+fn an_array_index_below_minus_one() {
+    assert_eq!(
+        error(&frame("Index = -2\n Width = 0\n Height = 0")),
+        refused("B", "Index", "-2")
+    );
+}
+
+#[test]
+fn a_number_that_is_no_colour() {
+    for colour in [
+        // Neither red, green and blue, nor a palette or system colour.
+        "&H03000000&",
+        "&H7F000000&",
+        "&H81000000&",
+        // A palette entry has nothing between its number and its kind.
+        "&H01010000&",
+        // There are 25 system colours.
+        "&H80000019&",
+        "&H8000FFFF&",
+    ] {
+        for property in ["BackColor", "ForeColor"] {
+            assert_eq!(
+                error(&frame(&format!("{property} = {colour}"))),
+                refused("B", property, colour)
+            );
+        }
+    }
+    assert_eq!(
+        error(" FillColor = &H80000019&"),
+        refused("F", "FillColor", "&H80000019&")
+    );
+}
+
+#[test]
+fn every_kind_of_colour_is_stored_as_written() {
+    for (colour, stored) in [
+        ("&H00FFFFFF&", [0xFF, 0xFF, 0xFF, 0x00]),
+        ("&H01000005&", [0x05, 0x00, 0x00, 0x01]),
+        ("&H02FFFFFF&", [0xFF, 0xFF, 0xFF, 0x02]),
+        ("&H80000018&", [0x18, 0x00, 0x00, 0x80]),
+        // Only the low half numbers a system colour.
+        ("&H80FF0005&", [0x05, 0x00, 0xFF, 0x80]),
+    ] {
+        let output = encode(&form(&frame(&format!(
+            "BackColor = {colour}\n Width = 0\n Height = 0"
+        ))));
+        assert_eq!(
+            output.windows(4).filter(|w| *w == stored).count(),
+            1,
+            "{colour}"
+        );
+    }
+}
+
+#[test]
+fn a_pen_that_is_no_mode_or_has_no_width() {
+    for (property, value) in [
+        ("DrawMode", "0"),
+        ("DrawMode", "17"),
+        ("DrawMode", "-1"),
+        ("DrawWidth", "0"),
+        ("DrawWidth", "-1"),
+    ] {
+        assert_eq!(
+            error(&format!(" {property} = {value}")),
+            refused("F", property, value)
+        );
+    }
+    for lines in [" DrawMode = 1", " DrawMode = 16", " DrawWidth = 32767"] {
+        assert!(encode_with(&form(lines), &[]).is_ok(), "{lines}");
+    }
+}
+
+/// A form with one control of `class` named `S` that has `lines`.
+fn drawn(class: &str, lines: &str) -> Result<Vec<u8>, FormError> {
+    // A line is placed by its ends, any other control by a rectangle.
+    let block = if class == "Line" {
+        format!("Begin VB.Line S\n {lines}\n End")
+    } else {
+        control(class, "S", lines)
+    };
+    encode_with(&form(&block), &[])
+}
+
+#[test]
+fn the_pen_of_a_shape_and_of_a_line() {
+    for (class, property, value) in [
+        ("Shape", "DrawMode", "0"),
+        ("Shape", "DrawMode", "17"),
+        ("Shape", "BorderWidth", "0"),
+        ("Shape", "BorderWidth", "8193"),
+        ("Line", "DrawMode", "0"),
+        ("Line", "DrawMode", "17"),
+        ("Line", "BorderWidth", "0"),
+        ("Line", "BorderWidth", "-1"),
+    ] {
+        assert_eq!(
+            drawn(class, &format!("{property} = {value}")).unwrap_err(),
+            refused("S", property, value),
+            "{class}"
+        );
+    }
+    for (class, line) in [
+        ("Shape", "BorderWidth = 8192"),
+        ("Shape", "DrawMode = 16"),
+        ("Line", "BorderWidth = 8193"),
+        ("Line", "DrawMode = 1"),
+    ] {
+        assert!(drawn(class, line).is_ok(), "{class} {line}");
+    }
+}
+
+/// The companion record of a picture with this data.
+fn picture(data: &[u8]) -> Vec<u8> {
+    let length = |n: usize| i32::try_from(n).unwrap().to_le_bytes();
+    let mut out = length(data.len() + 8).to_vec();
+    out.extend(b"lt\0\0");
+    out.extend(length(data.len()));
+    out.extend_from_slice(data);
+    out
+}
+
+#[test]
+fn an_icon_is_an_icon_or_a_cursor() {
+    let lines = [
+        ("F", "Icon", " Icon = \"F.frx\":0000".to_string()),
+        ("F", "MouseIcon", " MouseIcon = \"F.frx\":0000".to_string()),
+        ("B", "DragIcon", frame("DragIcon = \"F.frx\":0000")),
+        ("B", "MouseIcon", frame("MouseIcon = \"F.frx\":0000")),
+    ];
+    for (control, property, line) in &lines {
+        for data in [&b"BM\x01\x00"[..], b"GIF89a", &[0xFF, 0xD8, 0xFF, 0xD9]] {
+            assert_eq!(
+                encode_with(&form(line), &picture(data)).unwrap_err(),
+                refused(control, property, "\"F.frx\":0000")
+            );
+        }
+        for data in [&[0, 0, 1, 0, 1, 0][..], &[0, 0, 2, 0, 1, 0], &[]] {
+            assert!(encode_with(&form(line), &picture(data)).is_ok(), "{line}");
+        }
+    }
+}
+
+#[test]
+fn the_topic_of_a_control_names_an_application_and_a_topic() {
+    let long = format!("\"a|{}\"", "t".repeat(254));
+    for topic in ["\"app\"", "\"|topic\"", "\"app|\"", long.as_str()] {
+        assert_eq!(
+            drawn("Label", &format!("LinkTopic = {topic}")).unwrap_err(),
+            refused("S", "LinkTopic", topic)
+        );
+    }
+    let longest = format!("\"a|{}\"", "t".repeat(253));
+    for topic in ["\"\"", "\"a|t\"", "\"a||\"", longest.as_str()] {
+        assert!(drawn("Label", &format!("LinkTopic = {topic}")).is_ok(), "{topic}");
+    }
+}
+
+#[test]
+fn the_item_and_mode_of_a_link() {
+    let item = format!("\"{}\"", "i".repeat(255));
+    assert_eq!(
+        drawn("Label", &format!("LinkItem = {item}")).unwrap_err(),
+        refused("S", "LinkItem", &item)
+    );
+    let item = format!("\"{}\"", "i".repeat(254));
+    assert!(drawn("Label", &format!("LinkItem = {item}")).is_ok());
+
+    for lines in ["LinkMode = 1", "LinkTopic = \"\"\n LinkMode = 1"] {
+        assert_eq!(
+            drawn("Label", lines).unwrap_err(),
+            refused("S", "LinkMode", "1")
+        );
+    }
+    for lines in ["LinkMode = 0", "LinkTopic = \"a|t\"\n LinkMode = 3"] {
+        assert!(drawn("Label", lines).is_ok(), "{lines}");
+    }
+    assert_eq!(
+        drawn("Label", "LinkTopic = \"a|t\"\n LinkMode = 4").unwrap_err(),
+        refused("S", "LinkMode", "4")
+    );
+}
+
+#[test]
+fn the_topic_of_a_form_is_any_text_that_is_not_too_long() {
+    let long = format!("\"{}\"", "t".repeat(256));
+    assert_eq!(
+        error(&format!(" LinkTopic = {long}")),
+        refused("F", "LinkTopic", &long)
+    );
+    let longest = format!("\"{}\"", "t".repeat(255));
+    for lines in [
+        format!(" LinkTopic = {longest}"),
+        " LinkTopic = \"Form1\"".to_string(),
+        " LinkMode = 1".to_string(),
+    ] {
+        assert!(encode_with(&form(&lines), &[]).is_ok(), "{lines}");
+    }
+}
