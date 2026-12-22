@@ -5,7 +5,7 @@ use crate::constants::{Code, Constant};
 use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
-use super::assign::{emit_concat_operands, variable_slot};
+use super::assign::emit_concat_operands;
 use super::decl::*;
 use super::expr::*;
 use super::intrinsics::emit_temp_release_list;
@@ -63,14 +63,12 @@ fn creates_temp(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> b
     }
     match expr_arena.get(node) {
         ExprNode::BinOp { op: BinOpKind::Cat, .. } => return true,
-        ExprNode::Call { func, .. }
-            if names_procedure(module.resolutions.get(&func.0))
-                && matches!(
-                    module.types.get(&node.0),
-                    Some(VbaType::String | VbaType::Variant) | None
-                ) =>
-        {
-            return true;
+        ExprNode::Call { func, .. } => {
+            if let Some(NameResolution::Proc(_)) = module.resolutions.get(&func.0) {
+                if matches!(module.types.get(&node.0), Some(VbaType::String | VbaType::Variant) | None) {
+                    return true;
+                }
+            }
         }
         _ => {}
     }
@@ -138,13 +136,10 @@ fn lower_numeric(
 }
 
 fn is_constant(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> bool {
-    let resolution = ctx.module.resolutions.get(&node.0);
-    match resolution {
+    match ctx.module.resolutions.get(&node.0) {
         Some(NameResolution::Local { local_idx, .. }) => ctx.proc.locals[*local_idx].is_const,
-        _ => match resolution.and_then(|r| ctx.module_variable(r)) {
-            Some((var, _)) => var.is_const,
-            None => matches!(expr_arena.get(node), ExprNode::Literal { .. }),
-        },
+        Some(NameResolution::ModuleVar(idx)) => ctx.module.module_vars[*idx].is_const,
+        _ => matches!(expr_arena.get(node), ExprNode::Literal { .. }),
     }
 }
 
@@ -245,7 +240,8 @@ fn lower_string(
 pub(super) fn fixed_length(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
     match ctx.module.resolutions.get(&node.0)? {
         NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].fixed_string_len,
-        resolution => ctx.module_variable(resolution)?.0.fixed_string_len,
+        NameResolution::ModuleVar(idx) => ctx.module.module_vars[*idx].fixed_string_len,
+        _ => None,
     }
 }
 
@@ -253,7 +249,7 @@ pub(super) fn fixed_length(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
 fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<&'a VbaType, LowerError> {
     // Only a plain name is supported: an array element or a member needs its own
     // address computation, and any other expression a temporary copy.
-    if !ctx.is_variable_name(expr_arena, node) {
+    if !matches!(expr_arena.get(node), ExprNode::NameRef { .. }) {
         unimplemented!("address of an array element, member or temporary copy of an expression");
     }
     match ctx.module.resolutions.get(&node.0).ok_or(LowerError::Unresolved)? {
@@ -270,14 +266,14 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
             }
             Ok(ctx.param_type(*param_idx))
         }
-        resolution => {
-            let (var, _) =
-                ctx.module_variable(resolution).ok_or(LowerError::UnsupportedNode)?;
+        NameResolution::ModuleVar(idx) => {
+            let var = &ctx.module.module_vars[*idx];
             if var.is_const || var.array_dims.is_some() {
                 unimplemented!("file statement operand that is a constant copy or a whole array");
             }
             Ok(&var.vba_type)
         }
+        _ => Err(LowerError::UnsupportedNode),
     }
 }
 
@@ -300,10 +296,12 @@ fn variable_address(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Res
             out.push(if slot.byref { 0x6c } else { 0x04 });
             out.extend_from_slice(&slot.frame_offset.to_le_bytes());
         }
-        resolution => {
-            let (slot, _) = variable_slot(ctx, resolution)?;
-            slot.emit_address(ctx, &mut out);
+        NameResolution::ModuleVar(idx) => {
+            out.push(0x07);
+            out.extend_from_slice(&ctx.module_desc.to_le_bytes());
+            out.extend_from_slice(&ctx.global_offset(*idx)?.to_le_bytes());
         }
+        _ => return Err(LowerError::UnsupportedNode),
     }
     Ok(out)
 }

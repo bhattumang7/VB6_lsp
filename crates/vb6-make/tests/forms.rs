@@ -26,15 +26,30 @@ fn empty_form() {
 #[test]
 fn whole_header_and_record_bytes() {
     let mut expected = vec![0xFF, 0xCC, 0x31, 0x00, 0x00];
-    expected.extend([[0x11u8; 16], [0x22; 16], [0x33; 16]].concat());
-    expected.extend([0; 32]);
-    expected.extend([9, 4, 0, 0]);
+    expected.extend([[0x11u8; 16], [0x22; 16]].concat());
+    expected.extend([
+        0x3A, 0x4F, 0xAD, 0x33, 0x99, 0x66, 0xCF, 0x11, 0xB7, 0x0C, 0x00, 0xAA, 0x00, 0x60, 0xD3,
+        0x93,
+    ]);
+    expected.extend([0; 36]);
     expected.extend([38, 0, 0, 0]);
     expected.extend([33, 0, 0, 0, 0, 1, 0, b'F', 0, 13]);
     expected.extend(SCALE);
     expected.extend(CLIENT);
     expected.extend([0xFF, 4]);
     assert_eq!(encode(&form("")), expected);
+}
+
+#[test]
+fn the_third_identifier_is_that_of_the_root_class() {
+    let output = encode(
+        "VERSION 5.00\nBegin VB.MDIForm F\n ClientLeft = 60\n ClientTop = 345\n \
+         ClientWidth = 4680\n ClientHeight = 3090\nEnd\n",
+    );
+    assert_eq!(output[5..21], [0x11; 16]);
+    assert_eq!(output[21..37], [0x22; 16]);
+    assert_eq!(output[37..53], class_identifier(0x33AD_4F72));
+    assert_eq!(output[53..89], [0; 36]);
 }
 
 #[test]
@@ -573,7 +588,9 @@ fn a_user_control_with_property_pages() {
     properties.extend(b"General\0");
     let mut body = record(0, None, "U", 40, &properties);
     body.push(4);
-    assert_eq!(encode_with(&source, &file).unwrap(), program_data(0, &body));
+    let mut expected = program_data(0, &body);
+    expected[37..53].copy_from_slice(&class_identifier(0x33AD_5012));
+    assert_eq!(encode_with(&source, &file).unwrap(), expected);
 }
 
 #[test]

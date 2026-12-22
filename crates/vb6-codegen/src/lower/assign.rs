@@ -22,14 +22,7 @@ pub(super) fn lower_assign(
     // vtable-dispatch chain, not the scalar bypass store this function
     // otherwise builds — neither has a frame slot of its own to feed
     // `emit_var_store`.
-    // `Module.name` is a variable like any other.
-    let member_target = match expr_arena.get(target_id) {
-        ExprNode::MemberAccess { .. } => !ctx.names_module_variable(target_id),
-        _ => false,
-    };
-    if let (true, ExprNode::MemberAccess { base, member, bang, .. }) =
-        (member_target, expr_arena.get(target_id))
-    {
+    if let ExprNode::MemberAccess { base, member, bang, .. } = expr_arena.get(target_id) {
         let (base, member, bang) = (*base, *member, *bang);
         if member_access_base_is_class(ctx.module, base) {
             return lower_class_field_store(ctx, base, target_id, bang, value_id, expr_arena, out);
@@ -114,8 +107,6 @@ pub(super) enum Slot {
     Frame(i16),
     ByRef(i16),
     Module(u16),
-    /// A variable of another standard module.
-    Imported { module: usize, var: usize },
 }
 
 impl Slot {
@@ -133,9 +124,6 @@ impl Slot {
             Slot::Frame(offset) => em.emit_var_store(store_ctx, offset),
             Slot::ByRef(offset) => em.emit_byref_store(store_ctx, offset),
             Slot::Module(offset) => em.emit_global_store(store_ctx, ctx.module_desc, offset),
-            Slot::Imported { module, var } => {
-                em.emit_import_store(store_ctx, Constant::ModuleVariable { module, var_idx: var })
-            }
         }
     }
 
@@ -155,12 +143,6 @@ impl Slot {
                 out.push(0x07);
                 out.extend_from_slice(&ctx.module_desc.to_le_bytes());
                 out.extend_from_slice(&offset.to_le_bytes());
-            }
-            Slot::Imported { module, var } => {
-                let arena = NodeArena::new();
-                let mut em = Emitter::new(&arena);
-                em.emit_import_address(Constant::ModuleVariable { module, var_idx: var });
-                out.append(&em.into_code());
             }
         }
     }
@@ -189,16 +171,11 @@ pub(super) fn variable_slot<'a>(
             };
             Ok((place, ctx.param_type(*param_idx)))
         }
-        other => match ctx.module_variable(other) {
-            Some((var, Home::Own(idx))) => {
-                Ok((Slot::Module(ctx.global_offset(idx)?), &var.vba_type))
-            }
-            Some((var, Home::Imported { module, var: var_idx })) => {
-                Ok((Slot::Imported { module, var: var_idx }, &var.vba_type))
-            }
-            None if super::expr::is_project_level(other) => Err(LowerError::UnsupportedNode),
-            None => Err(LowerError::Unresolved),
-        },
+        NameResolution::ModuleVar(idx) => {
+            Ok((Slot::Module(ctx.global_offset(*idx)?), ctx.global_type(*idx)))
+        }
+        res if super::expr::is_project_level(res) => Err(LowerError::UnsupportedNode),
+        _ => Err(LowerError::Unresolved),
     }
 }
 
@@ -329,7 +306,7 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
 /// load.
 fn assign_fixed_string_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
-    if !ctx.is_variable_name(site.expr_arena, site.value_id) {
+    if !matches!(site.expr_arena.get(site.value_id), ExprNode::NameRef { .. }) {
         return Ok(false);
     }
     let Some(len) = fixed_length(ctx, site.value_id) else {
@@ -371,12 +348,6 @@ fn assign_variant_target(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
             out.extend_from_slice(&ctx.module_desc.to_le_bytes());
             out.extend_from_slice(&offset.to_le_bytes());
         }
-        Slot::Imported { module, var } => {
-            let arena = NodeArena::new();
-            let mut em = Emitter::new(&arena);
-            em.emit_import_variant_move(Constant::ModuleVariable { module, var_idx: var });
-            out.append(&em.into_code());
-        }
         Slot::ByRef(_) => return Err(LowerError::UnsupportedNode),
     }
     Ok(true)
@@ -400,8 +371,8 @@ fn emit_variant_temp_init(
         }
         // Long variable: load it, then convert Long->Variant into the temp
         // (0xfd 0x69 = value-emitter index 0x269).
-        _ if ctx.is_variable_name(expr_arena, value_id)
-            && matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Long)) =>
+        ExprNode::NameRef { .. }
+            if matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Long)) =>
         {
             out.append(&lower_expr_to_bytes(ctx, value_id, expr_arena)?);
             out.push(0xfd);
@@ -427,7 +398,7 @@ fn emit_variant_temp_init(
 fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, LowerError> {
     let ctx = site.ctx;
     let value_id = site.value_id;
-    if !ctx.is_variable_name(site.expr_arena, value_id)
+    if !matches!(site.expr_arena.get(value_id), ExprNode::NameRef { .. })
         || !matches!(ctx.module.types.get(&value_id.0), Some(VbaType::Variant))
     {
         return Ok(false);
@@ -507,7 +478,7 @@ fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
     let ExprNode::Call { func, args } = site.expr_arena.get(site.value_id) else {
         return Ok(false);
     };
-    if !names_procedure(ctx.module.resolutions.get(&func.0)) {
+    if !matches!(ctx.module.resolutions.get(&func.0), Some(NameResolution::Proc(_))) {
         return Ok(false);
     }
     lower_call(ctx, *func, *args, true, site.expr_arena, out)?;
@@ -602,9 +573,8 @@ fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerErro
     let coerce_tag = match site.resolution {
         NameResolution::Local { local_idx, .. } => vba_type_to_node_tag(ctx.local_type(*local_idx)),
         NameResolution::Param { param_idx, .. } => vba_type_to_node_tag(ctx.param_type(*param_idx)),
-        other => ctx
-            .module_variable(other)
-            .and_then(|(var, _)| vba_type_to_node_tag(&var.vba_type)),
+        NameResolution::ModuleVar(idx) => vba_type_to_node_tag(ctx.global_type(*idx)),
+        _ => None,
     };
 
     let mut arena = NodeArena::new();

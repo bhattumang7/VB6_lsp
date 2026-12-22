@@ -64,10 +64,7 @@ pub(super) fn lower_expr_coerced(
         ExprNode::NameRef { .. } => lower_name_ref(ctx, node_id, arena),
         ExprNode::MemberAccess { base, member, bang, .. } => {
             let (base, member, bang) = (*base, *member, *bang);
-            // `Module.name`: the member node itself carries the declaration.
-            if ctx.module.resolutions.get(&node_id.0).is_some_and(|r| ctx.module_variable(r).is_some()) {
-                lower_name_ref(ctx, node_id, arena)
-            } else if member_access_base_is_class(ctx.module, base) {
+            if member_access_base_is_class(ctx.module, base) {
                 lower_class_field_get(ctx, base, node_id, bang, arena)
             } else {
                 lower_udt_field_access(ctx, base, member, bang, arena)
@@ -132,7 +129,7 @@ fn lower_call_expr(
     // (0x5e, result left on the stack) into a byte blob wrapped in a 0x7e
     // node, so it composes with the enclosing operator.
     if !ctx.module.builtins.contains_key(&node_id.0)
-        && names_procedure(ctx.module.resolutions.get(&func.0))
+        && matches!(ctx.module.resolutions.get(&func.0), Some(NameResolution::Proc(_)))
     {
         return lower_user_function_operand(ctx, node_id, func, args_id, expr_arena, arena);
     }
@@ -179,8 +176,8 @@ fn lower_user_function_operand(
 /// `InStr` (2- or 3-argument): a dedicated opcode (`fe fd`) with four
 /// operands pushed in order — start (Long), string1, string2, compare-mode
 /// (Long) — leaving a Long result on the stack (blob node 0x7e). An omitted
-/// leading start defaults to literal 1; the compare-mode is the module's
-/// `Option Compare` (0 binary, 1 text, 2 database).
+/// leading start defaults to literal 1; the compare-mode is literal 0
+/// (Option Compare Binary).
 fn lower_instr_operand(
     ctx: &LowerCtx,
     three_arg: bool,
@@ -213,9 +210,7 @@ fn lower_instr_operand(
     }
     bytes.extend(lower_expr_to_bytes(ctx, s1, expr_arena)?);
     bytes.append(&lower_expr_to_bytes(ctx, s2, expr_arena)?);
-    // The omitted compare argument follows `Option Compare`.
-    bytes.push(0xf5);
-    bytes.extend_from_slice(&(ctx.module.option_compare as i32).to_le_bytes());
+    bytes.extend_from_slice(&[0xf5, 0x00, 0x00, 0x00, 0x00]);
     bytes.extend_from_slice(&[0xfe, 0xfd]);
     let off = arena.alloc_code(&bytes);
     Ok(arena.alloc(NodeArena::node(0x7e, 8, off, bytes.len() as u32, 0, 0)))
@@ -383,7 +378,7 @@ pub(super) fn lower_name_ref(
     match resolution {
         NameResolution::Local { local_idx, .. } => lower_local_ref(ctx, *local_idx, arena),
         NameResolution::Param { param_idx, .. } => lower_param_ref(ctx, *param_idx, arena),
-        res if ctx.module_variable(res).is_some() => lower_module_var_ref(ctx, res, arena),
+        NameResolution::ModuleVar(idx) => lower_module_var_ref(ctx, *idx, arena),
         // A name that resolves to a project-level entity (a module, the
         // project, a library or a library member, a control or a type field)
         // has no lowering here.
@@ -462,12 +457,13 @@ fn lower_param_ref(
 
 fn lower_module_var_ref(
     ctx: &LowerCtx,
-    resolution: &NameResolution,
+    idx: usize,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerError> {
     // A module-level `Const` is folded to its literal value at the use
-    // site, exactly like a procedure-level `Const` — it has no storage.
-    let (mv, home) = ctx.module_variable(resolution).ok_or(LowerError::Unresolved)?;
+    // site, exactly like a procedure-level `Const` — it has no real storage,
+    // and has no storage.
+    let mv = &ctx.module.module_vars[idx];
     if mv.is_const {
         return fold_const_ref(mv, arena);
     }
@@ -475,16 +471,9 @@ fn lower_module_var_ref(
     if mv.fixed_string_len.is_some() {
         return Err(LowerError::UnsupportedType);
     }
-    let lctx = load_store_ctx(&mv.vba_type).ok_or(LowerError::UnsupportedType)?;
-    Ok(match home {
-        Home::Own(idx) => {
-            build_global_load_node(arena, lctx, ctx.module_desc, ctx.global_offset(idx)?)
-        }
-        Home::Imported { module, var } => {
-            let id = arena.alloc_constant(Constant::ModuleVariable { module, var_idx: var });
-            arena.alloc(NodeArena::node(0x7a, 0, id, lctx as u32, 0, 0))
-        }
-    })
+    let ty = ctx.global_type(idx);
+    let lctx = load_store_ctx(ty).ok_or(LowerError::UnsupportedType)?;
+    Ok(build_global_load_node(arena, lctx, ctx.module_desc, ctx.global_offset(idx)?))
 }
 
 /// True for the resolution kinds that name something outside the module's own
@@ -1033,11 +1022,12 @@ pub(super) fn lower_binop(
 
     let opcode = binop_node_opcode(op).ok_or(LowerError::UnsupportedNode)?;
 
-    if is_comparison_op(op) {
-        return Ok(ctx.alloc_comparison(arena, opcode, 0, lhs_ref, rhs_ref));
-    }
-    let result_type = ctx.module.types.get(&node_id.0).ok_or(LowerError::Unresolved)?;
-    let type_tag = vba_type_to_node_tag(result_type).ok_or(LowerError::UnsupportedType)?;
+    let type_tag = if is_comparison_op(op) {
+        0u16
+    } else {
+        let result_type = ctx.module.types.get(&node_id.0).ok_or(LowerError::Unresolved)?;
+        vba_type_to_node_tag(result_type).ok_or(LowerError::UnsupportedType)?
+    };
 
     Ok(arena.alloc(NodeArena::node(opcode, type_tag, lhs_ref.0, rhs_ref.0, 0, 0)))
 }

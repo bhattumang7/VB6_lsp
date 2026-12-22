@@ -19,12 +19,6 @@ pub enum Constant {
     Str(String),
     /// A procedure of this module that is called, by its index.
     Procedure(usize),
-    /// A procedure of another standard module that is called, by the module's
-    /// index in the project and the procedure's index in that module.
-    ModuleProcedure { module: usize, proc_idx: usize },
-    /// A variable of another standard module, by the module's index in the
-    /// project and the variable's index in that module.
-    ModuleVariable { module: usize, var_idx: usize },
     /// A runtime library function that is called, by the name's symbol and the
     /// type suffix it is written with (`Chr$` and `Chr` are different
     /// functions).

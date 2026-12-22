@@ -58,10 +58,25 @@ impl Class {
 
     /// Whether the class is a designer's root object.
     pub fn is_form(&self) -> bool {
-        matches!(
-            self.name,
-            "Form" | "MDIForm" | "UserControl" | "PropertyPage" | "UserDocument"
-        )
+        self.root_identifier().is_some()
+    }
+
+    /// The identifier of a root class, `{33ADxxxx-6699-11CF-B70C-00AA0060D393}`,
+    /// as the bytes of a GUID in memory.
+    pub fn root_identifier(&self) -> Option<[u8; 16]> {
+        let first: u32 = match self.name {
+            "Form" => 0x33AD_4F3A,
+            "MDIForm" => 0x33AD_4F72,
+            "UserControl" => 0x33AD_5012,
+            "PropertyPage" => 0x33AD_501A,
+            "UserDocument" => 0x33AD_5022,
+            _ => return None,
+        };
+        let mut identifier = [
+            0, 0, 0, 0, 0x99, 0x66, 0xCF, 0x11, 0xB7, 0x0C, 0x00, 0xAA, 0x00, 0x60, 0xD3, 0x93,
+        ];
+        identifier[..4].copy_from_slice(&first.to_le_bytes());
+        Some(identifier)
     }
 }
 

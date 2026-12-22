@@ -44,9 +44,18 @@ pub fn environment() -> Environment {
 
 pub fn identity() -> FormIdentity {
     FormIdentity {
-        identifiers: [[0x11; 16], [0x22; 16], [0x33; 16]],
-        project_value: 0x0409,
+        class_id: [0x11; 16],
+        secondary_id: [0x22; 16],
     }
+}
+
+/// The identifier of the built-in class whose first four bytes are given.
+pub fn class_identifier(first: u32) -> [u8; 16] {
+    let mut out = [
+        0, 0, 0, 0, 0x99, 0x66, 0xCF, 0x11, 0xB7, 0x0C, 0x00, 0xAA, 0x00, 0x60, 0xD3, 0x93,
+    ];
+    out[..4].copy_from_slice(&first.to_le_bytes());
+    out
 }
 
 pub fn encode_with(source: &str, companion: &[u8]) -> Result<Vec<u8>, FormError> {
@@ -115,9 +124,8 @@ pub fn program_data(highest_id: u8, body: &[u8]) -> Vec<u8> {
     let mut out = vec![0xFF, 0xCC, 0x31, 0x00, highest_id];
     out.extend([0x11; 16]);
     out.extend([0x22; 16]);
-    out.extend([0x33; 16]);
-    out.extend([0; 32]);
-    out.extend([0x09, 0x04, 0, 0]);
+    out.extend(class_identifier(0x33AD_4F3A));
+    out.extend([0; 36]);
     out.extend((body.len() as u32 + 4).to_le_bytes());
     out.extend_from_slice(body);
     out

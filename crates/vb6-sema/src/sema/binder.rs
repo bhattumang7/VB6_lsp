@@ -90,7 +90,7 @@ use crate::sema::project::{
 use crate::sema::symbol::{
     ArrayBound,
     AccessorKind, BoundEnumDecl, BoundEnumMember, BoundModule, BoundParam, BoundProc,
-    BoundTypeDecl, BoundTypeMember, BoundVar, BuiltinCall, ClassMemberSlot, CompareMode, DeclTypeNames,
+    BoundTypeDecl, BoundTypeMember, BoundVar, BuiltinCall, ClassMemberSlot, DeclTypeNames,
     ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RtcArg,
     TypeName, UnaryIntrinsic,
 };
@@ -280,7 +280,6 @@ struct Binder<'a> {
 
     diagnostics:     Diagnostics,
     option_explicit: bool,
-    option_compare: CompareMode,
     /// The lower bound `Option Base` gives dimensions that name none.
     option_base: i64,
 
@@ -357,7 +356,6 @@ impl<'a> Binder<'a> {
             deftype_map: HashMap::new(),
             diagnostics:     Diagnostics::new(),
             option_explicit: false,
-            option_compare: CompareMode::Binary,
             option_base: 0,
             decl_types: DeclTypeNames::default(),
             vb_name: None,
@@ -396,7 +394,6 @@ impl<'a> Binder<'a> {
             builtins:    self.builtins,
             diagnostics:     self.diagnostics,
             option_explicit: self.option_explicit,
-            option_compare: self.option_compare,
             class_field_info: self.class_field_info.into_inner(),
             class_member_slots: self.class_member_slots.into_inner(),
             decl_types: self.decl_types,
@@ -770,13 +767,6 @@ impl<'a> Binder<'a> {
             }
             ExprNode::OptionExplicit => {
                 self.option_explicit = true;
-            }
-            ExprNode::OptionCompare { mode } => {
-                self.option_compare = match mode {
-                    1 => CompareMode::Text,
-                    2 => CompareMode::Database,
-                    _ => CompareMode::Binary,
-                };
             }
             ExprNode::OptionBase { value } => {
                 self.option_base = i64::from(*value);
@@ -2096,16 +2086,6 @@ impl<'a> Binder<'a> {
     /// type-conversion intrinsic returns (and is classified as) its
     /// target type.
     fn call_return_type(&mut self, id: NodeId, func: NodeId) -> VbaType {
-        // A procedure of another module, by name or `Module.name`: the
-        // result type is the one its own module declares.
-        if let Some(NameResolution::External { decl: ExternalDecl::Proc(_), .. }) =
-            self.resolutions.get(&func.0)
-        {
-            return match self.sem_types.get(&func.0) {
-                Some(SemType::Value(ty)) => ty.clone(),
-                _ => VbaType::Variant,
-            };
-        }
         let ExprNode::NameRef { sym, .. } = self.arena.get(func) else {
             return VbaType::Variant;
         };
@@ -2177,12 +2157,7 @@ impl<'a> Binder<'a> {
                 self.resolutions.insert(id.0, res);
             }
         }
-        // `Module.name` has the type its module declares.
-        let qualified = matches!(self.resolutions.get(&base_id.0), Some(NameResolution::Module(_)));
-        let ty = match self.sem_types.get(&id.0) {
-            Some(SemType::Value(ty)) if qualified => ty.clone(),
-            _ => self.resolve_member_type(id, base_id, member_sym),
-        };
+        let ty = self.resolve_member_type(id, base_id, member_sym);
         self.types.insert(id.0, ty);
     }
 

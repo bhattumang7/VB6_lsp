@@ -4,12 +4,6 @@ use super::*;
 const FRAME_SLOTS: usize = 0x1e0;
 const BYREF_SLOTS: usize = 0x210;
 const MODULE_SLOTS: usize = 0x2d0;
-/// Variables of other modules, named by a constant-table operand.
-const IMPORT_SLOTS: usize = 0x2a0;
-/// The operation of a slot family that pushes the variable's address.
-const ADDRESS_OPERATION: usize = 0xc;
-/// The operation that moves a Variant temporary into the variable.
-const VARIANT_MOVE_OPERATION: usize = 0x16;
 
 impl<'a> Emitter<'a> {
     // ── Typed local / argument / global load and store ───────────────────────
@@ -91,30 +85,6 @@ impl<'a> Emitter<'a> {
             _ => unimplemented!("no store opcode for type context {}", type_ctx),
         };
         self.emit_value2(family + class);
-    }
-
-    /// Push the value of another module's variable.
-    pub(crate) fn emit_import_load(&mut self, type_ctx: usize, variable: Constant) {
-        self.emit_slot_load(IMPORT_SLOTS, type_ctx);
-        self.stream.emit_constant(variable);
-    }
-
-    /// Store the value on the stack into another module's variable.
-    pub(crate) fn emit_import_store(&mut self, type_ctx: usize, variable: Constant) {
-        self.emit_slot_store(IMPORT_SLOTS, type_ctx);
-        self.stream.emit_constant(variable);
-    }
-
-    /// Move a Variant temporary into another module's variable.
-    pub(crate) fn emit_import_variant_move(&mut self, variable: Constant) {
-        self.emit_value2(IMPORT_SLOTS + VARIANT_MOVE_OPERATION);
-        self.stream.emit_constant(variable);
-    }
-
-    /// Push the address of another module's variable.
-    pub(crate) fn emit_import_address(&mut self, variable: Constant) {
-        self.emit_value2(IMPORT_SLOTS + ADDRESS_OPERATION);
-        self.stream.emit_constant(variable);
     }
 
     /// Emit a ByRef parameter load at `frame_offset`; the offset is positive

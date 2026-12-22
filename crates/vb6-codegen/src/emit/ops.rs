@@ -1,8 +1,5 @@
 use super::*;
 
-/// The range test of the first operand type.
-const RANGE_TEST_BASE: usize = 0x84;
-
 impl<'a> Emitter<'a> {
     // ── Binary operations ────────────────────────────────────────────────────
 
@@ -41,19 +38,6 @@ impl<'a> Emitter<'a> {
     }
 
     // ── Per-type validation ──────────────────────────────────────────────────
-
-    /// Emit the test `low <= value <= high` on three operands of type
-    /// `type_tag` already on the stack. The text form follows the binary one
-    /// by two, as for the comparison operators.
-    pub(crate) fn emit_range_test(&mut self, type_tag: u16, text: bool) {
-        let class = RT_TYPE_OFFSET[usize::from(type_tag)];
-        let class = match class {
-            10 => 4,
-            9 => 1,
-            class => class,
-        };
-        self.emit_value2(RANGE_TEST_BASE + class as usize + if text { 2 } else { 0 });
-    }
 
     /// Type-tag offset with the two collapsed classes folded.
     fn type_class_offset(type_tag: i32) -> i32 {

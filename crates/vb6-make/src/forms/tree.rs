@@ -29,6 +29,8 @@ const END_OF_MENU_LEVEL: u8 = 3;
 
 pub struct Tree {
     pub highest_id: u8,
+    /// The identifier of the root object's built-in class.
+    pub class_identifier: [u8; 16],
     pub body: Vec<u8>,
 }
 
@@ -50,9 +52,9 @@ pub fn build<'a>(
     companions: &'a Companions<'a>,
 ) -> Result<Tree, FormError> {
     let class = class_of(root);
-    if !class.is_form() {
+    let Some(class_identifier) = class.root_identifier() else {
         return Err(FormError::NotAForm);
-    }
+    };
     // The object itself is number zero; a control array shares one number.
     let mut ids = HashMap::new();
     let mut highest_id = 0;
@@ -80,6 +82,7 @@ pub fn build<'a>(
     walk.out.push(END_OF_FORM);
     Ok(Tree {
         highest_id,
+        class_identifier,
         body: walk.out,
     })
 }

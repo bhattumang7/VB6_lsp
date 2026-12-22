@@ -3,7 +3,8 @@
 //! [`encode_form`] turns the designer section of a form, MDI form, user control, property page
 //! or user document, with its companion file, into the bytes the program stores for it:
 //!
-//! * a header with the object's identifiers and the length of what follows;
+//! * a header with the object's identifiers (two made for the form, then the one of
+//!   its built-in class) and the length of what follows;
 //! * the record of the object and, between markers, those of its controls, then its menus.
 //!
 //! Controls of other libraries, user controls of the project and a few property values are not
@@ -28,13 +29,14 @@ pub use scale::{
 };
 pub use value::Companions;
 
-/// What the project contributes to the header of a form's data.
+/// The two identifiers made for a form each time its project is opened, as the
+/// bytes of a GUID in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FormIdentity {
-    /// The two identifiers of the form's class, then the one of the project.
-    pub identifiers: [[u8; 16]; 3],
-    /// The 32-bit project value stored after them.
-    pub project_value: u32,
+    /// The form's class identifier; the program's table of forms carries it too.
+    pub class_id: [u8; 16],
+    /// The second identifier made with it.
+    pub secondary_id: [u8; 16],
 }
 
 /// Why a designer section cannot be stored.
@@ -152,11 +154,12 @@ pub fn encode_form(
         if mdi_child { 0x80 } else { 0 },
         tree.highest_id,
     ];
-    for identifier in identity.identifiers {
+    for identifier in [identity.class_id, identity.secondary_id, tree.class_identifier] {
         out.extend_from_slice(&identifier);
     }
-    out.extend_from_slice(&[0; 32]);
-    out.extend_from_slice(&identity.project_value.to_le_bytes());
+    // Two identifiers that are left empty, then the number an ActiveX designer
+    // returns with its saved state, which forms do not have.
+    out.extend_from_slice(&[0; 36]);
 
     let start = out.len();
     out.extend_from_slice(&[0; 4]);
