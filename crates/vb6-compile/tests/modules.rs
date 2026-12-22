@@ -204,3 +204,49 @@ fn a_private_member_of_another_module_is_not_reached() {
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
+
+/// The object file of two modules built from these texts.
+fn two_modules(first: &str, second: &str) -> Result<Vec<u8>, CompileError> {
+    let first = parse("Module1", first);
+    let second = parse("Module2", second);
+    compile(project(vec![first.module(), second.module()]))
+}
+
+/// A public constant of another module is its value where it is used, bare or qualified by
+/// its module, and takes no storage in the module that declares it.
+#[test]
+fn a_public_constant_of_another_module_is_its_value() {
+    let users = |number: &str, text: &str| {
+        format!(
+            "Dim n As Integer\nDim s As String\n\nSub Main()\n    n = {number}\n    s = {text}\nEnd Sub\n"
+        )
+    };
+    let constants = "Public Const Limit As Integer = 7\nPublic Const Title As String = \"hi\"\n\
+                     Public kept As Long\n";
+    let plain = "Public kept As Long\n";
+    let literal = two_modules(&users("7", "\"hi\""), plain).unwrap();
+    for (number, text) in [
+        ("Limit", "Title"),
+        ("Module2.Limit", "Module2.Title"),
+        ("Project1.Module2.Limit", "Project1.Module2.Title"),
+    ] {
+        let named = two_modules(&users(number, text), constants).unwrap();
+        assert_eq!(named, literal, "{number}, {text}");
+    }
+}
+
+#[test]
+fn a_private_constant_of_another_module_is_not_in_scope() {
+    let user = "Option Explicit\nDim n As Integer\n\nSub Main()\n    n = Limit\nEnd Sub\n";
+    for constant in ["Private Const Limit As Integer = 7\n", "Const Limit As Integer = 7\n"] {
+        match two_modules(user, constant) {
+            Err(CompileError::Lower { module, error }) => {
+                assert_eq!((module.as_str(), format!("{error:?}")), ("Module1", "Unresolved".into()));
+            }
+            Err(CompileError::Binding { module, diagnostics }) => {
+                panic!("{module}: {diagnostics:?}")
+            }
+            other => panic!("{:?}", other.map(|object| object.len())),
+        }
+    }
+}

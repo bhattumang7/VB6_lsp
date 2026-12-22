@@ -7,8 +7,10 @@ use vb6_image::{
 
 use crate::NameRecords;
 
-/// Flags every standard module's descriptor has.
-const STANDARD_MODULE: u32 = 0x1_0001;
+/// The descriptor flag of a module that the project adds from a source file.
+const PROJECT_MODULE: u32 = 0x1;
+/// The descriptor flag of a module whose code is compiled completely.
+const FULLY_COMPILED: u32 = 0x1_0000;
 /// The table's flag word: the option bit and the identifier bit, which is always set.
 const TABLE_OPTION: u16 = 4;
 const TABLE_HAS_ID: u16 = 8;
@@ -165,7 +167,7 @@ impl ProjectTables {
                     method_count: entry.method_count,
                     method_names: None,
                     header_24: entry.word_24,
-                    flags: STANDARD_MODULE | entry.option.flags(),
+                    flags: PROJECT_MODULE | FULLY_COMPILED | entry.option.flags(),
                     header_2c: 0,
                 }
             })
