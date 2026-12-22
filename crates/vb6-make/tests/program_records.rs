@@ -129,7 +129,7 @@ fn header(
     require_license_key: bool,
     language: &Language,
     names: &Names,
-    sub_main: Option<&str>,
+    sub_main: Option<&[u8]>,
     project_info: bool,
 ) -> (Record, [SectionId; 4]) {
     let ids: [SectionId; 4] = sections();
@@ -190,7 +190,7 @@ fn header_flags_and_threads() {
 #[test]
 fn header_points_at_the_project_information_and_sub_main() {
     let (record, ids) =
-        header(ProjectType::Exe, "", false, &language(), &names(), Some("?Main@Module1@@AAGXXZ"), true);
+        header(ProjectType::Exe, "", false, &language(), &names(), Some(b"?Main@Module1@@AAGXXZ"), true);
     assert_eq!(
         record.fixups,
         vec![
@@ -201,7 +201,7 @@ fn header_points_at_the_project_information_and_sub_main() {
             to(0x54, ids[2], 0),
         ]
     );
-    let (record, ids) = header(ProjectType::Exe, "", false, &language(), &names(), Some(""), false);
+    let (record, ids) = header(ProjectType::Exe, "", false, &language(), &names(), Some(b""), false);
     assert_eq!(record.fixups, vec![to(0x50, ids[1], 0), to(0x4C, ids[0], 0), to(0x54, ids[2], 0)]);
 }
 

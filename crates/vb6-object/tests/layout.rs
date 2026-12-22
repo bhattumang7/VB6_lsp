@@ -37,13 +37,13 @@ fn empty_data_makes_an_empty_section() {
 #[test]
 fn file_name_is_cut_at_255_bytes() {
     let (builder, _) = program(&[]);
-    let object = builder.write(&"n".repeat(300), TIME).unwrap();
+    let object = builder.write(&[b'n'; 300], TIME).unwrap();
     assert_eq!(content(&object, DEBUG), debug_record(&[b'n'; 255]));
 }
 
 /// A program whose only section has no content yet.
 fn unfilled() -> (ObjectBuilder, SectionId) {
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     let section = builder.add_section(SectionFlags(0));
     builder.set_entry(here(section, 0));
     (builder, section)
@@ -51,7 +51,7 @@ fn unfilled() -> (ObjectBuilder, SectionId) {
 
 /// Nine sections of one size, or fewer, each filled with its own number.
 fn equal_sections(count: u8) -> Vec<u8> {
-    let mut builder = ObjectBuilder::new("x");
+    let mut builder = ObjectBuilder::new(b"x");
     let sections: Vec<_> = (0..count).map(|i| code(&mut builder, &[i; 4])).collect();
     builder.set_entry(here(sections[0], 0));
     content(&write(builder), TEXT).iter().step_by(4).copied().collect()
@@ -73,7 +73,7 @@ fn sections_go_by_class_downwards_then_by_size() {
         (0x10, 7), (0x00, 3), (0x20, 9), (0x10, 2), (0x30, 1), (0x00, 8), (0xF0, 5), (0x20, 1), (0x10, 9), (0x00, 1),
         (0x40, 4), (0x40, 2), (0x00, 6), (0x20, 5), (0x30, 3), (0x80, 1), (0x10, 4), (0x00, 2), (0x50, 1), (0x60, 1),
     ];
-    let mut builder = ObjectBuilder::new("x");
+    let mut builder = ObjectBuilder::new(b"x");
     let mut first = None;
     for (i, &(flags, size)) in shapes.iter().enumerate() {
         // Bits outside the class do not matter.
@@ -233,7 +233,7 @@ fn a_section_without_content_is_an_error() {
 
 #[test]
 fn an_entry_point_is_required() {
-    let mut builder = ObjectBuilder::new("x");
+    let mut builder = ObjectBuilder::new(b"x");
     code(&mut builder, &[]);
     assert!(matches!(builder.write(FILE, TIME), Err(ObjectError::NoEntryPoint)));
     let (mut builder, _) = program(&[]);
@@ -244,7 +244,7 @@ fn an_entry_point_is_required() {
 #[test]
 #[should_panic(expected = "add_resource")]
 fn a_resource_section_needs_a_name() {
-    ObjectBuilder::new("x").add_section(SectionFlags(2));
+    ObjectBuilder::new(b"x").add_section(SectionFlags(2));
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn data_cannot_become_a_file() {
 #[should_panic(expected = "by a stream")]
 fn a_file_cannot_become_a_stream() {
     let path = temporary("to-stream", &[]);
-    let mut builder = ObjectBuilder::new("x");
+    let mut builder = ObjectBuilder::new(b"x");
     let section = builder.add_section(SectionFlags(0));
     builder.set_file(section, &path, true).unwrap();
     builder.open_stream(section);

@@ -31,6 +31,11 @@ pub struct Recorder {
     pub events: Vec<Event>,
 }
 
+/// The names of these tests are ASCII.
+fn text(name: &[u8]) -> String {
+    String::from_utf8(name.to_vec()).expect("an ASCII name")
+}
+
 impl Recorder {
     /// A section made before the events of interest.
     pub fn existing(&mut self) -> SectionId {
@@ -68,18 +73,18 @@ impl ImageSink for Recorder {
         self.events.push(event);
         Ok(())
     }
-    fn add_import_fixup(&mut self, at: Anchor, dll: Option<&str>, name: &str, flags: u32) -> Result<(), ObjectError> {
-        let event = Event::Import(self.at(at), dll.map(String::from), name.into(), flags);
+    fn add_import_fixup(&mut self, at: Anchor, dll: Option<&[u8]>, name: &[u8], flags: u32) -> Result<(), ObjectError> {
+        let event = Event::Import(self.at(at), dll.map(text), text(name), flags);
         self.events.push(event);
         Ok(())
     }
-    fn add_symbol_fixup(&mut self, at: Anchor, name: &str, flags: u32) -> Result<(), ObjectError> {
-        let event = Event::SymbolFixup(self.at(at), name.into(), flags);
+    fn add_symbol_fixup(&mut self, at: Anchor, name: &[u8], flags: u32) -> Result<(), ObjectError> {
+        let event = Event::SymbolFixup(self.at(at), text(name), flags);
         self.events.push(event);
         Ok(())
     }
-    fn define_symbol(&mut self, name: &str, at: Anchor) -> Result<(), ObjectError> {
-        let event = Event::Define(name.into(), self.at(at));
+    fn define_symbol(&mut self, name: &[u8], at: Anchor) -> Result<(), ObjectError> {
+        let event = Event::Define(text(name), self.at(at));
         self.events.push(event);
         Ok(())
     }
@@ -88,12 +93,12 @@ impl ImageSink for Recorder {
         self.events.push(event);
         Ok(())
     }
-    fn define_import_symbol(&mut self, symbol: &str, dll: Option<&str>, name: &str) -> Result<(), ObjectError> {
-        self.events.push(Event::ImportSymbol(symbol.into(), dll.map(String::from), name.into()));
+    fn define_import_symbol(&mut self, symbol: &[u8], dll: Option<&[u8]>, name: &[u8]) -> Result<(), ObjectError> {
+        self.events.push(Event::ImportSymbol(text(symbol), dll.map(text), text(name)));
         Ok(())
     }
-    fn add_type_resource(&mut self, kind: &str, data: &[u8]) -> Result<(), ObjectError> {
-        self.events.push(Event::Resource(kind.into(), data.to_vec()));
+    fn add_type_resource(&mut self, kind: &[u8], data: &[u8]) -> Result<(), ObjectError> {
+        self.events.push(Event::Resource(text(kind), data.to_vec()));
         Ok(())
     }
     fn reserve_uninitialized(&mut self, size: u32) -> u32 {

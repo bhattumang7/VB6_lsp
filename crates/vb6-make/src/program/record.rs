@@ -8,7 +8,7 @@ pub enum Reference {
     /// The address of a place in a section or in the uninitialised storage.
     Address(Anchor),
     /// The address of a symbol.
-    Symbol(String),
+    Symbol(Vec<u8>),
     /// A call into the runtime library's export with this ordinal; relative to
     /// the next instruction.
     RuntimeCall(u16),
@@ -40,7 +40,7 @@ impl Record {
                 Reference::Address(target) => object.add_fixup(at, *target, ABSOLUTE)?,
                 Reference::Symbol(name) => object.add_symbol_fixup(at, name, ABSOLUTE)?,
                 Reference::RuntimeCall(ordinal) => {
-                    object.add_import_fixup(at, None, &format!("#{ordinal}"), RELATIVE)?;
+                    object.add_import_fixup(at, None, format!("#{ordinal}").as_bytes(), RELATIVE)?;
                 }
             }
         }

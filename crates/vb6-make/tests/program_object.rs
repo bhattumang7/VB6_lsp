@@ -161,7 +161,7 @@ fn header_bytes(input: &ProgramInput, components: u16) -> Vec<u8> {
 }
 
 fn write(builder: ObjectBuilder) -> Object {
-    Object(builder.write("a.obj", 0).unwrap())
+    Object(builder.write(b"a.obj", 0).unwrap())
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn a_standard_program() {
     input.modules = vec![form];
     input.components = vec![class(referenced(Licensing::Key(None), None))];
 
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     let info = builder.add_section(SectionFlags(0));
     builder.set_data(info, &[0x99; 4]).unwrap();
     input.project_info = Some(info);
@@ -237,7 +237,7 @@ fn an_activex_program() {
     document.form_data = vec![0xAB; 8];
     input.modules = vec![document];
 
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     let placed = place_program(&mut builder, &input).unwrap();
     assert_eq!(placed.stubs, None);
     let object = write(builder);
@@ -277,7 +277,7 @@ fn library(kind: ProjectType) {
     control.form_data = vec![0xAB; 401];
     input.modules = vec![control];
 
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     let placed = place_program(&mut builder, &input).unwrap();
     assert!(placed.stubs.is_some());
     let object = write(builder);
@@ -365,7 +365,7 @@ fn a_control_library() {
 fn a_damaged_icon_stops_the_program() {
     let mut input = input(ProjectType::Exe, "");
     input.icon = vec![1, 2, 3];
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     let error = place_program(&mut builder, &input).unwrap_err();
     assert!(matches!(error, ProgramError::Icon(vb6_make::icon::IconError::NotAnIcon)), "{error:?}");
 }
@@ -374,7 +374,7 @@ fn a_damaged_icon_stops_the_program() {
 fn a_private_control_adds_no_bitmap() {
     let mut input = input(ProjectType::OleDll, "");
     input.modules = vec![module(ModuleKind::UserControl(control()))];
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     place_program(&mut builder, &input).unwrap();
     assert_eq!(write(builder).content(RSRC_DATA), b"");
 }
@@ -385,7 +385,7 @@ fn two_controls_cannot_share_a_toolbox_bitmap_number() {
     let picture = ToolboxBitmap { id: 1, bitmap: vec![0; 4] };
     let public = module(ModuleKind::UserControl(UserControl { public: Some(picture), ..control() }));
     input.modules = vec![public.clone(), public];
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     let error = place_program(&mut builder, &input).unwrap_err();
     assert!(matches!(error, ProgramError::Object(vb6_object::ObjectError::DuplicateResource)), "{error:?}");
 }

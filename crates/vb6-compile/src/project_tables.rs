@@ -1,0 +1,203 @@
+//! The object table and the project information of a project of standard modules.
+
+use vb6_image::{
+    ArenaId, Arenas, Body, BssSymbol, ObjectDescriptor, ObjectStorage, ObjectTable, ProjectInfo,
+    Record, Ref, Word,
+};
+
+use crate::NameRecords;
+
+/// Flags every standard module's descriptor has.
+const STANDARD_MODULE: u32 = 0x1_0001;
+/// The table's flag word: the option bit and the bit that says an identifier was made.
+const TABLE_OPTION: u16 = 4;
+const TABLE_HAS_ID: u16 = 8;
+/// The last word of the object table.
+const TABLE_VERSION: u32 = 2;
+/// The most bytes of a description or help file path.
+const TEXT_LIMIT: usize = 1022;
+
+/// What the project tables record about a project. Text is in the project's code page.
+#[derive(Debug, Clone, Default)]
+pub struct ProjectFacts {
+    pub name: Vec<u8>,
+    pub description: Option<Vec<u8>>,
+    pub help_file: Option<Vec<u8>>,
+    pub help_context: u32,
+    /// The identifier made for this build; `None` when none could be made.
+    pub id: Option<[u8; 16]>,
+    /// The project option recorded in the table's flag word.
+    pub table_option: bool,
+    pub lcid: u32,
+    pub second_lcid: u32,
+}
+
+/// The option that adds a bit to a module's descriptor flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ModuleOption {
+    #[default]
+    Neither,
+    /// Adds 0x40.
+    First,
+    /// Adds 0x100.
+    Second,
+}
+
+impl ModuleOption {
+    fn flags(self) -> u32 {
+        match self {
+            ModuleOption::Neither => 0,
+            ModuleOption::First => 0x40,
+            ModuleOption::Second => 0x100,
+        }
+    }
+}
+
+/// What one compiled standard module puts in its descriptor.
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleEntry {
+    /// The module's object information.
+    pub info: Ref,
+    /// The description of the module's data.
+    pub data: Ref,
+    /// Where the module's data starts in uninitialised storage.
+    pub storage: u32,
+    pub method_count: u32,
+    /// The word at offset 0x24 of the descriptor.
+    pub word_24: u32,
+    pub option: ModuleOption,
+}
+
+/// The two project records and the text they point at. The records take their places when the
+/// project is begun and their content when every module has been compiled.
+#[derive(Debug)]
+pub struct ProjectTables {
+    pub names: NameRecords,
+    table: Ref,
+    info: Ref,
+    modules: Vec<(Vec<u8>, Ref)>,
+    project_name: Ref,
+    description: Option<Ref>,
+    help_file: Option<Ref>,
+    facts: ProjectFacts,
+}
+
+/// Takes the first place of an arena, to be filled by [`ProjectTables::finish`].
+fn reserve(arenas: &mut Arenas, arena: ArenaId) -> Ref {
+    let records = &mut arenas.0[arena.0].records;
+    let body = Body::Unemitted { kind: 0, len: 0 };
+    records.push(Record { name: None, body });
+    Ref { arena, record: records.len() - 1, offset: 0 }
+}
+
+fn fill(arenas: &mut Arenas, at: Ref, body: Body) {
+    arenas.0[at.arena.0].records[at.record].body = body;
+}
+
+impl ProjectTables {
+    /// `project` and `project_info` are the arenas of the two records, and `modules` the module
+    /// names in the project's order.
+    pub fn begin(
+        arenas: &mut Arenas,
+        project: ArenaId,
+        project_info: ArenaId,
+        facts: ProjectFacts,
+        modules: &[Vec<u8>],
+    ) -> Self {
+        let table = reserve(arenas, project);
+        let info = reserve(arenas, project_info);
+        let mut names = NameRecords::new(project);
+        let modules = modules.iter().map(|name| (name.clone(), names.intern(arenas, name))).collect();
+        let project_name = names.intern(arenas, &facts.name);
+        let mut texts = NameRecords::texts(project_info);
+        let mut text = |value: &Option<Vec<u8>>| {
+            value.as_ref().map(|value| {
+                if value.len() > TEXT_LIMIT {
+                    unimplemented!("a project description or help file path over 1022 bytes");
+                }
+                texts.intern(arenas, value)
+            })
+        };
+        let description = text(&facts.description);
+        let help_file = text(&facts.help_file);
+        ProjectTables { names, table, info, modules, project_name, description, help_file, facts }
+    }
+
+    /// Where the object table is.
+    pub fn object_table(&self) -> Ref {
+        self.table
+    }
+
+    /// Where the descriptor of the module at `index` is.
+    pub fn descriptor(&self, index: u16) -> Ref {
+        Ref { offset: 0x54 + 0x30 * u32::from(index), ..self.table }
+    }
+
+    /// Fills the two records. `entries` has one item per module, in the project's order.
+    pub fn finish(self, arenas: &mut Arenas, entries: &[ModuleEntry]) {
+        assert_eq!(entries.len(), self.modules.len(), "one entry per module");
+        let count = u16::try_from(entries.len()).expect("fewer than 0x10000 modules");
+        let objects = entries
+            .iter()
+            .zip(&self.modules)
+            .map(|(entry, (module, name))| {
+                let symbol = [b"_", module.as_slice()].concat();
+                ObjectDescriptor {
+                    info: Some(entry.info),
+                    public_bytes: Some(entry.data),
+                    static_bytes: None,
+                    storage: Some(ObjectStorage {
+                        public: BssSymbol { offset: entry.storage, name: Some(symbol) },
+                        statics: None,
+                    }),
+                    name: Some(*name),
+                    method_count: entry.method_count,
+                    method_names: None,
+                    header_24: entry.word_24,
+                    flags: STANDARD_MODULE | entry.option.flags(),
+                    header_2c: 0,
+                }
+            })
+            .collect();
+
+        let facts = &self.facts;
+        let mut header_18 = [0; 0x12];
+        let mut flags = if facts.table_option { TABLE_OPTION } else { 0 };
+        if let Some(id) = facts.id {
+            header_18[..16].copy_from_slice(&id);
+            flags |= TABLE_HAS_ID;
+        }
+        header_18[16..].copy_from_slice(&flags.to_le_bytes());
+        let mut header_2c = [0; 4];
+        header_2c[..2].copy_from_slice(&count.to_le_bytes());
+        let mut header_44 = [0; 0x10];
+        for (at, value) in [(0, facts.lcid), (4, facts.second_lcid), (12, TABLE_VERSION)] {
+            header_44[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        let table = ObjectTable {
+            project_info: Some(self.info),
+            header_18,
+            header_2c,
+            project_name: Some(self.project_name),
+            header_44,
+            objects,
+            ..ObjectTable::default()
+        };
+        fill(arenas, self.table, Body::ObjectTable(table));
+
+        let mut header_08 = [0; 8];
+        header_08[..4].fill(0xFF);
+        let mut header_20 = [0xFF; 8];
+        header_20[4..].copy_from_slice(&facts.help_context.to_le_bytes());
+        let info = ProjectInfo {
+            object_table: self.table,
+            header_08,
+            modules: vec![Word::Value(u32::MAX); 2 * usize::from(count)],
+            header_14: [0; 4],
+            link_18: self.description,
+            link_1c: self.help_file,
+            header_20,
+        };
+        fill(arenas, self.info, Body::ProjectInfo(info));
+    }
+}

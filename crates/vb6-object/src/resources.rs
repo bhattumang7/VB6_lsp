@@ -1,5 +1,6 @@
 //! The resource tree: type, then name, then language.
 
+use crate::code_page::CodePage;
 use crate::names::NameTable;
 
 #[derive(Debug)]
@@ -36,6 +37,12 @@ pub(crate) struct Resources {
 }
 
 impl Resources {
+    pub(crate) fn set_code_page(&mut self, code_page: CodePage) {
+        self.types.set_code_page(code_page);
+        self.names.set_code_page(code_page);
+        self.languages.set_code_page(code_page);
+    }
+
     /// Adds a leaf for `section`; false when the resource is there already.
     pub(crate) fn insert(&mut self, kind: &[u8], name: &[u8], language: &[u8], section: usize) -> bool {
         let language = self.languages.intern(language);

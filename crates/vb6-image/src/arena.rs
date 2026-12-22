@@ -56,7 +56,7 @@ impl Arenas {
 #[derive(Debug)]
 pub struct Record {
     /// The symbol registered for this record; without one it gets a generated symbol.
-    pub name: Option<String>,
+    pub name: Option<Vec<u8>>,
     pub body: Body,
 }
 
@@ -87,9 +87,9 @@ pub enum Declare {
     /// Bound by the linker: nothing is emitted, two import symbols are defined.
     Static {
         /// `None` when the function comes from the runtime library.
-        dll: Option<String>,
+        dll: Option<Vec<u8>>,
         /// The function name, or `#n` for an ordinal.
-        function: String,
+        function: Vec<u8>,
     },
     /// Bound on first call through the stub at offset 0x18.
     Dynamic {
@@ -142,7 +142,7 @@ pub enum Body {
         data: Vec<u8>,
         links: [Option<Ref>; 2],
         /// In native code the storage symbol carries this name instead of the record's.
-        native_name: Option<String>,
+        native_name: Option<Vec<u8>>,
     },
     /// Record types that put nothing in the section.
     Unemitted { kind: u8, len: u32 },

@@ -8,9 +8,9 @@ const THUNK: [u8; 6] = [0xFF, 0x25, 0, 0, 0, 0];
 #[test]
 fn one_import() {
     let (mut builder, section) = program(&[0xC3; 8]);
-    builder.add_import_fixup(here(section, 0), None, "Fn", 0).unwrap();
+    builder.add_import_fixup(here(section, 0), None, b"Fn", 0).unwrap();
     // A relative reference goes straight to the thunk.
-    builder.add_import_fixup(here(section, 4), Some("msvbvm60.dll"), "Fn", 1).unwrap();
+    builder.add_import_fixup(here(section, 4), Some(b"msvbvm60.dll"), b"Fn", 1).unwrap();
 
     // The second library spelling hashes differently, so it is a second library: two thunks,
     // then the section. The displacement runs from the end of the operand at offset 20 of .text
@@ -70,9 +70,9 @@ fn one_import() {
 #[test]
 fn ordinals_and_names_from_one_library() {
     let (mut builder, section) = program(&[0x90; 4]);
-    builder.add_import_fixup(here(section, 0), Some("k"), "#7", 0).unwrap();
-    builder.define_import_symbol("s", Some("k"), "ab").unwrap();
-    builder.define_import_symbol("s", Some("k"), "ab").unwrap();
+    builder.add_import_fixup(here(section, 0), Some(b"k"), b"#7", 0).unwrap();
+    builder.define_import_symbol(b"s", Some(b"k"), b"ab").unwrap();
+    builder.define_import_symbol(b"s", Some(b"k"), b"ab").unwrap();
 
     let mut code = THUNK.to_vec();
     code.extend(THUNK);
@@ -109,21 +109,21 @@ fn ordinals_and_names_from_one_library() {
 #[test]
 fn an_import_symbol_cannot_take_a_defined_name() {
     let (mut builder, section) = program(&[0; 4]);
-    builder.define_symbol("s", Some(here(section, 0))).unwrap();
-    assert!(matches!(builder.define_import_symbol("s", None, "f"), Err(ObjectError::DuplicateSymbol(name)) if name == "s"));
-    builder.define_symbol("t", Some(here(SectionId::UNINITIALIZED, 0))).unwrap();
-    builder.define_import_symbol("u", None, "f").unwrap();
-    assert!(matches!(builder.define_import_symbol("u", None, "g"), Err(ObjectError::DuplicateSymbol(_))));
+    builder.define_symbol(b"s", Some(here(section, 0))).unwrap();
+    assert!(matches!(builder.define_import_symbol(b"s", None, b"f"), Err(ObjectError::DuplicateSymbol(name)) if name == "s"));
+    builder.define_symbol(b"t", Some(here(SectionId::UNINITIALIZED, 0))).unwrap();
+    builder.define_import_symbol(b"u", None, b"f").unwrap();
+    assert!(matches!(builder.define_import_symbol(b"u", None, b"g"), Err(ObjectError::DuplicateSymbol(_))));
 }
 
 #[test]
 fn import_names_have_limits() {
     let (mut builder, section) = program(&[0; 4]);
     let at = here(section, 0);
-    builder.add_import_fixup(at, Some(&"d".repeat(264)), &"f".repeat(254), 0).unwrap();
+    builder.add_import_fixup(at, Some(&[b'd'; 264]), &[b'f'; 254], 0).unwrap();
     let dll = "d".repeat(265);
-    assert!(matches!(builder.add_import_fixup(at, Some(&dll), "f", 0), Err(ObjectError::NameTooLong(n)) if n == dll));
+    assert!(matches!(builder.add_import_fixup(at, Some(dll.as_bytes()), b"f", 0), Err(ObjectError::NameTooLong(n)) if n == dll));
     let name = "f".repeat(255);
-    let error = builder.define_import_symbol("s", None, &name).unwrap_err();
+    let error = builder.define_import_symbol(b"s", None, name.as_bytes()).unwrap_err();
     assert_eq!(error.to_string(), format!("name too long: {name}"));
 }

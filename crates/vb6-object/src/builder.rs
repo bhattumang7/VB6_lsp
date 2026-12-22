@@ -2,12 +2,15 @@ use std::collections::BTreeSet;
 use std::io::Cursor;
 use std::path::Path;
 
+use encoding_rs::Encoding;
+
+use crate::code_page::CodePage;
 use crate::imports::{Imports, THUNK_SIZE};
 use crate::link::{Fixup, Place, Referent, Symbol, Target};
 use crate::names::NameTable;
 use crate::resources::Resources;
 use crate::section::{Section, RESOURCE};
-use crate::{ansi, writer, ObjectError};
+use crate::{writer, ObjectError};
 
 /// The longest resource, import function or export name, in ANSI bytes.
 const LONGEST_NAME: usize = 254;
@@ -49,28 +52,40 @@ impl Anchor {
 pub enum ResourceId<'a> {
     Number(u16),
     /// A name, compared and stored in upper case. One starting with `#` is read as a number.
-    Name(&'a str),
+    Name(&'a [u8]),
 }
 
 impl ResourceId<'_> {
-    fn bytes(self) -> Result<Vec<u8>, ObjectError> {
+    fn bytes(self, object: &ObjectBuilder) -> Result<Vec<u8>, ObjectError> {
         match self {
             Self::Number(number) => Ok(format!("#{number}").into_bytes()),
             Self::Name(name) => {
-                let mut bytes = limited(name, LONGEST_NAME)?;
-                bytes.make_ascii_uppercase();
+                let mut bytes = object.limited(name, LONGEST_NAME)?;
+                object.code_page.make_uppercase(&mut bytes);
                 Ok(bytes)
             }
         }
     }
 }
 
-fn limited(name: &str, limit: usize) -> Result<Vec<u8>, ObjectError> {
-    let bytes = ansi::encode(name);
-    if bytes.len() > limit {
-        return Err(ObjectError::NameTooLong(name.to_string()));
+/// A NUL ends a name.
+fn terminated(name: &[u8]) -> &[u8] {
+    name.split(|&byte| byte == 0).next().unwrap_or_default()
+}
+
+impl ObjectBuilder {
+    fn limited(&self, name: &[u8], limit: usize) -> Result<Vec<u8>, ObjectError> {
+        let name = terminated(name);
+        if name.len() > limit {
+            return Err(ObjectError::NameTooLong(self.text(name)));
+        }
+        Ok(name.to_vec())
     }
-    Ok(bytes)
+
+    /// A name as text, for messages.
+    fn text(&self, name: &[u8]) -> String {
+        self.code_page.decode(name)
+    }
 }
 
 /// Collects sections, fixups, symbols, imports and resources, then writes the object file.
@@ -79,7 +94,8 @@ fn limited(name: &str, limit: usize) -> Result<Vec<u8>, ObjectError> {
 /// have no effect.
 #[derive(Debug, Default)]
 pub struct ObjectBuilder {
-    runtime_dll: String,
+    runtime_dll: Vec<u8>,
+    pub(crate) code_page: CodePage,
     pub(crate) sections: Vec<Section>,
     pub(crate) resource_sections: BTreeSet<usize>,
     pub(crate) resources: Resources,
@@ -97,8 +113,19 @@ pub struct ObjectBuilder {
 
 impl ObjectBuilder {
     /// `runtime_dll` is the library an import refers to when it names none.
-    pub fn new(runtime_dll: &str) -> Self {
-        Self { runtime_dll: runtime_dll.to_string(), ..Self::default() }
+    ///
+    /// Every name given to the builder is a string of bytes in one code page, Windows-1252
+    /// unless [`set_code_page`](Self::set_code_page) says otherwise.
+    pub fn new(runtime_dll: &[u8]) -> Self {
+        Self { runtime_dll: terminated(runtime_dll).to_vec(), ..Self::default() }
+    }
+
+    /// Sets the code page of the names.
+    pub fn set_code_page(&mut self, code_page: &'static Encoding) {
+        self.code_page = CodePage(code_page);
+        self.symbols.set_code_page(self.code_page);
+        self.imports.set_code_page(self.code_page);
+        self.resources.set_code_page(self.code_page);
     }
 
     fn section(&mut self, section: SectionId) -> &mut Section {
@@ -122,9 +149,9 @@ impl ObjectBuilder {
         name: ResourceId<'_>,
         language: ResourceId<'_>,
     ) -> Result<SectionId, ObjectError> {
-        let name = name.bytes()?;
-        let kind = kind.bytes()?;
-        let language = language.bytes()?;
+        let name = name.bytes(self)?;
+        let kind = kind.bytes(self)?;
+        let language = language.bytes(self)?;
         let index = self.sections.len();
         if !self.resources.insert(&kind, &name, &language, index) {
             return Err(ObjectError::DuplicateResource);
@@ -179,15 +206,15 @@ impl ObjectBuilder {
     }
 
     /// The number of the import; its first use adds the thunk and the thunk's relocation.
-    fn import(&mut self, dll: Option<&str>, name: &str) -> Result<u32, ObjectError> {
+    fn import(&mut self, dll: Option<&[u8]>, name: &[u8]) -> Result<u32, ObjectError> {
         let mut library = match dll {
-            Some(dll) => limited(dll, LONGEST_LIBRARY_NAME)?,
-            None => ansi::encode(&self.runtime_dll),
+            Some(dll) => self.limited(dll, LONGEST_LIBRARY_NAME)?,
+            None => self.runtime_dll.clone(),
         };
         if !library.contains(&b'.') {
             library.extend_from_slice(b".DLL");
         }
-        let name = limited(name, LONGEST_NAME)?;
+        let name = self.limited(name, LONGEST_NAME)?;
         let (number, new) = self.imports.intern(&library, &name);
         if new {
             self.places.insert(Place::new(Target::Thunks, number * THUNK_SIZE));
@@ -198,15 +225,15 @@ impl ObjectBuilder {
 
     /// Makes the four bytes at `at` refer to the thunk of `name` in `dll`. A name of the form
     /// `#n` imports by ordinal.
-    pub fn add_import_fixup(&mut self, at: Anchor, dll: Option<&str>, name: &str, flags: u32) -> Result<(), ObjectError> {
+    pub fn add_import_fixup(&mut self, at: Anchor, dll: Option<&[u8]>, name: &[u8], flags: u32) -> Result<(), ObjectError> {
         let number = self.import(dll, name)?;
         self.fixup(at, Referent::Import(number), flags);
         Ok(())
     }
 
     /// Makes the four bytes at `at` refer to the symbol `name`, defined here or elsewhere.
-    pub fn add_symbol_fixup(&mut self, at: Anchor, name: &str, flags: u32) -> Result<(), ObjectError> {
-        let index = self.symbols.intern(&ansi::encode(name));
+    pub fn add_symbol_fixup(&mut self, at: Anchor, name: &[u8], flags: u32) -> Result<(), ObjectError> {
+        let index = self.symbols.intern(terminated(name));
         self.fixup(at, Referent::Symbol(index), flags);
         Ok(())
     }
@@ -216,7 +243,7 @@ impl ObjectBuilder {
         let Some(place) = place else { return Ok(()) };
         let symbol = self.symbols.value_mut(index);
         if symbol.place.is_some_and(|old| old != place) {
-            let name = self.symbols.name(index).iter().map(|&b| ansi::decode(b)).collect();
+            let name = self.text(self.symbols.name(index));
             return Err(ObjectError::DuplicateSymbol(name));
         }
         symbol.place = Some(place);
@@ -224,33 +251,33 @@ impl ObjectBuilder {
     }
 
     /// Names a place, or declares an undefined symbol when `at` is `None`.
-    pub fn define_symbol(&mut self, name: &str, at: Option<Anchor>) -> Result<(), ObjectError> {
-        self.define(&ansi::encode(name), at.map(Anchor::place))
+    pub fn define_symbol(&mut self, name: &[u8], at: Option<Anchor>) -> Result<(), ObjectError> {
+        self.define(terminated(name), at.map(Anchor::place))
     }
 
     /// Defines a symbol with a generated unique name and returns the name.
-    pub fn define_unique_symbol(&mut self, at: Option<Anchor>) -> Result<String, ObjectError> {
+    pub fn define_unique_symbol(&mut self, at: Option<Anchor>) -> Result<Vec<u8>, ObjectError> {
         self.unique_symbols += 1;
-        let name = format!("___vba@@{:08}", self.unique_symbols);
+        let name = format!("___vba@@{:08}", self.unique_symbols).into_bytes();
         self.define_symbol(&name, at)?;
         Ok(name)
     }
 
     /// Names the thunk (`symbol`) and the address slot (`__imp_symbol`) of an imported function.
-    pub fn define_import_symbol(&mut self, symbol: &str, dll: Option<&str>, name: &str) -> Result<(), ObjectError> {
+    pub fn define_import_symbol(&mut self, symbol: &[u8], dll: Option<&[u8]>, name: &[u8]) -> Result<(), ObjectError> {
         let number = self.import(dll, name)?;
-        let symbol = ansi::encode(symbol);
-        self.define(&symbol, Some(Place::new(Target::Thunks, number * THUNK_SIZE)))?;
+        let symbol = terminated(symbol);
+        self.define(symbol, Some(Place::new(Target::Thunks, number * THUNK_SIZE)))?;
         let mut slot = b"__imp_".to_vec();
-        slot.extend_from_slice(&symbol);
+        slot.extend_from_slice(symbol);
         let index = self.symbols.intern(&slot);
         self.symbols.value_mut(index).import = Some(number);
         Ok(())
     }
 
     /// Defines a symbol and exports it from the linked program.
-    pub fn export(&mut self, name: &str, at: Anchor) -> Result<(), ObjectError> {
-        let name = limited(name, LONGEST_NAME)?;
+    pub fn export(&mut self, name: &[u8], at: Anchor) -> Result<(), ObjectError> {
+        let name = self.limited(name, LONGEST_NAME)?;
         self.define(&name, Some(at.place()))?;
         self.directives.extend_from_slice(b" -export:");
         self.directives.extend_from_slice(&name);
@@ -278,7 +305,7 @@ impl ObjectBuilder {
     }
 
     /// Writes the object file. `file_name` is the name recorded in it, `timestamp` its time stamp.
-    pub fn write(self, file_name: &str, timestamp: u32) -> Result<Vec<u8>, ObjectError> {
+    pub fn write(self, file_name: &[u8], timestamp: u32) -> Result<Vec<u8>, ObjectError> {
         writer::write(&self, file_name, timestamp)
     }
 }

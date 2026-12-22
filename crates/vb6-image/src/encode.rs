@@ -41,11 +41,15 @@ pub(crate) fn target(arenas: &Arenas, to: Ref, native: bool) -> Result<Anchor, I
     Ok(at(section, crate::layout::offset_of(arenas, to, native)?))
 }
 
-pub(crate) fn define(sink: &mut dyn ImageSink, name: Option<&str>, place: Anchor) -> Result<(), ImageError> {
+/// A symbol name as far as it is kept.
+pub(crate) fn limited(name: &[u8]) -> &[u8] {
+    &name[..name.len().min(SYMBOL_LIMIT)]
+}
+
+pub(crate) fn define(sink: &mut dyn ImageSink, name: Option<&[u8]>, place: Anchor) -> Result<(), ImageError> {
     match name {
         Some(name) => {
-            let name: String = name.chars().take(SYMBOL_LIMIT).collect();
-            sink.define_symbol(&name, place)?;
+            sink.define_symbol(limited(name), place)?;
         }
         None => sink.define_unique_symbol(place)?,
     }
@@ -159,10 +163,10 @@ impl Emitter {
                     .name
                     .as_deref()
                     .ok_or(ImageError::Record("a linked Declare needs its registered name"))?;
-                let name: String = name.chars().take(SYMBOL_LIMIT).collect();
-                let mut slot = String::from("@");
-                slot.extend(name.chars().skip(1));
-                sink.define_import_symbol(&name, dll.as_deref(), function)?;
+                let name = limited(name);
+                let mut slot = b"@".to_vec();
+                slot.extend(name.iter().skip(1));
+                sink.define_import_symbol(name, dll.as_deref(), function)?;
                 sink.define_import_symbol(&slot, dll.as_deref(), function)?;
                 symbol = None;
             }
@@ -197,7 +201,7 @@ impl Emitter {
                 } else {
                     out.extend_from_slice(&stubs::PROC);
                     descriptor_fixup(sink, at(section, off + stubs::PROC_DESCRIPTOR), *proc)?;
-                    sink.add_import_fixup(at(section, off + stubs::PROC_ENGINE), None, "ProcCallEngine", ADDRESS)?;
+                    sink.add_import_fixup(at(section, off + stubs::PROC_ENGINE), None, b"ProcCallEngine", ADDRESS)?;
                 }
             }
             Body::MethodStub { proc, slot, .. } => {
@@ -206,18 +210,18 @@ impl Emitter {
                         .name
                         .as_deref()
                         .ok_or(ImageError::Record("a compiled method needs its registered name"))?;
-                    let name: String = name.chars().take(SYMBOL_LIMIT).collect();
+                    let name = limited(name);
                     out.extend_from_slice(&stubs::METHOD_JUMP);
                     let field = start + stubs::JUMP_SLOT;
                     out[field..field + 2].copy_from_slice(&slot.wrapping_sub(1).to_le_bytes());
-                    sink.add_symbol_fixup(at(section, off + stubs::JUMP_TARGET), &name, RELATIVE)?;
+                    sink.add_symbol_fixup(at(section, off + stubs::JUMP_TARGET), name, RELATIVE)?;
                     symbol = None;
                 } else {
                     out.extend_from_slice(&stubs::METHOD);
                     let field = start + stubs::METHOD_SLOT;
                     out[field..field + 2].copy_from_slice(&slot.to_le_bytes());
                     descriptor_fixup(sink, at(section, off + stubs::METHOD_DESCRIPTOR), *proc)?;
-                    sink.add_import_fixup(at(section, off + stubs::METHOD_ENGINE), None, "MethCallEngine", ADDRESS)?;
+                    sink.add_import_fixup(at(section, off + stubs::METHOD_ENGINE), None, b"MethCallEngine", ADDRESS)?;
                 }
             }
             Body::Type21 { data, links, native_name } => {
@@ -293,7 +297,7 @@ impl Emitter {
         let stub = off + STUB as u32;
         sink.add_fixup(at(section, stub + stubs::DECLARE_RECORD), at(section, off), ADDRESS)?;
         sink.add_fixup(at(section, stub + stubs::DECLARE_CACHE), uninitialized(cache + 8), ADDRESS)?;
-        sink.add_import_fixup(at(section, stub + stubs::DECLARE_BINDER), None, "DllFunctionCall", ADDRESS)?;
+        sink.add_import_fixup(at(section, stub + stubs::DECLARE_BINDER), None, b"DllFunctionCall", ADDRESS)?;
         out[start..start + 8].fill(0);
         out[start + 0x0C..start + 0x10].fill(0);
         Ok(())

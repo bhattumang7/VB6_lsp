@@ -7,6 +7,7 @@ mod module_data;
 mod names;
 mod object_info;
 mod procedure;
+mod project_tables;
 mod stubs;
 
 pub use constants::ConstantTable;
@@ -19,4 +20,5 @@ pub use procedure::{
     ArrayType, LineNumber, Procedure, ProcedureError, RecordType, Slot, SlotKind, EMPTY_FRAME_LOW,
     NO_PARAMETERS_END,
 };
+pub use project_tables::{ModuleEntry, ModuleOption, ProjectFacts, ProjectTables};
 pub use stubs::{is_startup_procedure, procedure_stub, ProcedureKind};

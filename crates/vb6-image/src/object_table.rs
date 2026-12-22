@@ -33,7 +33,7 @@ pub struct ObjectTable {
 #[derive(Debug, Clone)]
 pub struct BssSymbol {
     pub offset: u32,
-    pub name: Option<String>,
+    pub name: Option<Vec<u8>>,
 }
 
 /// The module level data of an object, as offsets in uninitialised storage.

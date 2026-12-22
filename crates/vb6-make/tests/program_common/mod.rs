@@ -27,7 +27,7 @@ pub fn settings(kind: ProjectType, lines: &str) -> ProjectSettings {
 }
 
 pub fn sections<const N: usize>() -> [SectionId; N] {
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     std::array::from_fn(|_| builder.add_section(SectionFlags(0)))
 }
 

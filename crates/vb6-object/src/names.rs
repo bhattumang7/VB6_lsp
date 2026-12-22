@@ -1,7 +1,7 @@
 //! Name tables. The order in which a table lists its names decides the order of symbols and
 //! import entries in the object file.
 
-use crate::ansi;
+use crate::code_page::CodePage;
 
 const BUCKETS: usize = 117;
 
@@ -33,7 +33,7 @@ impl Record {
         }
     }
 
-    pub(crate) fn bytes(self, name: &[u8]) -> Vec<u8> {
+    pub(crate) fn bytes(self, name: &[u8], code_page: CodePage) -> Vec<u8> {
         let mut bytes = Vec::new();
         match self {
             Self::Symbol | Self::Library => bytes.extend_from_slice(name),
@@ -43,11 +43,8 @@ impl Record {
             }
             Self::ResourceString => {
                 bytes.extend_from_slice(&(name.len() as u16).to_le_bytes());
-                for &byte in name {
-                    let mut units = [0; 2];
-                    for unit in ansi::decode(byte).encode_utf16(&mut units) {
-                        bytes.extend_from_slice(&unit.to_le_bytes());
-                    }
+                for unit in code_page.wide(name) {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
                 }
             }
         }
@@ -85,11 +82,6 @@ fn hash(name: &[u8]) -> u32 {
     name.iter().fold(0u32, |hash, &byte| hash.rotate_left(5).wrapping_add(u32::from(byte)))
 }
 
-fn same_ignoring_case(a: &[u8], b: &[u8]) -> bool {
-    let fold = |&byte: &u8| ansi::decode(byte).to_lowercase().next();
-    a.len() == b.len() && a.iter().map(fold).eq(b.iter().map(fold))
-}
-
 #[derive(Debug)]
 struct Entry<T> {
     hash: u32,
@@ -103,11 +95,12 @@ pub(crate) struct NameTable<T> {
     entries: Vec<Entry<T>>,
     /// Indices of the entries of each bucket, oldest first.
     buckets: Vec<Vec<usize>>,
+    pub(crate) code_page: CodePage,
 }
 
 impl<T> Default for NameTable<T> {
     fn default() -> Self {
-        Self { entries: Vec::new(), buckets: vec![Vec::new(); BUCKETS] }
+        Self { entries: Vec::new(), buckets: vec![Vec::new(); BUCKETS], code_page: CodePage::default() }
     }
 }
 
@@ -119,7 +112,7 @@ impl<T: Default> NameTable<T> {
             .iter()
             .rev()
             .copied()
-            .find(|&i| self.entries[i].hash == hash && same_ignoring_case(&self.entries[i].name, name))
+            .find(|&i| self.entries[i].hash == hash && self.code_page.same_ignoring_case(&self.entries[i].name, name))
     }
 
     pub(crate) fn intern(&mut self, name: &[u8]) -> usize {
@@ -131,6 +124,10 @@ impl<T: Default> NameTable<T> {
         self.entries.push(Entry { hash, name: name.to_vec(), value: T::default() });
         self.buckets[hash as usize % BUCKETS].push(index);
         index
+    }
+
+    pub(crate) fn set_code_page(&mut self, code_page: CodePage) {
+        self.code_page = code_page;
     }
 
     pub(crate) fn len(&self) -> usize {

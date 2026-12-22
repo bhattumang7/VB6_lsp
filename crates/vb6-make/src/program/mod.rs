@@ -58,7 +58,7 @@ pub struct ProgramInput {
     pub language: Language,
     pub names: Names,
     /// The link name of `Sub Main`, if the program has one.
-    pub sub_main: Option<String>,
+    pub sub_main: Option<Vec<u8>>,
     /// The section with the compiler's project information, if it made one.
     pub project_info: Option<SectionId>,
     /// The registration data the compiler made for the program's classes.
@@ -174,7 +174,7 @@ pub fn place_program(
         let code = library_stubs(header, state);
         set_record(object, stubs, &code.code)?;
         for (name, offset) in code.exports {
-            object.export(name, Anchor { section: stubs, offset })?;
+            object.export(name.as_bytes(), Anchor { section: stubs, offset })?;
         }
         (Some(stubs), library_entry(state))
     } else {

@@ -9,7 +9,7 @@ use crate::link::{Place, Referent, Target};
 use crate::names::{self, NameTable, Record};
 use crate::resources::NameNode;
 use crate::section::pad4;
-use crate::{ansi, sort, ObjectBuilder, ObjectError, SectionId};
+use crate::{sort, ObjectBuilder, ObjectError, SectionId};
 
 /// The record naming the object file, followed by the producer's description.
 const DEBUG_TRAILER: &[u8; 50] = b"\x30\x00\x13\x10\x05\x00\x00\x00\x03\x00\x00\x00\x00\x00\x00\x00\x06\x00\x00\x00\
@@ -192,14 +192,14 @@ struct Writer<'a> {
     headers: [SectionHeader; coff::SECTION_COUNT],
 }
 
-pub(crate) fn write(object: &ObjectBuilder, file_name: &str, timestamp: u32) -> Result<Vec<u8>, ObjectError> {
+pub(crate) fn write(object: &ObjectBuilder, file_name: &[u8], timestamp: u32) -> Result<Vec<u8>, ObjectError> {
     let entry = object.entry.ok_or(ObjectError::NoEntryPoint)?;
     let layout = Layout::new(object)?;
     let mut writer = Writer { object, layout, image: Image::default(), headers: Default::default() };
     writer.image.skip(coff::HEADERS_SIZE);
     writer.image.align(4);
     writer.headers[0].data = writer.image.position();
-    writer.debug_symbols(&ansi::encode(file_name));
+    writer.debug_symbols(file_name.split(|&byte| byte == 0).next().unwrap_or_default());
     writer.close(Part::DebugSymbols);
     writer.code()?;
     writer.resource_directory(timestamp);
@@ -363,7 +363,7 @@ impl Writer<'_> {
 
     fn strings<T: Default>(&mut self, table: &NameTable<T>, record: Record) {
         for index in table.order() {
-            self.image.put(&record.bytes(table.name(index)));
+            self.image.put(&record.bytes(table.name(index), table.code_page));
         }
     }
 

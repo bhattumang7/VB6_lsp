@@ -89,32 +89,32 @@ fn the_object_builder_receives_each_request() {
         sink.set_data(section, &[1; 32]).unwrap();
         sink.set_data(other, &[2; 4]).unwrap();
         sink.add_fixup(at(0), Anchor { section: other, offset: 2 }, 0x12).unwrap();
-        sink.add_import_fixup(at(4), Some("a"), "f", 0x12).unwrap();
-        sink.add_symbol_fixup(at(8), "s", 0x11).unwrap();
-        sink.define_symbol("n", at(12)).unwrap();
+        sink.add_import_fixup(at(4), Some(b"a"), b"f", 0x12).unwrap();
+        sink.add_symbol_fixup(at(8), b"s", 0x11).unwrap();
+        sink.define_symbol(b"n", at(12)).unwrap();
         sink.define_unique_symbol(at(16)).unwrap();
-        sink.define_import_symbol("thunk", None, "g").unwrap();
-        sink.add_type_resource("_IID_x", &[3; 20]).unwrap();
+        sink.define_import_symbol(b"thunk", None, b"g").unwrap();
+        sink.add_type_resource(b"_IID_x", &[3; 20]).unwrap();
         let offset = sink.reserve_uninitialized(6);
         assert_eq!(sink.reserve_uninitialized(1), offset + 8);
     };
-    let mut through = ObjectBuilder::new("rt");
+    let mut through = ObjectBuilder::new(b"rt");
     drive(&mut through);
 
-    let mut direct = ObjectBuilder::new("rt");
+    let mut direct = ObjectBuilder::new(b"rt");
     let section = direct.add_section(SectionFlags(0x21));
     let other = direct.add_section(SectionFlags(1));
     let at = |offset| Anchor { section, offset };
     direct.set_data(section, &[1; 32]).unwrap();
     direct.set_data(other, &[2; 4]).unwrap();
     direct.add_fixup(at(0), Anchor { section: other, offset: 2 }, 0x12).unwrap();
-    direct.add_import_fixup(at(4), Some("a"), "f", 0x12).unwrap();
-    direct.add_symbol_fixup(at(8), "s", 0x11).unwrap();
-    direct.define_symbol("n", Some(at(12))).unwrap();
+    direct.add_import_fixup(at(4), Some(b"a"), b"f", 0x12).unwrap();
+    direct.add_symbol_fixup(at(8), b"s", 0x11).unwrap();
+    direct.define_symbol(b"n", Some(at(12))).unwrap();
     direct.define_unique_symbol(Some(at(16))).unwrap();
-    direct.define_import_symbol("thunk", None, "g").unwrap();
+    direct.define_import_symbol(b"thunk", None, b"g").unwrap();
     let resource = direct
-        .add_resource(SectionFlags(0), ResourceId::Name("_IID_x"), ResourceId::Number(1), ResourceId::Number(0))
+        .add_resource(SectionFlags(0), ResourceId::Name(b"_IID_x"), ResourceId::Number(1), ResourceId::Number(0))
         .unwrap();
     direct.set_data(resource, &[3; 20]).unwrap();
     direct.reserve_uninitialized(6);
@@ -125,5 +125,5 @@ fn the_object_builder_receives_each_request() {
         builder.set_data(section, &[0; 4]).unwrap();
         builder.set_entry(Anchor { section, offset: 0 });
     }
-    assert_eq!(through.write("x.obj", 0).unwrap(), direct.write("x.obj", 0).unwrap());
+    assert_eq!(through.write(b"x.obj", 0).unwrap(), direct.write(b"x.obj", 0).unwrap());
 }

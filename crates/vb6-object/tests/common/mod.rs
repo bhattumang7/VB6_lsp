@@ -23,7 +23,7 @@ pub const DIR32NB: u16 = 7;
 pub const REL32: u16 = 0x14;
 
 pub const TIME: u32 = 0x1234_5678;
-pub const FILE: &str = "a.obj";
+pub const FILE: &[u8] = b"a.obj";
 
 /// The number of the first symbol after the fixed ones.
 pub const FIRST: u32 = 26;
@@ -86,7 +86,7 @@ impl Expected {
     /// An object holding nothing but the code bytes.
     pub fn new(code: &[u8]) -> Self {
         let mut data: [Vec<u8>; 13] = Default::default();
-        data[DEBUG] = debug_record(FILE.as_bytes());
+        data[DEBUG] = debug_record(FILE);
         data[TEXT] = code.to_vec();
         data[TEXT_0] = vec![0xE9; 4];
         data[TEXT_2] = vec![0x9E; 4];
@@ -216,7 +216,7 @@ pub fn code(builder: &mut ObjectBuilder, data: &[u8]) -> SectionId {
 
 /// A builder with one code section holding `data`, where the program starts.
 pub fn program(data: &[u8]) -> (ObjectBuilder, SectionId) {
-    let mut builder = ObjectBuilder::new("MSVBVM60.DLL");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60.DLL");
     let section = code(&mut builder, data);
     builder.set_entry(here(section, 0));
     (builder, section)

@@ -5,8 +5,8 @@
 //! and data sections are all gathered into `.text`, ordered by the class in bits 4-7 of their
 //! flags (higher first) and then by size.
 
-mod ansi;
 mod builder;
+mod code_page;
 mod coff;
 mod error;
 mod image;

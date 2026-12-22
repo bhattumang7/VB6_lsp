@@ -8,7 +8,7 @@ use vb6_object::{Anchor, ObjectBuilder, ResourceId, SectionFlags, SectionId};
 
 /// One import, one resource, eight bytes of code, eight of uninitialised data.
 fn compiled(export: bool) -> Vec<u8> {
-    let mut builder = ObjectBuilder::new("MSVBVM60");
+    let mut builder = ObjectBuilder::new(b"MSVBVM60");
     let code = builder.add_section(SectionFlags(0));
     builder.set_data(code, &[0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
     let here = |offset| Anchor {
@@ -17,7 +17,7 @@ fn compiled(export: bool) -> Vec<u8> {
     };
     builder.set_entry(here(0));
     assert_eq!(builder.reserve_uninitialized(8), 0);
-    builder.add_import_fixup(here(0), None, "Fn", 0).unwrap();
+    builder.add_import_fixup(here(0), None, b"Fn", 0).unwrap();
     builder
         .add_fixup(
             here(4),
@@ -38,9 +38,9 @@ fn compiled(export: bool) -> Vec<u8> {
         .unwrap();
     builder.set_data(resource, &[1, 2, 3, 4, 5]).unwrap();
     if export {
-        builder.export("DllGetClassObject", here(0)).unwrap();
+        builder.export(b"DllGetClassObject", here(0)).unwrap();
     }
-    builder.write("p.obj", TIME).unwrap()
+    builder.write(b"p.obj", TIME).unwrap()
 }
 
 /// The content of a section of an object.

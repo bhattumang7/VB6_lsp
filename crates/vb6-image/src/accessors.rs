@@ -93,7 +93,7 @@ impl Emitter {
             out.extend_from_slice(stub.code);
             let field = start + stub.offset;
             out[field..field + 2].copy_from_slice(&accessors.offset.to_le_bytes());
-            let name = format!("#{routine}");
+            let name = format!("#{routine}").into_bytes();
             sink.add_import_fixup(at(section, off + stub.routine), None, &name, ADDRESS)?;
             if let Some((constants, extra)) = stub.wide {
                 let to = accessors

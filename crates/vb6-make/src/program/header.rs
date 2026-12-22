@@ -105,7 +105,7 @@ pub struct Header<'a> {
     pub language: &'a Language,
     pub names: &'a Names,
     /// The link name of `Sub Main`; empty or absent when the program has none.
-    pub sub_main: Option<&'a str>,
+    pub sub_main: Option<&'a [u8]>,
     pub used_builtin_controls: u64,
     /// The largest number of dispatch slots a loaded class needs.
     pub dispatch_slots: u16,
@@ -199,7 +199,7 @@ pub fn encode_header(input: &Header<'_>) -> Record {
         fixups.push(address(FIELD_PROJECT_INFO, info));
     }
     if let Some(name) = input.sub_main.filter(|name| !name.is_empty()) {
-        fixups.push(Fixup { offset: FIELD_SUB_MAIN, to: Reference::Symbol(name.to_string()) });
+        fixups.push(Fixup { offset: FIELD_SUB_MAIN, to: Reference::Symbol(name.to_vec()) });
     }
     fixups.push(address(FIELD_COMPONENT_TABLE, tables.components));
     fixups.push(address(FIELD_OBJECT_TABLE, tables.objects));

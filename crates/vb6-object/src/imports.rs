@@ -1,5 +1,6 @@
 //! Imported functions: one thunk and one address slot per library and name.
 
+use crate::code_page::CodePage;
 use crate::names::NameTable;
 
 pub(crate) const THUNK_SIZE: u32 = 6;
@@ -22,12 +23,22 @@ pub(crate) struct Imports {
 }
 
 impl Imports {
+    pub(crate) fn set_code_page(&mut self, code_page: CodePage) {
+        self.names.set_code_page(code_page);
+        for library in &mut self.libraries {
+            library.functions.set_code_page(code_page);
+        }
+    }
+
     /// The number of the import, and whether this is its first use.
     pub(crate) fn intern(&mut self, library: &[u8], function: &[u8]) -> (u32, bool) {
         let name = self.names.intern(library);
+        let code_page = self.names.code_page;
         let libraries = &mut self.libraries;
         let index = *self.names.value_mut(name).get_or_insert_with(|| {
-            libraries.push(Library { name, functions: NameTable::default() });
+            let mut functions = NameTable::default();
+            functions.set_code_page(code_page);
+            libraries.push(Library { name, functions });
             libraries.len() - 1
         });
         let functions = &mut self.libraries[index].functions;

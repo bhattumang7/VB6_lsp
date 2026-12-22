@@ -57,13 +57,13 @@ pub struct OptionalInfo {
     /// Offset 0x4C, counted by the word at 0x50: source interface identifiers.
     pub source_interfaces: Vec<Option<Ref>>,
     /// The object's name, which names its identifier resources.
-    pub resource_name: String,
+    pub resource_name: Vec<u8>,
     /// Offset 0x5C, counted by the word at 0x58.
     pub controls: Vec<Control>,
     /// The pointers ending the event link block of offset 0x6C, counted by the word at 0x60.
     pub event_links: Vec<Option<Ref>>,
     /// The name registered for that block's storage.
-    pub event_link_name: Option<String>,
+    pub event_link_name: Option<Vec<u8>>,
     /// The storage named after the object's project data.
     pub data_symbol: BssSymbol,
 }
@@ -82,24 +82,24 @@ pub struct Control {
     pub events: Vec<Option<Ref>>,
 }
 
-const QUERY_INTERFACE: &str = "EVENT_SINK_QueryInterface";
-const SINK: [&str; 7] = [
+const QUERY_INTERFACE: &[u8] = b"EVENT_SINK_QueryInterface";
+const SINK: [&[u8]; 7] = [
     QUERY_INTERFACE,
-    "EVENT_SINK_AddRef",
-    "EVENT_SINK_Release",
-    "Zombie_GetTypeInfoCount",
-    "Zombie_GetTypeInfo",
-    "EVENT_SINK_GetIDsOfNames",
-    "EVENT_SINK_Invoke",
+    b"EVENT_SINK_AddRef",
+    b"EVENT_SINK_Release",
+    b"Zombie_GetTypeInfoCount",
+    b"Zombie_GetTypeInfo",
+    b"EVENT_SINK_GetIDsOfNames",
+    b"EVENT_SINK_Invoke",
 ];
-const SINK2: [&str; 7] = [
+const SINK2: [&[u8]; 7] = [
     QUERY_INTERFACE,
-    "EVENT_SINK2_AddRef",
-    "EVENT_SINK2_Release",
-    "Zombie_GetTypeInfoCount",
-    "Zombie_GetTypeInfo",
-    "EVENT_SINK_GetIDsOfNames",
-    "EVENT_SINK_Invoke",
+    b"EVENT_SINK2_AddRef",
+    b"EVENT_SINK2_Release",
+    b"Zombie_GetTypeInfoCount",
+    b"Zombie_GetTypeInfo",
+    b"EVENT_SINK_GetIDsOfNames",
+    b"EVENT_SINK_Invoke",
 ];
 
 fn half(data: &[u8], field: usize) -> usize {
@@ -358,11 +358,11 @@ impl Emitter {
                 self.link(sink, arenas, at(section, base + 4 * i), *to)?;
             }
         }
-        self.identifiers(sink, arenas, flags, "_IID_", &optional.resource_name, &optional.interfaces)?;
+        self.identifiers(sink, arenas, flags, b"_IID_", &optional.resource_name, &optional.interfaces)?;
         for (i, to) in (0u32..).zip(&optional.source_interfaces) {
             self.link(sink, arenas, at(section, sources + 4 * i), *to)?;
         }
-        self.identifiers(sink, arenas, flags, "_SRCIID_", &optional.resource_name, &optional.source_interfaces)?;
+        self.identifiers(sink, arenas, flags, b"_SRCIID_", &optional.resource_name, &optional.source_interfaces)?;
 
         // Where in the record a section position is written.
         let index = |place: u32| {
@@ -423,8 +423,8 @@ impl Emitter {
         sink: &mut dyn ImageSink,
         arenas: &Arenas,
         flags: u32,
-        prefix: &str,
-        name: &str,
+        prefix: &[u8],
+        name: &[u8],
         items: &[Option<Ref>],
     ) -> Result<(), ImageError> {
         if flags & IID_RESOURCES == 0 || items.is_empty() {
@@ -434,7 +434,7 @@ impl Emitter {
         for &item in items {
             bytes.extend_from_slice(&identifier(arenas, item)?);
         }
-        sink.add_type_resource(&format!("{prefix}{name}"), &bytes)?;
+        sink.add_type_resource(&[prefix, name].concat(), &bytes)?;
         Ok(())
     }
 }

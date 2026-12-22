@@ -1401,6 +1401,9 @@ dependencies = [
 [[package]]
 name = "vb6-object"
 version = "0.1.0"
+dependencies = [
+ "encoding_rs",
+]
 
 [[package]]
 name = "vb6-project"

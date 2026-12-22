@@ -6,3 +6,4 @@ description = "Object file writer: sections, fixups, symbols, imports and resour
 authors = ["Umang Bhatt <bhatt.umang7@gmail.com>"]
 
 [dependencies]
+encoding_rs = "0.8"

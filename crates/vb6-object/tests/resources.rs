@@ -23,7 +23,7 @@ fn units(text: &str) -> Vec<u8> {
 fn one_resource() {
     let (mut builder, _) = program(&[]);
     builder.set_resource_version(3, 4);
-    add(&mut builder, Number(10), Name("ab"), Number(1033), &[1, 2, 3]);
+    add(&mut builder, Number(10), Name(b"ab"), Number(1033), &[1, 2, 3]);
     let mut expected = Expected::new(&[]);
     let mut tree = directory((3, 4), 0, 1);
     tree.extend(words(&[10, 0x8000_0018]));
@@ -44,7 +44,7 @@ fn one_resource() {
 fn named_entries_come_first_and_newest_data_first() {
     let (mut builder, _) = program(&[]);
     add(&mut builder, Number(2), Number(1), Number(0), &[0xA1]);
-    add(&mut builder, Name("t"), Number(1), Number(0), &[0xB1, 0xB2]);
+    add(&mut builder, Name(b"t"), Number(1), Number(0), &[0xB1, 0xB2]);
     add(&mut builder, Number(1), Number(1), Number(0), &[]);
     let mut expected = Expected::new(&[]);
     // Root at 0, type directories at 40, name directories at 112, data entries at 184,
@@ -78,8 +78,8 @@ fn named_entries_come_first_and_newest_data_first() {
 #[test]
 fn names_and_languages_are_sorted() {
     let (mut builder, _) = program(&[]);
-    for name in [Name("b"), Number(20), Name("#7x"), Name("A"), Name("# -1"), Number(3)] {
-        add(&mut builder, Number(1), name, Name("en"), &[]);
+    for name in [Name(b"b"), Number(20), Name(b"#7x"), Name(b"A"), Name(b"# -1"), Number(3)] {
+        add(&mut builder, Number(1), name, Name(b"en"), &[]);
     }
     let object = write(builder);
     let tree = content(&object, RSRC_1);
@@ -126,11 +126,11 @@ fn several_languages_of_one_name() {
 #[test]
 fn a_resource_cannot_be_added_twice() {
     let (mut builder, _) = program(&[]);
-    add(&mut builder, Name("t"), Name("n"), Number(0), &[]);
-    let error = builder.add_resource(SectionFlags(0), Name("T"), Name("N"), Number(0)).unwrap_err();
+    add(&mut builder, Name(b"t"), Name(b"n"), Number(0), &[]);
+    let error = builder.add_resource(SectionFlags(0), Name(b"T"), Name(b"N"), Number(0)).unwrap_err();
     assert!(matches!(error, ObjectError::DuplicateResource));
     assert_eq!(error.to_string(), "duplicate resource");
-    let long = "n".repeat(255);
+    let long = [b'n'; 255];
     for (kind, name, language) in
         [(Name(&long), Number(0), Number(0)), (Number(0), Name(&long), Number(0)), (Number(0), Number(0), Name(&long))]
     {
@@ -165,18 +165,18 @@ fn a_fixup_in_a_resource_is_counted_but_not_written() {
 fn type_library() {
     let (mut builder, _) = program(&[]);
     assert_eq!(builder.type_library().unwrap(), None);
-    add(&mut builder, Name("typelib"), Number(2), Number(0), &[2]);
+    add(&mut builder, Name(b"typelib"), Number(2), Number(0), &[2]);
     assert_eq!(builder.type_library().unwrap(), None);
-    add(&mut builder, Name("TYPELIB"), Number(1), Number(9), &[9]);
-    add(&mut builder, Name("TypeLib"), Number(1), Number(7), &[7, 7, 7]);
+    add(&mut builder, Name(b"TYPELIB"), Number(1), Number(9), &[9]);
+    add(&mut builder, Name(b"TypeLib"), Number(1), Number(7), &[7, 7, 7]);
     assert_eq!(builder.type_library().unwrap(), Some(vec![7, 7, 7]));
-    let streamed = builder.add_resource(SectionFlags(0), Name("TYPELIB"), Number(1), Number(1)).unwrap();
+    let streamed = builder.add_resource(SectionFlags(0), Name(b"TYPELIB"), Number(1), Number(1)).unwrap();
     assert!(matches!(builder.type_library(), Err(ObjectError::MissingContent(s)) if s == streamed));
     builder.open_stream(streamed).write_all(&[4; 5]).unwrap();
     assert_eq!(builder.type_library().unwrap(), Some(vec![4, 4, 4, 4, 4, 0, 0, 0]));
     let path = std::env::temp_dir().join(format!("vb6-object-{}-tlb", std::process::id()));
     std::fs::write(&path, [6; 5]).unwrap();
-    let filed = builder.add_resource(SectionFlags(0), Name("TYPELIB"), Number(1), Number(2)).unwrap();
+    let filed = builder.add_resource(SectionFlags(0), Name(b"TYPELIB"), Number(1), Number(2)).unwrap();
     builder.set_file(filed, &path, true).unwrap();
     assert_eq!(builder.type_library().unwrap(), Some(vec![6, 6, 6, 6, 6, 0, 0, 0]));
     drop(builder);
@@ -199,4 +199,25 @@ fn many_resources_get_an_extended_relocation_count() {
     // The first data entry follows the root, 256 type and 65536 name directories.
     let entry = 16 + 8 * 256 + 16 * 256 + 8 * 65536 + 24 * 65536;
     assert_eq!(&object[relocations + 10..relocations + 20], [words(&[entry, FIRST]), shorts(&[DIR32NB])].concat());
+}
+
+#[test]
+fn a_resource_name_is_widened_in_the_code_page_of_the_names() {
+    let written = |name: &[u8]| {
+        let (mut builder, _) = program(&[]);
+        builder.set_code_page(encoding_rs::WINDOWS_1251);
+        add(&mut builder, Number(10), Name(name), Number(0), &[1]);
+        write(builder)
+    };
+    let object = written(b"a\xC0");
+    let wide = [2u16, u16::from(b'A'), 0x410].map(u16::to_le_bytes).concat();
+    assert_eq!(object.windows(wide.len()).filter(|&window| window == wide).count(), 1);
+}
+
+#[test]
+#[should_panic(expected = "double-byte")]
+fn a_double_byte_resource_name_is_not_supported() {
+    let mut builder = ObjectBuilder::new(b"rt");
+    builder.set_code_page(encoding_rs::SHIFT_JIS);
+    add(&mut builder, Number(10), Name(b"\x82\xA0"), Number(0), &[1]);
 }

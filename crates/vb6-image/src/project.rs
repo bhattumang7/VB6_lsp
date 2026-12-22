@@ -110,12 +110,12 @@ impl Emitter {
         let root = sink.add_section(NAMED_DATA);
         sink.add_fixup(at(root, 4), target(arenas, object_table, self.native)?, ADDRESS)?;
         sink.add_fixup(at(root, 0x234), at(externals, 0), ADDRESS)?;
-        sink.add_import_fixup(at(root, 0x1C), None, "__vbaExceptHandler", ADDRESS)?;
+        sink.add_import_fixup(at(root, 0x1C), None, b"__vbaExceptHandler", ADDRESS)?;
         sink.add_fixup(at(root, 0x18), uninitialized(0), ADDRESS)?;
-        sink.add_symbol_fixup(at(root, 0x0C), "VB@BTXT", ADDRESS)?;
-        sink.add_symbol_fixup(at(root, 0x10), "VB@ETXT", ADDRESS)?;
+        sink.add_symbol_fixup(at(root, 0x0C), b"VB@BTXT", ADDRESS)?;
+        sink.add_symbol_fixup(at(root, 0x10), b"VB@ETXT", ADDRESS)?;
         if self.native {
-            sink.add_symbol_fixup(at(root, 0x20), "__adjust_fdiv", ADDRESS)?;
+            sink.add_symbol_fixup(at(root, 0x20), b"__adjust_fdiv", ADDRESS)?;
         }
         let header = ProjectHeader { section: root, external_count: listed.len() as u32 };
         for module in modules {
