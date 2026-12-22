@@ -43,12 +43,17 @@ pub fn procedure_stub(
 ) -> Record {
     let spelled = encoding.decode_without_bom_handling(procedure).0;
     let procedure = if is_main(&spelled) { MAIN.as_bytes() } else { procedure };
-    let mut name = [b"?", procedure, kind.suffix().as_bytes(), b"@", module, b"@@AAGXXZ"].concat();
-    name.truncate(NAME_LIMIT);
     Record {
-        name: Some(name),
+        name: Some(decorated_name(module, procedure, kind)),
         body: Body::ProcStub { len: STUB_LEN, proc: code },
     }
+}
+
+/// The name a procedure's stub is registered under.
+pub(crate) fn decorated_name(module: &[u8], procedure: &[u8], kind: ProcedureKind) -> Vec<u8> {
+    let mut name = [b"?", procedure, kind.suffix().as_bytes(), b"@", module, b"@@AAGXXZ"].concat();
+    name.truncate(NAME_LIMIT);
+    name
 }
 
 /// Whether a name is `Main`, ignoring letter case and character width but nothing else.

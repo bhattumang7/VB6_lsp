@@ -1,6 +1,7 @@
 //! Compiles the bound modules of a project into the tables of its program image.
 
 mod class_layout;
+mod class_method;
 mod class_object;
 mod compile;
 mod constants;
@@ -17,6 +18,10 @@ mod stubs;
 mod variable;
 
 pub use class_layout::{instance_layout, InstanceLayout};
+pub use class_method::{
+    method_description, method_places, method_stub, sink_entry, table_entry, ClassEvent, ClassSub,
+    MethodParameter, MethodPlace,
+};
 pub use class_object::{ClassFacts, ClassIdentity, ClassModule};
 pub use compile::{
     compile_project, compile_project_with_classes, CompileError, ModuleSource, ProjectSource,
@@ -35,4 +40,5 @@ pub use procedure::{
 pub use project_tables::{
     class_descriptor_flags, ModuleEntry, ModuleOption, ModuleStatics, ProjectFacts, ProjectTables,
 };
+pub use public_variable::{public_type, PublicMember, PublicType};
 pub use stubs::{is_startup_procedure, procedure_stub, ProcedureKind};

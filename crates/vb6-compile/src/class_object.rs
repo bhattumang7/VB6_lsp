@@ -1,10 +1,10 @@
-//! The records of a class module that declares no more than variables.
+//! The records of a class module.
 //!
 //! Such a class has one coclass identifier, one interface identifier, no source interface and
 //! one event source: the class itself, with its two events `Initialize` and `Terminate`.
 
 use vb6_image::{
-    Arenas, Body, BssSymbol, Control, OptionalInfo, PrivateObject, Record, Ref, Variable,
+    Arenas, Body, BssSymbol, Control, Method, OptionalInfo, PrivateObject, Record, Ref, Variable,
 };
 
 use crate::{InstanceLayout, ModuleDataRecords, NameRecords};
@@ -94,18 +94,19 @@ impl ClassFacts {
     }
 
     /// The object information of the class, from the record a module without the optional part
-    /// would have.
+    /// would have. `entries` and `handlers` are those of [`ClassFacts::optional_info`].
     pub(crate) fn object_info(
         &self,
         mut record: Record,
         private_object: Ref,
         entries: Vec<Option<Ref>>,
+        handlers: [Option<Ref>; 2],
     ) -> Record {
         let Body::ObjectInfo(info) = &mut record.body else {
             unreachable!("an object information record");
         };
         info.data.resize(LEN, 0);
-        info.optional = Some(self.optional_info(&mut info.data, entries));
+        info.optional = Some(self.optional_info(&mut info.data, entries, handlers));
         info.private_object = Some(private_object);
         record
     }
@@ -113,12 +114,15 @@ impl ClassFacts {
     /// The private object of the class, whose object information is at `info`. `creatable` is
     /// what the class's `VB_Creatable` attribute says, false without one. `instance` is the
     /// layout of its module variables, and `variables` has one item for each of them in
-    /// declaration order, with the description of those that are `Public`.
+    /// declaration order, with the description of those that are `Public`. `methods` has one
+    /// item for each procedure in declaration order, with the description of those that are
+    /// `Public`.
     pub fn private_object(
         info: Ref,
         creatable: bool,
         instance: &InstanceLayout,
         variables: Vec<Option<Variable>>,
+        methods: Vec<Option<Method>>,
     ) -> PrivateObject {
         let mut data = vec![0; 0x40];
         data[0x08..0x0C].copy_from_slice(&NONE.to_le_bytes());
@@ -132,18 +136,24 @@ impl ClassFacts {
             info,
             link_2c: None,
             variables,
-            methods: Vec::new(),
+            methods,
             events: Vec::new(),
             links_28: Vec::new(),
         }
     }
     /// Fills offsets 0x38 to 0x78 of `data` and returns what that part points at. `entries`
-    /// are the functions of the class's own function table, after those every object has.
+    /// are the functions of the class's own function table, after those every object has, and
+    /// `handlers` are the procedures that handle `Initialize` and `Terminate`.
     ///
     /// # Panics
     ///
     /// If `data` is not the 0x78 bytes of a record with the optional part.
-    pub fn optional_info(&self, data: &mut [u8], entries: Vec<Option<Ref>>) -> OptionalInfo {
+    pub fn optional_info(
+        &self,
+        data: &mut [u8],
+        entries: Vec<Option<Ref>>,
+        handlers: [Option<Ref>; 2],
+    ) -> OptionalInfo {
         assert_eq!(data.len(), LEN, "the record has its optional part");
         data[0x38..].fill(0);
         for (at, value) in [
@@ -163,7 +173,7 @@ impl ClassFacts {
             interfaces: vec![Some(self.interface)],
             source_interfaces: Vec::new(),
             resource_name: self.module_name.clone(),
-            controls: vec![self.event_source()],
+            controls: vec![self.event_source(handlers)],
             event_links: entries,
             // Neither storage has a name of its own.
             event_link_name: None,
@@ -171,7 +181,7 @@ impl ClassFacts {
         }
     }
 
-    fn event_source(&self) -> Control {
+    fn event_source(&self, handlers: [Option<Ref>; 2]) -> Control {
         let mut data = [0; 0x28];
         data[0x00..0x02].copy_from_slice(&SOURCE_FLAGS.to_le_bytes());
         data[0x02..0x04].copy_from_slice(&(SOURCE_EVENTS as u16).to_le_bytes());
@@ -187,7 +197,7 @@ impl ClassFacts {
             guid: Some(self.events),
             table: Vec::new(),
             name: Some(self.source_name),
-            events: vec![None; SOURCE_EVENTS],
+            events: handlers.to_vec(),
         }
     }
 }

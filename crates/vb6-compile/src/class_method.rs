@@ -1,0 +1,194 @@
+//! What a `Sub` of a class adds to the class: its stub, its places in the class's function
+//! tables and, when it is `Public`, its description.
+
+use std::collections::BTreeMap;
+
+use vb6_image::{Body, Method, ProcCode, Record, Ref};
+use vb6_typelib::write::{
+    member_signatures, Attributes, Parameter, Passing, ProcedureDeclaration,
+    ProcedureKind as DeclaredKind, SignatureError, TypeDesc, VariableDeclaration, Visibility,
+};
+
+use crate::public_variable::{PublicMember, PublicType};
+use crate::stubs::decorated_name;
+use crate::ProcedureKind;
+
+/// The first entry of a class's function table after those every object has.
+const FIRST_SLOT: u16 = 0x1C;
+const SLOT: u16 = 4;
+/// The length of a method stub record.
+const STUB_LEN: u32 = 25;
+/// Where in a stub record the function table of the class points.
+const TABLE_ENTRY: u32 = 11;
+/// Where in a stub record an event sink points.
+const SINK_ENTRY: u32 = 4;
+/// What the stub of a handler of the class's own events takes from the object it is given.
+const HANDLER_ADJUSTMENT: u16 = 0xFFFF;
+/// Where the type elements of a description start.
+const ELEMENTS: usize = 0x20;
+/// The element of the status every `Public` method returns.
+const STATUS_ELEMENT: u8 = 0x1E;
+/// The flag of a type element that is passed by reference.
+const BY_REFERENCE: u8 = 0x20;
+/// The flag of a `Public` method, in the word holding its place in the function table.
+const PUBLIC: u16 = 1;
+
+/// An event every class has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClassEvent {
+    Initialize,
+    Terminate,
+}
+
+/// A parameter of a class's `Sub`, neither `Optional` nor a `ParamArray` nor an array.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MethodParameter {
+    pub name: String,
+    pub ty: PublicType,
+    pub by_value: bool,
+}
+
+/// A `Sub` of a class that is `Public` or `Private`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassSub {
+    pub name: String,
+    pub public: bool,
+    /// Set for `Class_Initialize` and `Class_Terminate`.
+    pub handles: Option<ClassEvent>,
+    pub parameters: Vec<MethodParameter>,
+}
+
+/// The number a procedure is known by, and its place in the class's function table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MethodPlace {
+    pub id: i32,
+    pub slot: u16,
+}
+
+fn visibility(public: bool) -> Visibility {
+    if public {
+        Visibility::Public
+    } else {
+        Visibility::Private
+    }
+}
+
+/// The places of `subs`, which are all the procedures of a class in declaration order.
+/// `variables` are its `Public` variables, whose functions come first in the table. The
+/// `Public` procedures follow them, and the others come last.
+pub fn method_places(
+    variables: &[PublicMember],
+    subs: &[ClassSub],
+) -> Result<Vec<MethodPlace>, SignatureError> {
+    let variables: Vec<VariableDeclaration> = variables
+        .iter()
+        .map(|member| VariableDeclaration {
+            name: member.name.clone(),
+            visibility: Visibility::Public,
+            ty: TypeDesc::Simple(member.ty.automation),
+            with_events: false,
+            attributes: Attributes::default(),
+        })
+        .collect();
+    let procedures: Vec<ProcedureDeclaration> = subs
+        .iter()
+        .map(|sub| ProcedureDeclaration {
+            name: sub.name.clone(),
+            kind: DeclaredKind::Sub,
+            visibility: visibility(sub.public),
+            params: sub.parameters.iter().map(declared).collect(),
+            attributes: Attributes::default(),
+        })
+        .collect();
+    let signatures = member_signatures(&variables, &procedures, &[])?;
+    let variable_slots: u16 = variables
+        .iter()
+        .map(|variable| match variable.ty {
+            TypeDesc::Simple(12) => 3 * SLOT,
+            _ => 2 * SLOT,
+        })
+        .sum();
+    let public = subs.iter().filter(|sub| sub.public).count() as u16;
+    let mut private = FIRST_SLOT + variable_slots + SLOT * public;
+    Ok(subs
+        .iter()
+        .zip(&signatures.procedures)
+        .map(|(sub, signature)| {
+            let slot = if sub.public {
+                signature.member.vtable_offset
+            } else {
+                private += SLOT;
+                private - SLOT
+            };
+            MethodPlace { id: signature.member.id, slot }
+        })
+        .collect())
+}
+
+fn declared(parameter: &MethodParameter) -> Parameter {
+    Parameter {
+        name: parameter.name.clone(),
+        ty: TypeDesc::Simple(parameter.ty.automation),
+        passing: if parameter.by_value { Passing::ByVal } else { Passing::ByRef },
+        optional: false,
+        default: None,
+        param_array: false,
+    }
+}
+
+/// The description of `sub`, which only a `Public` one has. `names` are the records holding
+/// the names of its parameters.
+///
+/// # Panics
+///
+/// If there is not one name for each parameter, or there are more parameters than a class
+/// member can have.
+pub fn method_description(sub: &ClassSub, place: MethodPlace, names: &[Ref]) -> Option<Method> {
+    assert_eq!(names.len(), sub.parameters.len(), "one name per parameter");
+    if !sub.public {
+        return None;
+    }
+    let count = u8::try_from(sub.parameters.len()).ok().filter(|&count| count < 0x40);
+    let count = count.expect("the places of the members were found");
+    let mut data = vec![0; ELEMENTS];
+    data[0] = count << 2;
+    data[2..4].copy_from_slice(&(place.slot | PUBLIC).to_le_bytes());
+    data[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
+    data[0x0C..0x10].copy_from_slice(&place.id.to_le_bytes());
+    data.push(STATUS_ELEMENT);
+    data.extend(sub.parameters.iter().map(|parameter| {
+        let reference = if parameter.by_value { 0 } else { BY_REFERENCE };
+        parameter.ty.element | reference
+    }));
+    Some(Method {
+        data,
+        constants: None,
+        parameters: names.iter().copied().map(Some).collect(),
+        link_14: None,
+        link_18: None,
+        element_links: BTreeMap::new(),
+    })
+}
+
+/// The stub record of `sub`, registered under its decorated name. `module` and `spelled` are
+/// the names of the class and of the procedure in the project's code page.
+pub fn method_stub(
+    module: &[u8],
+    spelled: &[u8],
+    sub: &ClassSub,
+    code: ProcCode,
+) -> Record {
+    let name = decorated_name(module, spelled, ProcedureKind::Sub);
+    let adjustment = if sub.handles.is_some() { HANDLER_ADJUSTMENT } else { 0 };
+    Record { name: Some(name), body: Body::MethodStub { len: STUB_LEN, proc: code, slot: adjustment } }
+}
+
+/// The function table entry for the procedure whose stub is the record at `stub`.
+pub fn table_entry(stub: Ref) -> Ref {
+    Ref { offset: TABLE_ENTRY, ..stub }
+}
+
+/// The event sink entry for the handler whose stub is the record at `stub`.
+pub fn sink_entry(stub: Ref) -> Ref {
+    Ref { offset: SINK_ENTRY, ..stub }
+}

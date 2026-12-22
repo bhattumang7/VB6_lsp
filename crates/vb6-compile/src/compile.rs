@@ -606,10 +606,10 @@ fn compile_module(
                     Some(description(member, place, name))
                 })
                 .collect();
-            let object = ClassFacts::private_object(info, *creatable, layout, variables);
+            let object = ClassFacts::private_object(info, *creatable, layout, variables, Vec::new());
             let body = Body::PrivateObject(Box::new(object));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
-            class.object_info(object_info, at, entries)
+            class.object_info(object_info, at, entries, [None, None])
         }
         _ => object_info,
     };
