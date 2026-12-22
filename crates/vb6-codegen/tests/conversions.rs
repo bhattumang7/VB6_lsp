@@ -121,5 +121,89 @@ fn an_array_index_is_converted_to_long() {
 #[test]
 fn conversions_that_are_not_implemented_are_refused() {
     refused("Dim o As Object\nDim l As Long\nl = o", LowerErrorKind::UnsupportedType);
-    refused("Dim b As Boolean\nDim s As String\ns = CStr(b)", LowerErrorKind::UnsupportedNode);
+}
+
+#[test]
+fn cbool_converts_from_each_type_that_is_not_already_boolean() {
+    check("Dim b As Boolean\nDim i As Integer\nb = CBool(i)", "6b 78 ff fc 51 70 7a ff 14");
+    check("Dim b As Boolean\nDim x As Double\nb = CBool(x)", "6f 70 ff fc 54 70 7a ff 14");
+    check("Dim s As String\nDim b As Boolean\nb = CBool(s)", "6c 78 ff fc 57 70 76 ff 14");
+    check("Dim b As Boolean\nDim c As Boolean\nc = CBool(b)", "6b 7a ff 70 78 ff 14");
+    check("Dim b As Boolean\nb = CBool(5)", "f4 ff 70 7a ff 14");
+}
+
+#[test]
+fn cdate_takes_a_floating_value_through_double() {
+    // A `Double` and a `Single` have an instruction of their own before the date is made.
+    check("Dim d As Date\nDim x As Double\nd = CDate(x)", "6f 6c ff fc 3b f2 74 74 ff 14");
+    check("Dim d As Date\nDim x As Single\nd = CDate(x)", "6e 70 ff fc 3a f2 74 74 ff 14");
+    check("Dim d As Date\nDim c As Currency\nd = CDate(c)", "6d 6c ff fc 39 f2 74 74 ff 14");
+    check("Dim d As Date\nDim i As Integer\nd = CDate(i)", "6b 72 ff eb f2 74 74 ff 14");
+    check("Dim d As Date\nDim s As String\nd = CDate(s)", "6c 70 ff fe c9 74 74 ff 14");
+    check("Dim d As Date\nd = CDate(d)", "6f 74 ff 74 74 ff 14");
+}
+
+#[test]
+fn csng_has_instructions_of_its_own() {
+    let single = |source: &str, code: &str| {
+        check(&format!("Dim x As Single\nDim v As {source}\nx = CSng(v)"), code);
+    };
+    single("Integer", "6b 76 ff eb 73 78 ff 14");
+    single("Boolean", "6b 76 ff eb 73 78 ff 14");
+    single("Long", "6c 74 ff fc 3e 73 78 ff 14");
+    single("Double", "6f 70 ff fc 40 73 78 ff 14");
+    single("Date", "6f 70 ff fc 40 73 78 ff 14");
+    single("String", "6c 74 ff fc 43 73 78 ff 14");
+}
+
+#[test]
+fn csng_rounds_a_computed_single_only() {
+    check("Dim x As Single\nx = CSng(x)", "6e 78 ff 73 78 ff 14");
+    check("Dim x As Single\nx = CSng(x + x)", "6e 78 ff 6e 78 ff ab ea 73 78 ff 14");
+    check("Dim x As Single\nx = CSng((x * 2!))", "6e 78 ff f9 00 00 00 40 b3 ea 73 78 ff 14");
+    // Rounded once, however many times it is asked for.
+    check("Dim x As Single\nx = CSng(CSng(x + x))", "6e 78 ff 6e 78 ff ab ea 73 78 ff 14");
+    refused("Dim x As Single\nDim a(1) As Single\nx = CSng(a(0))", LowerErrorKind::UnsupportedNode);
+}
+
+#[test]
+fn cdbl_converts_even_a_double() {
+    check("Dim d As Double\nd = CDbl(d)", "6f 74 ff fc 3b 74 74 ff 14");
+    check("Dim d As Double\nd = CDbl(1.5)", "fa 00 00 00 00 00 00 f8 3f fc 3b 74 74 ff 14");
+    check("Dim x As Single\nDim d As Double\nd = CDbl(x)", "6e 78 ff fc 3a 74 70 ff 14");
+    check("Dim d As Double\nDim c As Currency\nd = CDbl(c)", "6d 6c ff fc 39 74 74 ff 14");
+    check("Dim d As Double\nDim i As Integer\nd = CDbl(i)", "6b 72 ff eb 74 74 ff 14");
+    check("Dim d As Double\nDim t As Date\nd = CDbl(t)", "6f 6c ff ed 74 74 ff 14");
+}
+
+#[test]
+fn cbyte_of_a_boolean_converts() {
+    check("Dim y As Byte\nDim b As Boolean\ny = CByte(b)", "6b 78 ff fc 38 fc f0 7a ff 14");
+    check("Dim y As Byte\nDim l As Long\ny = CByte(l)", "6c 74 ff fc 0e fc f0 7a ff 14");
+}
+
+#[test]
+fn cstr_of_a_string_is_the_string() {
+    check("Dim s As String\ns = CStr(s)", "6c 78 ff 43 78 ff 14");
+}
+
+#[test]
+fn cstr_hands_its_new_string_to_a_string_variable() {
+    check("Dim b As Boolean\nDim s As String\ns = CStr(b)", "6b 7a ff fe c7 31 74 ff 14");
+    check("Dim d As Date\nDim s As String\ns = CStr(d)", "6f 74 ff fe c8 31 70 ff 14");
+    check("Dim i As Integer\nDim s As String\ns = (CStr(i))", "6b 7a ff fb fd 31 74 ff 14");
+}
+
+#[test]
+fn a_new_string_from_cstr_used_any_other_way_is_refused() {
+    for body in [
+        "l = CStr(i)",
+        "l = CLng(CStr(i))",
+        "l = Len(CStr(i))",
+        "s = CStr(i) & \"1\"",
+        "If CStr(i) = \"\" Then\nEnd If",
+    ] {
+        let body = format!("Dim i As Integer\nDim l As Long\nDim s As String\n{body}");
+        refused(&body, LowerErrorKind::UnsupportedNode);
+    }
 }

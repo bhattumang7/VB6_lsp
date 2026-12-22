@@ -679,7 +679,7 @@ fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerErro
 
 /// A String target receives a *move* store (0x31, ctx 9) when the value is a
 /// freshly-produced temp — a `&` concatenation, a numeric→String coercion (0x78),
-/// a `CStr` explicit conversion (0x7c), or a class-member Property Get/field
+/// `CStr` of another type (0x78 or 0x7c), or a class-member Property Get/field
 /// returning String (its own steal-load, `0x3e`, already zeroed the source
 /// temp — see `ClassFieldRef::is_string`) — and a *copy* store (0x43, ctx 8)
 /// when it is a plain string variable. The move avoids an extra BSTR

@@ -1,6 +1,6 @@
 use super::*;
 use super::assign::reference_result;
-use super::intrinsics::{explicit_conversion_bytes, unary_intrinsic_bytes};
+use super::intrinsics::unary_intrinsic_bytes;
 
 /// Outcome of emitting one node kind: either the node is complete and yields a
 /// sub-result, or it falls through to the common tail that emits one trailing
@@ -79,9 +79,10 @@ impl<'a> Emitter<'a> {
             0x7a => self.emit_import_node_load(n, context),
             // Synthetic Static-local load: read from the procedure's static block.
             0x7b => self.emit_static_load(n, context),
-            // Synthetic explicit type-conversion intrinsic.
+            // Synthetic conversion made only by a conversion function.
             0x7c => {
-                self.emit_explicit_conversion_node(n);
+                self.emit_expr(NodeRef(n.w[4]), 2);
+                self.emit_function_conversion(n.type_tag(), n.w[5] as i32);
                 self.emit_validate_type_operation(n.type_tag(), 0, context)
             }
             // Synthetic dedicated-opcode unary intrinsic.
@@ -111,18 +112,6 @@ impl<'a> Emitter<'a> {
                 0
             }
             _ => 0,
-        }
-    }
-
-    /// Explicit conversion intrinsic (CInt/CLng/CSng/CDbl/CCur/CStr): emit the
-    /// child operand, then the explicit-conversion opcode for (dest = node type
-    /// tag, src = child type tag). Differs from the implicit assignment coercion.
-    fn emit_explicit_conversion_node(&mut self, n: &RawNode) {
-        self.emit_expr(NodeRef(n.w[4]), 2);
-        let dest = n.type_tag();
-        let src = self.arena.get(NodeRef(n.w[4])).type_tag();
-        for &b in explicit_conversion_bytes(dest, src) {
-            self.stream.emit_byte(b);
         }
     }
 

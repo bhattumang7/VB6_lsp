@@ -459,6 +459,7 @@ fn lower_body<'m>(
         line_tracking: proc_needs_line_tracking(NodeId(proc.body), expr_arena),
         line_markers: RefCell::new(Vec::new()),
         member_symbol: RefCell::new(None),
+        string_receiver: Cell::new(None),
         error_position: Cell::new(None),
         statement_position: Cell::new(None),
     };
@@ -821,6 +822,10 @@ struct LowerCtx<'m> {
     /// `member_symbol.borrow_mut().take()`) and attaches it before emitting,
     /// same pattern as this context's other `Cell`/`RefCell` scratch state.
     member_symbol: RefCell<Option<crate::emit::SymbolContext>>,
+    /// The value of the assignment to a `String` variable being lowered: the
+    /// one place where a new string made by `CStr` is handed over. Anywhere
+    /// else it has to be kept in a temporary and released.
+    string_receiver: Cell<Option<NodeId>>,
 }
 
 impl<'m> LowerCtx<'m> {

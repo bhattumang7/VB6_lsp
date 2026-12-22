@@ -85,7 +85,7 @@ impl Session {
                         name: x.declared(em.name_span, em.sym_id),
                         kind: LibraryMemberKind::Constant,
                         return_type: Some("Long".into()),
-                        value: Some(em.value),
+                        value: em.value.map(i64::from),
                         ..Default::default()
                     })
                     .collect(),

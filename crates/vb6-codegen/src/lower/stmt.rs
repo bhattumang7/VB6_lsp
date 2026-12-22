@@ -95,7 +95,12 @@ pub(super) fn lower_stmt(
     match expr_arena.get(node_id) {
         ExprNode::Assign { target, value } => {
             let (tgt, val) = (*target, *value);
-            lower_assign(ctx, tgt, val, expr_arena, out)
+            let to_string = matches!(expr_arena.get(tgt), ExprNode::NameRef { .. })
+                && ctx.module.types.get(&tgt.0) == Some(&VbaType::String);
+            ctx.string_receiver.set(to_string.then(|| unparenthesized(val, expr_arena)));
+            let lowered = lower_assign(ctx, tgt, val, expr_arena, out);
+            ctx.string_receiver.set(None);
+            lowered
         }
         ExprNode::SetAssign { target, value } => {
             let (tgt, val) = (*target, *value);

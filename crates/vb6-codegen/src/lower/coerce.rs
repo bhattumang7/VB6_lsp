@@ -101,6 +101,6 @@ pub(super) fn convert(
 
 /// The conversion node 0x78: target type in the node, the operand in word 4 and
 /// the operand's type in word 5.
-fn conversion(source: u16, root: NodeRef, target: u16, arena: &mut NodeArena) -> NodeRef {
+pub(super) fn conversion(source: u16, root: NodeRef, target: u16, arena: &mut NodeArena) -> NodeRef {
     arena.alloc(NodeArena::node(0x78, target, root.0, u32::from(source), 0, 0))
 }

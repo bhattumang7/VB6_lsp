@@ -84,6 +84,7 @@ use crate::frontend::ast::{ExprArena, ExprNode, FileIoKind, NodeId, NodeSpans, P
 use crate::frontend::diagnostics::Diagnostics;
 use crate::frontend::scanner::ScannerContext;
 use crate::sema::builtins::is_builtin;
+use crate::frontend::const_eval::Context;
 use crate::sema::constants::{Constant, Constants};
 use crate::sema::project::{
     Access, Arity, MemberHit, MemberLookup, MemberStatus, ProjectScope, Qualifier, SemType,
@@ -764,8 +765,7 @@ impl<'a> Binder<'a> {
                 let members_clone = members.clone();
                 let name_span = self.spans.get(id);
                 let is_public = self.vis(id, true); // enums default Public
-                let decl = self.collect_enum_decl(sym_id, &members_clone, name_span, is_public);
-                self.enum_decls.push(decl);
+                self.collect_enum_decl(sym_id, &members_clone, name_span, is_public);
             }
             ExprNode::DeclareDecl { kind, name, params, ret_type, .. } => {
                 // A `Declare` (external API) is a callable procedure with no body.
@@ -986,23 +986,23 @@ impl<'a> Binder<'a> {
         BoundTypeDecl { sym_id, members, is_public, name_span }
     }
 
-    fn collect_enum_decl(&self, sym_id: u32, member_nodes: &[NodeId], name_span: Span, is_public: bool) -> BoundEnumDecl {
-        let mut next_val: i64 = 0;
-        let members = member_nodes
-            .iter()
-            .filter_map(|&id| match self.arena.get(id) {
-                ExprNode::DimItem { name, init, .. } => {
-                    let value = init
-                        .as_ref()
-                        .and_then(|&init_id| self.eval_const_i64(init_id))
-                        .unwrap_or(next_val);
-                    next_val = value + 1;
-                    Some(BoundEnumMember { sym_id: *name, value, name_span: self.spans.get(id) })
-                }
-                _ => None,
-            })
-            .collect();
-        BoundEnumDecl { sym_id, members, is_public, name_span }
+    fn collect_enum_decl(&mut self, sym_id: u32, member_nodes: &[NodeId], name_span: Span, is_public: bool) {
+        let index = self.enum_decls.len();
+        self.enum_decls.push(BoundEnumDecl { sym_id, members: Vec::new(), is_public, name_span });
+        // A member without an expression takes the value after the one before
+        // it, wrapping around at the ends of `Long`.
+        let mut next = Some(0i32);
+        for &id in member_nodes {
+            let ExprNode::DimItem { name, init, .. } = self.arena.get(id) else { continue };
+            let value = match init {
+                Some(init) => self.enum_value(*init),
+                None => next,
+            };
+            next = value.map(|v| v.wrapping_add(1));
+            let member =
+                BoundEnumMember { sym_id: *name, value, name_span: self.spans.get(id) };
+            self.enum_decls[index].members.push(member);
+        }
     }
 
     /// Attempt to constant-fold an expression to i64.  Returns None if the
@@ -1025,15 +1025,30 @@ impl<'a> Binder<'a> {
     /// The value of the constant declared with the expression `init`, which can
     /// use `locals` and the module's names.
     fn constant(&self, locals: &[BoundVar], init: NodeId, declared: Option<&VbaType>) -> Constant {
+        self.with_constants(locals, Context::ConstValue, |names| names.value(init, declared))
+    }
+
+    /// The value of an `Enum` member written as the expression `init`.
+    fn enum_value(&self, init: NodeId) -> Option<i32> {
+        self.with_constants(&[], Context::Other, |names| names.enum_member(init))
+    }
+
+    fn with_constants<T>(
+        &self,
+        locals: &[BoundVar],
+        context: Context,
+        read: impl FnOnce(&Constants<'_>) -> T,
+    ) -> T {
         let spelling = |sym| self.name_of(sym);
-        let names = Constants {
+        read(&Constants {
             arena: self.arena,
             locals,
             module_vars: &self.module_vars,
+            enums: &self.enum_decls,
+            context,
             compare: self.option_compare,
             spelling: &spelling,
-        };
-        names.value(init, declared)
+        })
     }
 
     // ── Procedure body binding ────────────────────────────────────────────────
@@ -3323,9 +3338,7 @@ fn lit_type(lit: &crate::frontend::ast::AstLit) -> VbaType {
     }
 }
 
-/// Target type of a type-conversion intrinsic that reuses the assignment-
-/// conversion opcodes. `CBool`/`CDate`/`CVar` use special conversions and are
-/// intentionally excluded here.
+/// Target type of a conversion function.
 fn conversion_intrinsic_type(name_lower: &str) -> Option<VbaType> {
     Some(match name_lower {
         "cint" => VbaType::Integer,
@@ -3335,6 +3348,9 @@ fn conversion_intrinsic_type(name_lower: &str) -> Option<VbaType> {
         "cdbl" => VbaType::Double,
         "ccur" => VbaType::Currency,
         "cstr" => VbaType::String,
+        "cbool" => VbaType::Boolean,
+        "cdate" => VbaType::Date,
+        "cvar" => VbaType::Variant,
         _ => return None,
     })
 }

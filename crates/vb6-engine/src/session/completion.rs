@@ -196,7 +196,10 @@ fn push_enum_member_entries(
         let mname = hover::name_at(&m.source, mem.name_span);
         if mname.is_empty() { continue; }
         out.push(CompletionEntry {
-            detail: Some(format!("{}.{} = {}", ename, mname, mem.value)),
+            detail: Some(match mem.value {
+                        Some(value) => format!("{ename}.{mname} = {value}"),
+                        None => format!("{ename}.{mname}"),
+                    }),
             name: mname,
             kind: CompletionKind::EnumMember,
         });

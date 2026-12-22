@@ -133,5 +133,9 @@ pub fn enum_decl_signature(src: &[u8], e: &BoundEnumDecl) -> String {
 
 /// Render an enum member, e.g. `EColor.Red = 0`.
 pub fn enum_member_signature(src: &[u8], e: &BoundEnumDecl, m: &BoundEnumMember) -> String {
-    format!("{}.{} = {}", name_at(src, e.name_span), name_at(src, m.name_span), m.value)
+    let name = format!("{}.{}", name_at(src, e.name_span), name_at(src, m.name_span));
+    match m.value {
+        Some(value) => format!("{name} = {value}"),
+        None => name,
+    }
 }

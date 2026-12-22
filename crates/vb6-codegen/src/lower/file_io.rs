@@ -58,7 +58,11 @@ fn emit_tree(ctx: &LowerCtx, arena: &NodeArena, root: NodeRef) -> Code {
 /// string or Variant result of a call) that must be released after the statement.
 fn creates_temp(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
     match module.builtins.get(&node.0) {
-        Some(BuiltinCall::RuntimeString { .. }) | Some(BuiltinCall::Convert(VbaType::String)) => return true,
+        Some(BuiltinCall::RuntimeString { .. }) => return true,
+        // `CStr` of a `String` is the string itself.
+        Some(BuiltinCall::Convert(VbaType::String)) if !is_string_argument(module, node, expr_arena) => {
+            return true;
+        }
         _ => {}
     }
     match expr_arena.get(node) {
@@ -79,6 +83,13 @@ fn creates_temp(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> b
         found = found || creates_temp(module, child, expr_arena);
     });
     found
+}
+
+/// Whether the only argument of the call `node` is a `String`.
+fn is_string_argument(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
+    let ExprNode::Call { args, .. } = expr_arena.get(node) else { return false };
+    let ExprNode::ArgList { args } = expr_arena.get(*args) else { return false };
+    matches!(args.as_slice(), [a] if module.types.get(&a.0) == Some(&VbaType::String))
 }
 
 /// A value consumed by the statement without creating a temporary.

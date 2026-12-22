@@ -4,7 +4,7 @@ use vb6_sema::sema::{operator_types, unary_type};
 use super::project::{named_type, NamedType};
 use vb6_sema::sema::ExternalDecl;
 use super::*;
-use super::coerce::{conversion_tag, convert};
+use super::coerce::{self, conversion_tag, convert};
 use super::decl::*;
 use super::intrinsics::*;
 use super::stmt::*;
@@ -143,7 +143,14 @@ fn lower_call_expr(
     }
     let arg = single_index(args_id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
     match ctx.module.builtins.get(&node_id.0) {
-        Some(BuiltinCall::Convert(t)) => lower_convert_operand(ctx, t, arg, expr_arena, arena),
+        Some(BuiltinCall::Convert(t)) => {
+            let new_string = *t == VbaType::String
+                && ctx.module.types.get(&arg.0) != Some(&VbaType::String);
+            if new_string && ctx.string_receiver.get() != Some(node_id) {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
+            lower_convert_operand(ctx, t, arg, expr_arena, arena)
+        }
         Some(BuiltinCall::Unary(k)) => lower_unary_operand(ctx, node_id, *k, arg, expr_arena, arena),
         Some(BuiltinCall::RuntimeNumeric { ret, .. }) => lower_runtime_numeric_operand(ctx, ret, arg, runtime_callee(expr_arena, func)?, arena),
         // A String-returning runtime intrinsic is handled as an assignment
@@ -241,10 +248,17 @@ fn recorded_type_tag(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
     ctx.module.types.get(&node.0).and_then(vba_type_to_node_tag)
 }
 
-/// Type-conversion intrinsic → explicit-conversion node (0x7c): convert the
-/// single argument to the target type, so it composes inside any expression.
-/// A constant that changes type where it stands, or already has the type, needs
-/// no node.
+/// A conversion function (`CInt`, `CStr`, `CDate`, ...): the argument converted
+/// to the function's type. It is the conversion an assignment makes, except
+/// that:
+///
+/// - `CSng`, `CDbl` and any conversion of a `Variant` have instructions of their
+///   own;
+/// - `CSng` and `CDbl` of a `Date`, and `CByte` of a `Boolean`, are
+///   conversions although an assignment needs none;
+/// - `CSng` rounds a computed `Single`, `CDbl` converts a `Double` even if
+///   nothing was computed, and `CDate` converts a floating value to `Double`
+///   first.
 fn lower_convert_operand(
     ctx: &LowerCtx,
     target: &VbaType,
@@ -252,33 +266,72 @@ fn lower_convert_operand(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerErrorKind> {
-    let dest = vba_type_to_node_tag(target).ok_or(LowerErrorKind::UnsupportedType)?;
+    const BOOLEAN: u16 = 3;
+    const BYTE: u16 = 5;
+    const SINGLE: u16 = 10;
+    const DOUBLE: u16 = 11;
+    const DATE: u16 = 12;
+    const CURRENCY: u16 = 13;
+    const VARIANT: u16 = 15;
     let source_type = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::UnsupportedType)?;
-    let src = vba_type_to_node_tag(source_type).ok_or(LowerErrorKind::UnsupportedType)?;
     let source = conversion_tag(source_type).ok_or(LowerErrorKind::UnsupportedType)?;
     let target = conversion_tag(target).ok_or(LowerErrorKind::UnsupportedType)?;
-    let arg_root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
-    if let Some(folded) = fold_conversion(source, arg_root, target, arena)? {
+    // `CVar` makes its value in a temporary `Variant`, which is not produced here.
+    if target == VARIANT {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
+    if let Some(folded) = fold_conversion(source, root, target, arena)? {
         return Ok(folded);
     }
-    // A `Boolean` becomes "True" or "False", which this node does not produce.
-    if dest == 0x10 && matches!(source_type, VbaType::Boolean) {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    const OK: &[u16] = &[6, 8, 0xa, 0xb, 0xd, 0x10];
-    if !OK.contains(&dest) || !matches!(src, 6 | 8 | 0xa | 0xb | 0xd) {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    // A computed `Single` is rounded by `CSng`, which is not produced here.
-    let stored = matches!(arena.get(arg_root).opcode(), 1..=3)
-        || matches!(expr_arena.get(unparenthesized(arg, expr_arena)), ExprNode::NameRef { .. });
-    if src == 0xa && dest == 0xa && !stored {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    Ok(arena.alloc(NodeArena::node(0x7c, dest, arg_root.0, 0, 0, 0)))
+    Ok(match (source, target) {
+        (SINGLE, SINGLE) => round_single(ctx, arg, root, expr_arena, arena)?,
+        (DATE, DOUBLE) | (BOOLEAN, BYTE) => coerce::conversion(source, root, target, arena),
+        (_, SINGLE | DOUBLE) => explicit_conversion(source, root, target, arena),
+        (VARIANT, _) => explicit_conversion(source, root, target, arena),
+        (SINGLE | DOUBLE | CURRENCY, DATE) => {
+            let floating = explicit_conversion(source, root, DOUBLE, arena);
+            coerce::conversion(DOUBLE, floating, DATE, arena)
+        }
+        // A `Byte` is made from a date by way of `Integer`; a value used in an
+        // expression would need the step to `Byte` as well.
+        (DATE, BYTE) => return Err(LowerErrorKind::UnsupportedNode),
+        _ => convert(source, root, target, arena)?,
+    })
 }
 
-fn unparenthesized(mut id: NodeId, expr_arena: &ExprArena) -> NodeId {
+/// The node of a conversion that only a conversion function makes: target type
+/// in the node, the operand in word 4 and the operand's type in word 5.
+fn explicit_conversion(source: u16, root: NodeRef, target: u16, arena: &mut NodeArena) -> NodeRef {
+    arena.alloc(NodeArena::node(0x7c, target, root.0, u32::from(source), 0, 0))
+}
+
+/// `CSng` of a `Single`. A computed value is rounded to `Single` precision; a
+/// constant, a variable or the result of another conversion already has it.
+fn round_single(
+    ctx: &LowerCtx,
+    arg: NodeId,
+    root: NodeRef,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<NodeRef, LowerErrorKind> {
+    const SINGLE: u16 = 10;
+    let value = unparenthesized(arg, expr_arena);
+    if matches!(expr_arena.get(value), ExprNode::BinOp { .. }) {
+        return Ok(coerce::conversion(SINGLE, root, SINGLE, arena));
+    }
+    let stored = matches!(arena.get(root).opcode(), 1..=3 | 0x74..=0x77 | 0x7a | 0x7b)
+        || matches!(ctx.module.builtins.get(&value.0), Some(BuiltinCall::Convert(_)));
+    if stored {
+        Ok(root)
+    } else {
+        // Whether a function result, array element or other value is rounded is
+        // not implemented.
+        Err(LowerErrorKind::UnsupportedNode)
+    }
+}
+
+pub(super) fn unparenthesized(mut id: NodeId, expr_arena: &ExprArena) -> NodeId {
     while let ExprNode::Paren { inner } = expr_arena.get(id) {
         id = *inner;
     }

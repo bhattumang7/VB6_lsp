@@ -6,7 +6,7 @@
 //! compiles, so a constant that needs it (other than the digits of a whole
 //! number) is left without a value.
 
-use super::symbol::{BoundVar, CompareMode};
+use super::symbol::{BoundEnumDecl, BoundVar, CompareMode};
 use super::types::VbaType;
 use crate::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, NodeId};
 use crate::frontend::const_eval::{evaluate, Binding, ConstEnv, Context, Evaluated};
@@ -29,6 +29,9 @@ pub(super) struct Constants<'a> {
     /// The constants of the procedure declared so far.
     pub locals: &'a [BoundVar],
     pub module_vars: &'a [BoundVar],
+    /// The enumerations declared so far, with the members already worked out.
+    pub enums: &'a [BoundEnumDecl],
+    pub context: Context,
     pub compare: CompareMode,
     pub spelling: &'a dyn Fn(u32) -> String,
 }
@@ -76,8 +79,21 @@ impl Constants<'_> {
         Some(Constant { vba_type, number, literal })
     }
 
+    /// The value of an `Enum` member written as the expression `init`, which is
+    /// converted to `Long`. `None` if it cannot be worked out.
+    pub fn enum_member(&self, init: NodeId) -> Option<i32> {
+        let operand = self.operand(init)?;
+        if !self.locale_free(init) || matches!(operand.value, ConstValue::Str(_)) {
+            return None;
+        }
+        match operand.convert(TargetType::Long).ok()? {
+            ConstValue::Long(v) => Some(v),
+            _ => None,
+        }
+    }
+
     fn operand(&self, node: NodeId) -> Option<Operand> {
-        match evaluate(self.arena, node, self, Context::ConstValue) {
+        match evaluate(self.arena, node, self, self.context) {
             Ok(Evaluated::Value(operand)) => Some(operand),
             _ => None,
         }
@@ -114,7 +130,50 @@ impl Constants<'_> {
                 };
                 here && self.locale_free(*lhs) && self.locale_free(*rhs)
             }
+            ExprNode::Call { func, args } => self.locale_free_call(node, *func, *args),
             _ => true,
+        }
+    }
+
+    /// A call reads no text, except to measure it, and writes only the digits
+    /// of whole numbers as text.
+    fn locale_free_call(&self, call: NodeId, func: NodeId, args: NodeId) -> bool {
+        let (ExprNode::NameRef { sym, .. }, ExprNode::ArgList { args }) =
+            (self.arena.get(func), self.arena.get(args))
+        else {
+            return false;
+        };
+        let name = (self.spelling)(*sym).to_ascii_lowercase();
+        if !args.iter().all(|a| self.locale_free(*a)) {
+            return false;
+        }
+        if name == "len" || name == "lenb" {
+            return true;
+        }
+        let makes_text = matches!(self.operand(call).map(|o| o.value), Some(ConstValue::Str(_)));
+        args.iter().all(|a| match self.operand(*a).map(|o| o.value) {
+            None | Some(ConstValue::Str(_)) => false,
+            Some(value) => !makes_text || is_digits(&value),
+        })
+    }
+
+    /// The `Enum` member `name`, of the enumeration `owner` if one is given. A
+    /// name that several enumerations declare stands for none of them.
+    fn enum_binding(&self, owner: Option<u32>, name: u32) -> Binding {
+        let spelled = |sym| (self.spelling)(sym);
+        let name = spelled(name);
+        let owner = owner.map(spelled);
+        let mut found = self
+            .enums
+            .iter()
+            .filter(|e| owner.as_ref().is_none_or(|o| spelled(e.sym_id).eq_ignore_ascii_case(o)))
+            .flat_map(|e| &e.members)
+            .filter(|m| spelled(m.sym_id).eq_ignore_ascii_case(&name));
+        match (found.next(), found.next()) {
+            (Some(member), None) => member.value.map_or(Binding::Unknown, |v| {
+                Binding::Constant(Operand::plain(ConstValue::Long(v)))
+            }),
+            _ => Binding::Unknown,
         }
     }
 
@@ -127,7 +186,7 @@ impl Constants<'_> {
 
 impl ConstEnv for Constants<'_> {
     fn lookup(&self, sym: u32) -> Binding {
-        let Some(var) = self.find(sym) else { return Binding::Unknown };
+        let Some(var) = self.find(sym) else { return self.enum_binding(None, sym) };
         if !var.is_const {
             return Binding::NotConstant;
         }
@@ -148,8 +207,11 @@ impl ConstEnv for Constants<'_> {
         value.map_or(Binding::Unknown, |v| Binding::Constant(Operand::plain(v)))
     }
 
-    fn lookup_qualified(&self, _path: &[u32], _member: u32) -> Binding {
-        Binding::Unknown
+    fn lookup_qualified(&self, path: &[u32], member: u32) -> Binding {
+        match path {
+            [owner] => self.enum_binding(Some(*owner), member),
+            _ => Binding::Unknown,
+        }
     }
 
     fn compare_mode(&self) -> const_value::CompareMode {

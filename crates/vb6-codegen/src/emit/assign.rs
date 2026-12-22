@@ -329,6 +329,20 @@ impl<'a> Emitter<'a> {
         self.emit_opcode(opcode as usize);
     }
 
+    /// Emit the instruction of a conversion function into `Single` or `Double`,
+    /// or of one that takes a `Variant`. The types are node tags.
+    pub(super) fn emit_function_conversion(&mut self, target_tag: i32, src_tag: i32) {
+        let opcode = match (target_tag, src_tag) {
+            (10, _) => 0x13c + Self::assign_source_adjust(src_tag),
+            (_, 15) => 0x144 + RT_TYPE_OFFSET[target_tag as usize],
+            (11, 10) => 0x13a,
+            (11, 11) => 0x13b,
+            (11, 13) => 0x139,
+            _ => Self::assign_store_base(target_tag) + Self::assign_source_adjust(src_tag),
+        };
+        self.emit_opcode(opcode as usize);
+    }
+
     /// Emit a load-address (`0x04`) of a frame slot at `frame_offset`.
     pub fn emit_ldaddr(&mut self, frame_offset: i16) {
         self.stream.emit_byte(0x04);
