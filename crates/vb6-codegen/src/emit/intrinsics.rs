@@ -55,7 +55,7 @@ pub(super) fn unary_intrinsic_bytes(kind: u32, arg: i32) -> &'static [u8] {
         // Abs → argument type.
         (1, 6) => &[0xbb],
         (1, 8) => &[0xbc],
-        (1, 0xa) | (1, 0xb) => &[0xbd],
+        (1, 0xa..=0xc) => &[0xbd],
         (1, 0xd) => &[0xbe],
         // Sgn → Integer.
         (2, 6) => &[0xfb, 0xf3],
@@ -66,12 +66,12 @@ pub(super) fn unary_intrinsic_bytes(kind: u32, arg: i32) -> &'static [u8] {
         // Int → argument type (no-op for integral arguments).
         (3, 6) | (3, 8) => &[],
         (3, 0xa) => &[0xfb, 0xe6],
-        (3, 0xb) => &[0xfb, 0xe7],
+        (3, 0xb | 0xc) => &[0xfb, 0xe7],
         (3, 0xd) => &[0xfb, 0xe8],
         // Fix → argument type (no-op for integral arguments).
         (4, 6) | (4, 8) => &[],
         (4, 0xa) => &[0xfb, 0xde],
-        (4, 0xb) => &[0xfb, 0xdf],
+        (4, 0xb | 0xc) => &[0xfb, 0xdf],
         (4, 0xd) => &[0xfb, 0xe0],
         _ => &[],
     }

@@ -415,7 +415,7 @@ pub(super) fn emit_variant_temp_init(
         }
         // A negated integer literal is one constant.
         ExprNode::UnOp { op: UnOpKind::Neg, operand }
-            if matches!(expr_arena.get(*operand), ExprNode::Literal { lit: AstLit::Int(_) }) =>
+            if matches!(expr_arena.get(*operand), ExprNode::Literal { lit: AstLit::Int(n) } if *n != i32::from(i16::MIN)) =>
         {
             let ExprNode::Literal { lit: AstLit::Int(n) } = expr_arena.get(*operand) else {
                 return Err(LowerErrorKind::UnsupportedNode);

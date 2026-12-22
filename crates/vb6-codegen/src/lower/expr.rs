@@ -1,5 +1,5 @@
 use crate::constants::{Code, Constant};
-use vb6_sema::sema::operator_types;
+use vb6_sema::sema::{operator_types, unary_type};
 
 use super::project::{named_type, NamedType};
 use vb6_sema::sema::ExternalDecl;
@@ -81,15 +81,15 @@ fn lower_expr_node(
         }
         ExprNode::UnOp { op, operand } => {
             let (op, operand_id) = (*op, *operand);
-            // VB6 constant-folds a negated integer literal (`-5`) into a single
-            // push of the negated value (coerced to the context type), rather than
-            // push-then-negate.
-            if matches!(op, UnOpKind::Neg) {
-                if let ExprNode::Literal { lit: AstLit::Int(v) } = expr_arena.get(operand_id) {
-                    return lower_lit_coerced(&AstLit::Int(-*v), coerce_tag, arena);
+            let node = lower_unop(ctx, op, operand_id, expr_arena, arena)?;
+            // A computed `Integer` constant widens in place, as a literal does.
+            let raw = *arena.get(node);
+            Ok(match coerce_tag {
+                Some(tag @ (5 | 6 | 8)) if raw.opcode() == 1 && raw.type_tag() == 6 => {
+                    arena.alloc(NodeArena::node(1, tag, raw.w[4], 0, 0, 0))
                 }
-            }
-            lower_unop(ctx, node_id, op, operand_id, expr_arena, arena)
+                _ => node,
+            })
         }
         ExprNode::Paren { inner } => {
             let inner_id = *inner;
@@ -278,18 +278,49 @@ fn lower_unary_operand(
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerErrorKind> {
     let result = recorded_type_tag(ctx, node_id).ok_or(LowerErrorKind::UnsupportedType)?;
-    let arg_tag = recorded_type_tag(ctx, arg).ok_or(LowerErrorKind::UnsupportedType)?;
-    // Supported argument types: Len takes a String; the numeric
-    // intrinsics take Integer/Long/Single/Double/Currency.
-    let supported = match k {
-        UnaryIntrinsic::Len => arg_tag == 0x10,
-        _ => matches!(arg_tag, 6 | 8 | 0xa | 0xb | 0xd),
+    let arg_type = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::Unresolved)?;
+    let root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
+    let node = |arena: &mut NodeArena, value: NodeRef| {
+        arena.alloc(NodeArena::node(0x7d, result, value.0, k as u32, 0, 0))
     };
-    if !supported {
-        return Err(LowerErrorKind::UnsupportedNode);
+    if k == UnaryIntrinsic::Len {
+        if *arg_type != VbaType::String {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        return Ok(node(arena, root));
     }
-    let arg_root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
-    Ok(arena.alloc(NodeArena::node(0x7d, result, arg_root.0, k as u32, 0, 0)))
+    // The type the function computes in.
+    use VbaType as T;
+    let operand_type = match (k, arg_type) {
+        (UnaryIntrinsic::Sgn, T::Byte | T::Boolean) | (_, T::Boolean) => T::Integer,
+        (UnaryIntrinsic::Sgn, T::Date) | (_, T::String) => T::Double,
+        (_, T::Byte | T::Integer | T::Long | T::Single | T::Double | T::Currency | T::Date) => {
+            arg_type.clone()
+        }
+        // A `Variant` result needs a temporary, and an object its default
+        // member.
+        _ => return Err(LowerErrorKind::UnsupportedNode),
+    };
+    let source = conversion_tag(arg_type).ok_or(LowerErrorKind::UnsupportedType)?;
+    let target = conversion_tag(&operand_type).ok_or(LowerErrorKind::UnsupportedType)?;
+    let value = convert(source, root, target, arena)?;
+    Ok(match (k, &operand_type) {
+        // The whole part of a whole number is the number, as is the absolute
+        // value of a `Byte`.
+        (UnaryIntrinsic::Int | UnaryIntrinsic::Fix, T::Byte | T::Integer | T::Long)
+        | (UnaryIntrinsic::Abs, T::Byte) => value,
+        (UnaryIntrinsic::Abs, T::Integer | T::Long) => {
+            let folded = whole_constant(arena, value)
+                .and_then(|v| whole_literal(v.abs(), result, arena));
+            folded.unwrap_or_else(|| node(arena, value))
+        }
+        (UnaryIntrinsic::Sgn, T::Integer | T::Long) => {
+            let folded = whole_constant(arena, value)
+                .and_then(|v| whole_literal(v.signum(), result, arena));
+            folded.unwrap_or_else(|| node(arena, value))
+        }
+        _ => node(arena, value),
+    })
 }
 
 /// Single-argument numeric-result runtime call (Asc/Sqr/Val): the argument is
@@ -336,7 +367,11 @@ pub(super) fn lower_lit(lit: &AstLit, arena: &mut NodeArena) -> Result<NodeRef, 
             let val: u32 = if *v { (-1i32) as u32 } else { 0 };
             Ok(arena.alloc(NodeArena::node(1, 6, val, 0, 0, 0)))
         }
-        AstLit::Single(v) => Ok(arena.alloc(NodeArena::node(3, 10, (*v).to_bits(), 0, 0, 0))),
+        // A floating-point node holds its value as a `Double` whatever its type.
+        AstLit::Single(v) => {
+            let bits = f64::from(*v).to_bits();
+            Ok(arena.alloc(NodeArena::node(3, 10, bits as u32, (bits >> 32) as u32, 0, 0)))
+        }
         AstLit::Double(v) => {
             let bits = v.to_bits();
             Ok(arena.alloc(NodeArena::node(3, 11, bits as u32, (bits >> 32) as u32, 0, 0)))
@@ -406,15 +441,71 @@ fn fold_const_ref(
     var: &BoundVar,
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerErrorKind> {
-    if let Some(v) = var.const_value {
-        let tag = vba_type_to_node_tag(&var.vba_type).ok_or(LowerErrorKind::UnsupportedType)?;
-        return Ok(arena.alloc(NodeArena::node(1, tag, v as u32, 0, 0, 0)));
+    let literal = match (var.const_value, &var.const_lit) {
+        (Some(v), _) => AstLit::Long(i32::try_from(v).map_err(|_| LowerErrorKind::UnsupportedType)?),
+        (None, Some(literal)) => literal.clone(),
+        (None, None) => return Err(LowerErrorKind::UnsupportedType),
+    };
+    typed_constant(&literal, &var.vba_type, arena)
+}
+
+/// The constant of type `ty` with the value of `literal`. A value the type
+/// would have to round, or cannot hold, is not converted here.
+fn typed_constant(
+    literal: &AstLit,
+    ty: &VbaType,
+    arena: &mut NodeArena,
+) -> Result<NodeRef, LowerErrorKind> {
+    const REFUSED: LowerErrorKind = LowerErrorKind::UnsupportedType;
+    /// `Currency` holds ten-thousandths.
+    const SCALE: f64 = 10_000.0;
+    if let AstLit::Str(s) = literal {
+        return match ty {
+            VbaType::String => Ok(alloc_string_literal(s, arena)),
+            _ => Err(REFUSED),
+        };
     }
-    let lit = var.const_lit.as_ref().ok_or(LowerErrorKind::UnsupportedType)?;
-    if let AstLit::Str(s) = lit {
-        return Ok(alloc_string_literal(s, arena));
-    }
-    lower_lit(lit, arena)
+    let number = match *literal {
+        AstLit::Int(v) | AstLit::Long(v) => f64::from(v),
+        AstLit::Bool(v) => {
+            if v {
+                -1.0
+            } else {
+                0.0
+            }
+        }
+        AstLit::Single(v) => f64::from(v),
+        AstLit::Double(v) | AstLit::Date(v) => v,
+        AstLit::Currency(v) => v as f64 / SCALE,
+        AstLit::Str(_) | AstLit::Empty | AstLit::Null => return Err(REFUSED),
+    };
+    let whole = |arena: &mut NodeArena, tag: u16| {
+        if number.fract() != 0.0 {
+            return Err(REFUSED);
+        }
+        whole_literal(number as i64, tag, arena).ok_or(REFUSED)
+    };
+    let converted = match ty {
+        VbaType::Byte => return whole(arena, 5),
+        VbaType::Integer => return whole(arena, 6),
+        VbaType::Long => return whole(arena, 8),
+        VbaType::Boolean => AstLit::Bool(number != 0.0),
+        VbaType::Single => AstLit::Single(number as f32),
+        VbaType::Double => AstLit::Double(number),
+        VbaType::Date => AstLit::Date(number),
+        VbaType::Currency => match *literal {
+            AstLit::Currency(v) => AstLit::Currency(v),
+            _ => {
+                let scaled = number * SCALE;
+                if scaled.fract() != 0.0 || scaled.abs() >= i64::MAX as f64 {
+                    return Err(REFUSED);
+                }
+                AstLit::Currency(scaled as i64)
+            }
+        },
+        _ => return Err(REFUSED),
+    };
+    lower_lit(&converted, arena)
 }
 
 fn lower_local_ref(
@@ -1014,9 +1105,38 @@ pub(super) fn build_global_load_node(
     arena.alloc(NodeArena::node(0x77, 0, packed, ctx as u32, 0, 0))
 }
 
+/// The value of `-` or `Not` on a whole-number constant, computed now. A
+/// result that does not fit its type is left to run.
+fn fold_unary(op: UnOpKind, operand: NodeRef, tag: u16, arena: &mut NodeArena) -> Option<NodeRef> {
+    let value = whole_constant(arena, operand)?;
+    let value = match op {
+        UnOpKind::Neg => -value,
+        UnOpKind::Not => !value,
+        UnOpKind::Pos => return None,
+    };
+    whole_literal(value, tag, arena)
+}
+
+/// The value of a whole-number constant node.
+pub(super) fn whole_constant(arena: &NodeArena, node: NodeRef) -> Option<i64> {
+    let raw = arena.get(node);
+    (raw.opcode() == 1).then_some(i64::from(raw.w[4] as i32))
+}
+
+/// A constant of the whole-number type `tag`, if `value` fits it.
+pub(super) fn whole_literal(value: i64, tag: u16, arena: &mut NodeArena) -> Option<NodeRef> {
+    let fits = match tag {
+        5 => (0..=255).contains(&value),
+        6 => i16::try_from(value).is_ok(),
+        8 => i32::try_from(value).is_ok(),
+        _ => false,
+    };
+    fits.then(|| arena.alloc(NodeArena::node(1, tag, value as u32, 0, 0, 0)))
+}
+
 /// The value of an operator on two whole-number constants, computed now. An
 /// operator whose result does not fit its type, or that divides by zero, is
-/// left to run.
+/// left to run. Constants of the other types are never combined here.
 fn fold_constants(
     op: BinOpKind,
     lhs: NodeRef,
@@ -1024,11 +1144,7 @@ fn fold_constants(
     result_tag: Option<u16>,
     arena: &mut NodeArena,
 ) -> Option<NodeRef> {
-    let constant = |node: NodeRef| {
-        let raw = arena.get(node);
-        (raw.opcode() == 1).then_some(i64::from(raw.w[4] as i32))
-    };
-    let (a, b) = (constant(lhs)?, constant(rhs)?);
+    let (a, b) = (whole_constant(arena, lhs)?, whole_constant(arena, rhs)?);
     let truth = |holds: bool| if holds { -1 } else { 0 };
     let comparison = is_comparison_op(op);
     let value: i64 = match op {
@@ -1052,13 +1168,7 @@ fn fold_constants(
     };
     // A comparison's result is a `Boolean`.
     let tag = if comparison { 6 } else { result_tag? };
-    let fits = match tag {
-        5 => (0..=255).contains(&value),
-        6 => i16::try_from(value).is_ok(),
-        8 => i32::try_from(value).is_ok(),
-        _ => false,
-    };
-    fits.then(|| arena.alloc(NodeArena::node(1, tag, value as u32, 0, 0, 0)))
+    whole_literal(value, tag, arena)
 }
 
 pub(super) fn lower_binop(
@@ -1101,6 +1211,14 @@ pub(super) fn lower_binop(
     }
 
     let result_tag = vba_type_to_node_tag(&types.result).ok_or(LowerErrorKind::UnsupportedType)?;
+    // The smallest `Long` `Mod` -1 has no value to compute and is not a
+    // program the compiler gets through.
+    if op == BinOpKind::Mod
+        && whole_constant(arena, lhs_ref) == Some(i64::from(i32::MIN))
+        && whole_constant(arena, rhs_ref) == Some(-1)
+    {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     if let Some(folded) = fold_constants(op, lhs_ref, rhs_ref, Some(result_tag), arena) {
         return Ok(folded);
     }
@@ -1135,7 +1253,6 @@ pub(super) fn lower_binop(
 /// they need no conversion node (VB6 folds the literal to the wider type).
 pub(super) fn lower_unop(
     ctx: &LowerCtx,
-    node_id: NodeId,
     op: UnOpKind,
     operand_id: NodeId,
     expr_arena: &ExprArena,
@@ -1153,28 +1270,22 @@ pub(super) fn lower_unop(
         // Both use the arithmetic dispatch (RT_DISPATCH_FLAG & 0x10 == 0), so
         // the offset comes from the node's own (result) type tag.
         UnOpKind::Neg | UnOpKind::Not => {
-            use VbaType as T;
             let operand_type = ctx.module.types.get(&operand_id.0).ok_or(LowerErrorKind::Unresolved)?;
-            // Other operand types are converted first, and a negated constant
-            // is a constant of its own.
-            let as_it_is = match op {
-                UnOpKind::Neg => {
-                    matches!(operand_type, T::Integer | T::Long | T::Single | T::Double | T::Currency)
-                        && !matches!(expr_arena.get(operand_id), ExprNode::Literal { .. })
-                }
-                _ => matches!(operand_type, T::Boolean | T::Byte | T::Integer | T::Long),
-            };
-            if !as_it_is {
+            // A `Variant` result needs a temporary, and an object its default
+            // member.
+            if matches!(operand_type, VbaType::Variant | VbaType::Object) {
                 return Err(LowerErrorKind::UnsupportedType);
             }
-            let result_type = ctx
-                .module
-                .types
-                .get(&node_id.0)
-                .ok_or(LowerErrorKind::Unresolved)?;
-            let type_tag = vba_type_to_node_tag(result_type).ok_or(LowerErrorKind::UnsupportedType)?;
+            let result_type = unary_type(op, operand_type);
+            let source = conversion_tag(operand_type).ok_or(LowerErrorKind::UnsupportedType)?;
+            let target = conversion_tag(&result_type).ok_or(LowerErrorKind::UnsupportedType)?;
+            let value = convert(source, operand_ref, target, arena)?;
+            let type_tag = vba_type_to_node_tag(&result_type).ok_or(LowerErrorKind::UnsupportedType)?;
+            if let Some(folded) = fold_unary(op, value, type_tag, arena) {
+                return Ok(folded);
+            }
             let opcode: u16 = if matches!(op, UnOpKind::Neg) { 7 } else { 6 };
-            Ok(arena.alloc(NodeArena::node(opcode, type_tag, operand_ref.0, 0, 0, 0)))
+            Ok(arena.alloc(NodeArena::node(opcode, type_tag, value.0, 0, 0, 0)))
         }
     }
 }

@@ -4,7 +4,7 @@
 //! operand types, and the operator then produces its result from those.
 
 use super::types::VbaType;
-use crate::frontend::ast::BinOpKind;
+use crate::frontend::ast::{BinOpKind, UnOpKind};
 
 /// How a binary operator treats one pair of operand types.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,6 +20,18 @@ pub struct OperatorTypes {
     pub concatenates: bool,
     /// A date result is computed as a `Double` and converted afterwards.
     pub date_from_double: bool,
+}
+
+/// The type `-` or `Not` computes in for an operand of this type, which is
+/// also the type of its result.
+pub fn unary_type(op: UnOpKind, operand: &VbaType) -> VbaType {
+    use VbaType as T;
+    match (op, operand) {
+        (UnOpKind::Neg, T::Byte | T::Boolean) => T::Integer,
+        (UnOpKind::Neg, T::String) => T::Double,
+        (UnOpKind::Not, T::Single | T::Double | T::Currency | T::String | T::Date) => T::Long,
+        _ => operand.clone(),
+    }
 }
 
 const BY: u8 = 0;

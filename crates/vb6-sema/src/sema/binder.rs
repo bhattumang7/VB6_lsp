@@ -859,7 +859,10 @@ impl<'a> Binder<'a> {
         };
         let var = BoundVar {
             sym_id,
-            vba_type: self.extract_type(type_node),
+            vba_type: match init {
+                Some(value) if is_const && type_node.is_none() => self.const_type(value),
+                _ => self.extract_type(type_node),
+            },
             is_const,
             const_value,
             const_lit,
@@ -1013,6 +1016,30 @@ impl<'a> Binder<'a> {
             }
             ExprNode::Paren { inner } => self.eval_const_i64(*inner),
             _ => None,
+        }
+    }
+
+    /// The type of a constant declared without one: that of its value. A value
+    /// that is not a literal, possibly negated, gives `Variant`.
+    fn const_type(&self, id: NodeId) -> VbaType {
+        use crate::frontend::ast::AstLit;
+        match self.arena.get(id) {
+            ExprNode::Literal { lit } => match lit {
+                AstLit::Int(_) => VbaType::Integer,
+                AstLit::Long(_) => VbaType::Long,
+                AstLit::Single(_) => VbaType::Single,
+                AstLit::Double(_) => VbaType::Double,
+                AstLit::Currency(_) => VbaType::Currency,
+                AstLit::Str(_) => VbaType::String,
+                AstLit::Date(_) => VbaType::Date,
+                AstLit::Bool(_) => VbaType::Boolean,
+                AstLit::Empty | AstLit::Null => VbaType::Variant,
+            },
+            ExprNode::UnOp { op: crate::frontend::ast::UnOpKind::Neg, operand } => {
+                self.const_type(*operand)
+            }
+            ExprNode::Paren { inner } => self.const_type(*inner),
+            _ => VbaType::Variant,
         }
     }
 
@@ -1691,7 +1718,10 @@ impl<'a> Binder<'a> {
         else {
             return;
         };
-        let t = self.extract_type(*type_node);
+        let t = match init {
+            Some(value) if *is_const && type_node.is_none() => self.const_type(*value),
+            _ => self.extract_type(*type_node),
+        };
         let vba_type = if bounds.is_some() { as_array(t) } else { t };
         let const_value = if *is_const {
             (*init).and_then(|i| self.eval_const_i64(i))
@@ -1861,8 +1891,9 @@ impl<'a> Binder<'a> {
                 );
                 self.types.insert(id.0, t);
             }
-            ExprNode::UnOp { operand, .. } => {
+            ExprNode::UnOp { op, operand } => {
                 let t = self.types.get(&operand.0).cloned().unwrap_or_default();
+                let t = super::operators::unary_type(*op, &t);
                 self.types.insert(id.0, t);
             }
             ExprNode::Block { stmts } => {
@@ -2171,8 +2202,13 @@ impl<'a> Binder<'a> {
             return match k {
                 UnaryIntrinsic::Len => VbaType::Long,
                 UnaryIntrinsic::Sgn => VbaType::Integer,
-                // Abs/Int/Fix return their argument type.
-                _ => self.call_first_arg_type(id).unwrap_or(VbaType::Variant),
+                // Abs/Int/Fix return their argument type, a `Boolean` as an
+                // `Integer` and a `String` as a `Double`.
+                _ => match self.call_first_arg_type(id).unwrap_or(VbaType::Variant) {
+                    VbaType::Boolean => VbaType::Integer,
+                    VbaType::String => VbaType::Double,
+                    other => other,
+                },
             };
         }
         if let Some((a, r)) = runtime_numeric_intrinsic(&name, self.call_first_arg_type(id)) {

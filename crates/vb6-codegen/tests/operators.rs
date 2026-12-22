@@ -89,14 +89,6 @@ fn operators_that_need_a_temporary_or_an_object_are_refused() {
     refused("Dim o As Object\nDim l As Long\nl = o + 1", LowerErrorKind::UnsupportedType);
 }
 
-#[test]
-fn negations_that_convert_or_fold_are_refused() {
-    refused("Dim x As Double\nx = -1.5", LowerErrorKind::UnsupportedType);
-    refused("Dim s As String\ns = -s", LowerErrorKind::UnsupportedType);
-    refused("Dim y As Byte\ny = -y", LowerErrorKind::UnsupportedType);
-    refused("Dim x As Double\nx = Not x", LowerErrorKind::UnsupportedType);
-}
-
 // A `Boolean` or a date joined with a `String` is a `Variant`: the operands are
 // made into `Variant`s, the join into a temporary `Variant` whose string the
 // target takes, and that temporary is released.

@@ -21,5 +21,5 @@ pub use symbol::{
     ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RuntimeArg, TypeName,
     UnaryIntrinsic,
 };
-pub use operators::{operator_types, OperatorTypes};
+pub use operators::{operator_types, unary_type, OperatorTypes};
 pub use types::VbaType;
