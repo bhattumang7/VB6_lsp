@@ -159,6 +159,8 @@ pub enum Kind {
     List,
     ItemData,
     PropertyPages,
+    /// What a control that is not built in saves of itself.
+    ControlState,
     /// A kind of value that cannot be written yet.
     Unported(&'static str),
 }

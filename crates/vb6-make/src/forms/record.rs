@@ -4,7 +4,7 @@ use vb6_formats::frm::{BeginBlock, PropKind, PropValue};
 use vb6_formats::frx::{self, records::StdFontRecord};
 
 use super::class::{Class, DefaultValue, Kind, Limit, Property, Syntax};
-use super::scale::{Axis, Environment, Scale};
+use super::scale::{Axis, Environment, ExternalControl, Scale};
 use super::value::{self, Companions, Value};
 use super::{syntax, window, FormError};
 
@@ -27,6 +27,16 @@ pub struct Context<'a> {
     pub aligned: Option<[i32; 4]>,
     /// The place in the tab order, for the classes that have one.
     pub tab_index: Option<i16>,
+    /// What a control that is not built in says about itself.
+    pub external: Option<&'a ExternalControl>,
+}
+
+impl Context<'_> {
+    /// Whether the control is given this property by its container. A built-in class
+    /// has all of those it knows.
+    fn has(&self, property: &str) -> bool {
+        self.external.is_none_or(|e| e.has(property))
+    }
 }
 
 /// Append the record of `block`.
@@ -37,7 +47,7 @@ pub fn write(
     block: &BeginBlock,
     context: &Context<'_>,
 ) -> Result<(), FormError> {
-    check_properties(class, block)?;
+    check_properties(class, block, context)?;
     check_refusals(class, block, context)?;
     let index = match value::find(block, "Index", context.companions) {
         Some(v) if !class.is_form() => Some(v.short()?).filter(|&i| i != -1),
@@ -52,7 +62,10 @@ pub fn write(
     }
     string(out, &value::ansi(&block.name)?)?;
     out.push(class.type_code);
-    for property in class.properties {
+    if let Some(external) = context.external {
+        string(out, &value::ansi(&external.class_name)?)?;
+    }
+    for property in class.properties.iter().filter(|p| context.has(p.name)) {
         write_property(out, class, property, block, context)?;
     }
     out.push(END_OF_PROPERTIES);
@@ -66,8 +79,25 @@ pub fn write(
 }
 
 /// Reject lines that cannot be stored.
-fn check_properties(class: &Class, block: &BeginBlock) -> Result<(), FormError> {
+fn check_properties(
+    class: &Class,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
     for property in &block.properties {
+        // Everything else in the section of a control that is not built in is its own.
+        if let Some(external) = context.external {
+            if let PropKind::BeginProperty { .. } = property.kind {
+                let name = &property.name;
+                if ["DataFormat", "DataBindings"]
+                    .iter()
+                    .any(|p| p.eq_ignore_ascii_case(name) && external.has(p))
+                {
+                    unimplemented!("store the object-valued property block {name}");
+                }
+            }
+            continue;
+        }
         if property.name.starts_with("Attribute.") {
             continue;
         }
@@ -105,6 +135,9 @@ fn check_refusals(
         {
             continue;
         }
+        if !reads_line(context, &property.name) {
+            continue;
+        }
         let syntax = class.syntax(&property.name).unwrap_or(Syntax::Ignored);
         if !syntax::reads(syntax, text) {
             let line = std::slice::from_ref(property);
@@ -116,6 +149,9 @@ fn check_refusals(
         let Some(v) = value::find(block, &property.name, context.companions) else {
             continue;
         };
+        if !reads_line(context, &property.name) {
+            continue;
+        }
         let refused = match class.limit(&property.name) {
             // The number is read as 16 unsigned bits, so that a negative one is too large.
             Some(Limit::Value(maximum)) => v.integer()? as u16 > u16::from(maximum),
@@ -143,6 +179,20 @@ fn check_refusals(
     Ok(())
 }
 
+/// Whether a line of this name sets a property of the object.
+fn reads_line(context: &Context<'_>, name: &str) -> bool {
+    context.has(name)
+        || context.external.is_some_and(|e| {
+            // The place of an invisible control, and the size of a placed one.
+            (name.eq_ignore_ascii_case("Left") && e.has("IconLeft"))
+                || (name.eq_ignore_ascii_case("Top") && e.has("IconTop"))
+                || (["Top", "Width", "Height"]
+                    .iter()
+                    .any(|p| name.eq_ignore_ascii_case(p))
+                    && e.has("Left"))
+        })
+}
+
 /// A counted, NUL-terminated string.
 fn string(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), FormError> {
     let length = u16::try_from(bytes.len()).map_err(|_| FormError::TooLong)?;
@@ -161,7 +211,13 @@ fn write_property(
 ) -> Result<(), FormError> {
     let companions = context.companions;
     let code = property.code;
-    let line = value::find(block, property.name, companions);
+    // The place of an invisible control is given by the same lines as any other.
+    let line_name = match property.name {
+        "IconLeft" => "Left",
+        "IconTop" => "Top",
+        name => name,
+    };
+    let line = value::find(block, line_name, companions);
     let missing = || -> ! {
         unimplemented!(
             "the value a new {} has for {} when {} does not set it",
@@ -179,6 +235,10 @@ fn write_property(
             }
         }
         Kind::Omitted => {}
+        Kind::ControlState => {
+            let external = context.external.expect("only external controls");
+            write_state(out, code, block, external)?;
+        }
         Kind::Font => write_font(out, code, block, context)?,
         Kind::ScaleMode => write_scale_mode(out, code, block, context)?,
         Kind::Position => write_position(out, class, code, block, context)?,
@@ -277,7 +337,7 @@ fn write_property(
         | Kind::Height => match line {
             Some(v) => write_number(out, property, v, context.container)?,
             None if property.default.is_some() => {}
-            None if matches!(property.name, "Left" | "Top") => {
+            None if matches!(line_name, "Left" | "Top") => {
                 out.push(code);
                 out.extend_from_slice(&0i32.to_le_bytes());
             }
@@ -290,6 +350,32 @@ fn write_property(
             },
         },
     }
+    Ok(())
+}
+
+/// The block a control saves itself into: its tag, the interfaces it offers, the length
+/// and what it writes.
+fn write_state(
+    out: &mut Vec<u8>,
+    code: u8,
+    block: &BeginBlock,
+    external: &ExternalControl,
+) -> Result<(), FormError> {
+    let offered = external.persistence;
+    let interfaces = u16::from(offered.stream_init)
+        | u16::from(offered.stream) << 2
+        | u16::from(offered.property_bag) << 3;
+    if interfaces == 0 {
+        return Err(FormError::NotPersistable {
+            control: block.name.clone(),
+        });
+    }
+    let length = u32::try_from(external.state.len()).map_err(|_| FormError::TooLong)?;
+    out.push(code);
+    out.extend_from_slice(b"LB");
+    out.extend_from_slice(&interfaces.to_le_bytes());
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(&external.state);
     Ok(())
 }
 
@@ -426,6 +512,13 @@ pub fn place(
             Some(v) => container
                 .size(axis, v.single()?)
                 .ok_or_else(|| v.refused())?,
+            // Only the control knows its own size.
+            None if context.external.is_some() => {
+                return Err(FormError::MissingProperty {
+                    control: block.name.clone(),
+                    property: name.to_string(),
+                });
+            }
             None => default_extent(class, name, context.environment),
         })
     };

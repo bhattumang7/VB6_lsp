@@ -48,6 +48,7 @@ pub fn environment() -> Environment {
         },
         form_windows: Vec::new(),
         character_size: (7, 16),
+        external_controls: Vec::new(),
     }
 }
 

@@ -667,12 +667,6 @@ fn the_most_controls_a_form_can_number() {
     assert_eq!(encode(&form(&many))[4], 254);
 }
 
-#[test]
-#[should_panic(expected = "a control of another library")]
-fn controls_of_other_libraries_are_not_written_yet() {
-    encode(&form("Begin MSComctlLib.ListView V\n End"));
-}
-
 /// A form with these client lines, encoded with or without what its window reports.
 fn client_form(lines: &str, window: bool) -> Result<Vec<u8>, FormError> {
     let source = format!("VERSION 5.00\nBegin VB.Form F\n{lines}\nEnd\n");

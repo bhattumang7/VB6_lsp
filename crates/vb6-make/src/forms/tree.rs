@@ -6,8 +6,9 @@ use vb6_formats::frm::BeginBlock;
 use vb6_formats::frx::records::StdFontRecord;
 
 use super::class::Class;
+use super::tables::EXTERNAL;
 use super::record::{self, Context};
-use super::scale::{Environment, Scale};
+use super::scale::{Environment, ExternalControl, Scale};
 use super::value::{self, Companions};
 use super::window;
 use super::FormError;
@@ -72,7 +73,7 @@ pub fn build<'a>(
         form_font,
         old_format,
         ids,
-        tab_order: tab_order(root, companions)?,
+        tab_order: tab_order(root, environment, companions)?,
         aligned: HashMap::new(),
         out: Vec::new(),
     };
@@ -94,13 +95,45 @@ pub fn build<'a>(
 
 fn class_of(block: &BeginBlock) -> &'static Class {
     Class::by_designer_type(&block.control_type).unwrap_or_else(|| {
-        unimplemented!(
-            "store {} of type {}: a control of another library or of the project, \
-             with its class name and saved state",
-            block.name,
-            block.control_type
-        )
+        if is_built_in(block) {
+            unimplemented!(
+                "store {} of the built-in type {}",
+                block.name,
+                block.control_type
+            )
+        }
+        &EXTERNAL
     })
+}
+
+fn is_built_in(block: &BeginBlock) -> bool {
+    block
+        .control_type
+        .split_once('.')
+        .is_none_or(|(library, _)| library.eq_ignore_ascii_case("VB"))
+}
+
+/// What the environment says of a control that is not built in.
+fn external_of<'a>(
+    block: &BeginBlock,
+    environment: &'a Environment,
+    companions: &Companions<'_>,
+) -> Result<Option<&'a ExternalControl>, FormError> {
+    if is_built_in(block) {
+        return Ok(None);
+    }
+    let index = value::find(block, "Index", companions)
+        .map(|v| v.short())
+        .transpose()?
+        .filter(|&i| i != -1);
+    environment
+        .external_controls
+        .iter()
+        .find(|e| e.control.eq_ignore_ascii_case(&block.name) && e.index == index)
+        .map(Some)
+        .ok_or_else(|| FormError::MissingExternalControl {
+            control: block.name.clone(),
+        })
 }
 
 fn is_menu(block: &BeginBlock) -> bool {
@@ -114,6 +147,7 @@ fn is_menu(block: &BeginBlock) -> bool {
 /// turn.
 fn tab_order(
     root: &BeginBlock,
+    environment: &Environment,
     companions: &Companions<'_>,
 ) -> Result<HashMap<*const BeginBlock, i16>, FormError> {
     /// The number of a control that is still waiting for one.
@@ -121,12 +155,17 @@ fn tab_order(
 
     fn load<'a>(
         block: &'a BeginBlock,
+        environment: &Environment,
         companions: &Companions<'_>,
         taken: &mut HashSet<i16>,
         order: &mut Vec<(&'a BeginBlock, i16)>,
     ) -> Result<(), FormError> {
         for child in &block.children {
-            if class_of(child).knows("TabIndex") {
+            let external = external_of(child, environment, companions)?;
+            if external.map_or_else(
+                || class_of(child).knows("TabIndex"),
+                |e| e.has("TabIndex"),
+            ) {
                 let index = match value::find(child, "TabIndex", companions) {
                     Some(v) => match v.short()? {
                         n if n < 0 => return Err(v.refused()),
@@ -137,14 +176,14 @@ fn tab_order(
                 };
                 order.push((child, index));
             }
-            load(child, companions, taken, order)?;
+            load(child, environment, companions, taken, order)?;
         }
         Ok(())
     }
 
     let mut taken = HashSet::new();
     let mut order = Vec::new();
-    load(root, companions, &mut taken, &mut order)?;
+    load(root, environment, companions, &mut taken, &mut order)?;
 
     let count = order.len();
     i16::try_from(count).map_err(|_| FormError::TooManyControls)?;
@@ -202,6 +241,7 @@ impl Walk<'_> {
             has_submenu: false,
             aligned: self.aligned.get(&std::ptr::from_ref(block)).copied(),
             tab_index: self.tab_order.get(&std::ptr::from_ref(block)).copied(),
+            external: external_of(block, self.environment, self.companions)?,
         };
         record::write(&mut self.out, class, id, block, &context)?;
 
@@ -211,7 +251,14 @@ impl Walk<'_> {
         if children.is_empty() {
             return Ok(());
         }
-        children.sort_by_key(|c| class_of(c).is_windowless());
+        let mut drawn = HashSet::new();
+        for child in &children {
+            let external = external_of(child, self.environment, self.companions)?;
+            if external.map_or_else(|| class_of(child).is_windowless(), |e| e.windowless) {
+                drawn.insert(std::ptr::from_ref(*child));
+            }
+        }
+        children.sort_by_key(|c| drawn.contains(&std::ptr::from_ref(*c)));
 
         let inner = if class.own_scale {
             self.scale_of(block)?
@@ -242,7 +289,8 @@ impl Walk<'_> {
         let mut controls = Vec::new();
         for child in root.children.iter().filter(|c| !is_menu(c)) {
             let class = class_of(child);
-            if !class.knows("Align") {
+            let external = external_of(child, self.environment, self.companions)?;
+            if !external.map_or_else(|| class.knows("Align"), |e| e.has("Align")) {
                 continue;
             }
             let context = Context {
@@ -254,6 +302,7 @@ impl Walk<'_> {
                 has_submenu: false,
                 aligned: None,
                 tab_index: None,
+                external,
             };
             let twips = record::place(class, child, &context)?;
             controls.extend(window::aligned(
@@ -294,6 +343,7 @@ impl Walk<'_> {
                 has_submenu: !below.is_empty(),
                 aligned: None,
                 tab_index: None,
+                external: None,
             };
             let id = self.id(menu);
             record::write(&mut self.out, class_of(menu), id, menu, &context)?;

@@ -7,8 +7,9 @@
 //!   its built-in class) and the length of what follows;
 //! * the record of the object and, between markers, those of its controls, then its menus.
 //!
-//! Controls of other libraries, user controls of the project and a few property values are not
-//! written yet; asking for one panics with what is missing.
+//! A control of another library or of the project saves itself; what it says is taken from
+//! the [`Environment`]. A few property values are not written yet; asking for one panics with
+//! what is missing.
 
 pub mod class;
 mod record;
@@ -28,8 +29,8 @@ use class::Syntax;
 use vb6_formats::frx::FrxError;
 
 pub use scale::{
-    Axis, ClientArea, Environment, FormWindow, InstalledFont, ListWindow, PictureSize, Scale,
-    ScrollBarMetrics,
+    Axis, ClientArea, Environment, ExternalControl, FormWindow, InstalledFont, ListWindow,
+    Persistence, PictureSize, Scale, ScrollBarMetrics,
 };
 pub use value::Companions;
 
@@ -80,6 +81,15 @@ pub enum FormError {
     MissingPictureSize {
         control: String,
     },
+    /// The environment does not describe this control of another library or of the
+    /// project.
+    MissingExternalControl {
+        control: String,
+    },
+    /// The control offers no way to save itself, and a program cannot be made with it.
+    NotPersistable {
+        control: String,
+    },
     MissingCompanion(String),
     Companion(FrxError),
     /// Text with a character the code page does not have.
@@ -124,6 +134,10 @@ impl fmt::Display for FormError {
             FormError::MissingPictureSize { control } => {
                 write!(f, "the picture size of {control} is not given")
             }
+            FormError::MissingExternalControl { control } => {
+                write!(f, "the control {control} is not described")
+            }
+            FormError::NotPersistable { control } => write!(f, "{control} cannot be saved"),
             FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
             FormError::Companion(e) => write!(f, "companion file: {e}"),
             FormError::Unmappable(text) => write!(f, "not representable in the code page: {text}"),

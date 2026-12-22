@@ -32,6 +32,95 @@ pub struct Environment {
     /// The windows of the forms whose designer section gives no client area with a
     /// width and a height.
     pub form_windows: Vec<FormWindow>,
+    /// The controls of other libraries and the user controls of the project: what only
+    /// the control itself and its registration can tell.
+    pub external_controls: Vec<ExternalControl>,
+}
+
+/// A control of another library or of the project: what its component is, and what
+/// it saves once it has been loaded with the lines of its designer section.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalControl {
+    pub control: String,
+    /// The place in a control array.
+    pub index: Option<i16>,
+    /// The library and class name, as the component spells them.
+    pub class_name: String,
+    /// The `OLEMISC` status bits the class registers for its content.
+    pub misc_status: u32,
+    /// Whether the class implements the interface that makes link conversations
+    /// (`LinkMode`, `LinkTopic`) available.
+    pub link_capable: bool,
+    /// Whether the default interface has a property marked as its default bound one
+    /// that is not itself a data source.
+    pub default_bound: bool,
+    /// Whether the default interface has any property that data can be bound to: a
+    /// bindable or default bound one (a bindable font does not count), or a data
+    /// source.
+    pub bindable: bool,
+    /// Whether it has no window of its own.
+    pub windowless: bool,
+    pub persistence: Persistence,
+    /// What the control writes through the best of those interfaces.
+    pub state: Vec<u8>,
+}
+
+const INVISIBLE_AT_RUNTIME: u32 = 0x400;
+const ACTS_LIKE_BUTTON: u32 = 0x1000;
+const ACTS_LIKE_LABEL: u32 = 0x2000;
+const NO_UI_ACTIVATE: u32 = 0x4000;
+const ALIGNABLE: u32 = 0x8000;
+
+impl ExternalControl {
+    /// The status bits as the container takes them: a control that is invisible at
+    /// run time cannot be activated, aligned or act as a button or label, and one
+    /// that acts as a label cannot be activated or act as a button.
+    fn status(&self) -> u32 {
+        let mut status = self.misc_status;
+        if status & INVISIBLE_AT_RUNTIME != 0 {
+            status &= !(ACTS_LIKE_BUTTON | ACTS_LIKE_LABEL | ALIGNABLE);
+            status |= NO_UI_ACTIVATE;
+        }
+        if status & ACTS_LIKE_LABEL != 0 {
+            status &= !ACTS_LIKE_BUTTON;
+            status |= NO_UI_ACTIVATE;
+        }
+        status
+    }
+
+    /// Whether the container gives the control this property. `Left` stands for the
+    /// placed rectangle, `IconLeft` and `IconTop` for the place of a control that is
+    /// invisible at run time.
+    pub fn has(&self, property: &str) -> bool {
+        let status = self.status();
+        let set = |bit| status & bit != 0;
+        match property.to_ascii_lowercase().as_str() {
+            "index" | "tag" | "oleobjectblob" | "bindings" => true,
+            "left" | "visible" | "dragmode" | "dragicon" | "tooltiptext" | "whatsthishelpid" => {
+                !set(INVISIBLE_AT_RUNTIME)
+            }
+            "iconleft" | "icontop" => set(INVISIBLE_AT_RUNTIME),
+            "align" | "negotiate" => set(ALIGNABLE),
+            "tabstop" | "helpcontextid" | "causesvalidation" => !set(NO_UI_ACTIVATE),
+            "tabindex" => !set(NO_UI_ACTIVATE) || set(ACTS_LIKE_LABEL),
+            "default" | "cancel" => set(ACTS_LIKE_BUTTON),
+            "linktimeout" | "linktopic" | "linkitem" | "linkmode" => self.link_capable,
+            "dataformat" | "datamember" | "datafield" | "datasource" => self.default_bound,
+            "databindings" => self.default_bound || self.bindable,
+            _ => false,
+        }
+    }
+}
+
+/// The ways a control can save itself.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Persistence {
+    /// `IPersistStreamInit`.
+    pub stream_init: bool,
+    /// `IPersistStream`.
+    pub stream: bool,
+    /// `IPersistPropertyBag`.
+    pub property_bag: bool,
 }
 
 /// The client area that the window of a form reports, in pixels, when the form was not
