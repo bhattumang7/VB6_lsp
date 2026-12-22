@@ -15,7 +15,7 @@ use std::collections::HashMap;
 
 use vb6_sema::sema::{
     BoundModule, BoundProc, BoundVar, BuiltinCall, ExternalClass, RtcArg, UnaryIntrinsic, VbaType,
-    NameResolution,
+    NameResolution, CompareMode,
 };
 use vb6_syntax::frontend::ast::{ExprArena, ExprNode, AstLit, BinOpKind, UnOpKind, DoKind, ExitKind, FileIoKind, LabelRef, OnErrorKind, ResumeTarget};
 use vb6_syntax::support::arena::NodeId;
@@ -35,11 +35,13 @@ mod file_io;
 mod frame;
 mod intrinsics;
 mod objects;
+mod project;
 mod stmt;
 
 use decl::*;
 use stmt::*;
 pub use data::{ModuleData, ModuleVariable, StaticData, StaticVariable};
+use project::{names_procedure, Home};
 pub use frame::{FrameInfo, FrameVariable, LineLabel, ProcedureFrame};
 
 /// Errors that can arise while lowering a proc.
@@ -210,6 +212,40 @@ pub fn lower_module(
     lower_module_with_classes(module, expr_arena, module_desc, &empty)
 }
 
+/// Like [`lower_module`] for module `index` of a project, bound with
+/// `bind_in_project`, so that calls and variables of the other modules can be
+/// lowered. `standard_modules` has an entry for every module, at the index the
+/// binding knows it by: the bound module for a standard module (the one being
+/// lowered included), `None` for any other kind.
+pub fn lower_module_in_project(
+    standard_modules: &[Option<&BoundModule>],
+    index: usize,
+    expr_arena: &ExprArena,
+    module_desc: u16,
+) -> Result<ModuleCode, LowerError> {
+    let module = standard_modules
+        .get(index)
+        .copied()
+        .flatten()
+        .ok_or(LowerError::ProcIndexOutOfRange)?;
+    let place = Place { project: standard_modules, module_index: Some(index), module_desc };
+    lower_all(module, expr_arena, place)
+}
+
+/// The project around the module being lowered.
+#[derive(Clone, Copy)]
+struct Place<'m> {
+    project: &'m [Option<&'m BoundModule>],
+    module_index: Option<usize>,
+    module_desc: u16,
+}
+
+impl Place<'_> {
+    fn alone(module_desc: u16) -> Self {
+        Place { project: &[], module_index: None, module_desc }
+    }
+}
+
 /// Like [`lower_module`], but with the known-external-classes table (`Dim o As
 /// New ClassName` / `o.Field`) needed to lower a class instance's frame slot
 /// and member access — see [`bind_with_classes`](vb6_sema::sema::bind_with_classes)
@@ -220,6 +256,14 @@ pub fn lower_module_with_classes(
     expr_arena: &ExprArena,
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
+) -> Result<ModuleCode, LowerError> {
+    lower_all(module, expr_arena, Place::alone(module_desc))
+}
+
+fn lower_all(
+    module: &BoundModule,
+    expr_arena: &ExprArena,
+    place: Place,
 ) -> Result<ModuleCode, LowerError> {
     let mut table = ConstantTable::default();
     let data = data::module_data(module)?;
@@ -236,7 +280,7 @@ pub fn lower_module_with_classes(
             frames.push(ProcedureFrame::External);
             continue;
         }
-        let body = lower_body(module, idx, expr_arena, module_desc, static_block)?;
+        let body = lower_body(module, idx, expr_arena, place, static_block)?;
         static_block = body.static_block;
         statics.extend(body.statics);
         frames.push(body.frame);
@@ -268,7 +312,8 @@ pub fn lower_proc_with_classes(
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<Vec<u8>, LowerError> {
-    let body = lower_body(module, proc_idx, expr_arena, module_desc, DataBlock::default())?;
+    let body =
+        lower_body(module, proc_idx, expr_arena, Place::alone(module_desc), DataBlock::default())?;
     Ok(ConstantTable::default().number(body.code).0)
 }
 
@@ -287,13 +332,13 @@ struct LoweredBody {
 /// positive offsets from +12 upward. Each `For` loop needs two hidden Long
 /// slots below the user locals, found by scanning the body first.
 ///
-/// `module_desc` is the compiled module-object descriptor word — `0x0008` for
-/// the primary module in a single-module project.
-fn lower_body(
-    module: &BoundModule,
+/// `place.module_desc` is the compiled module-object descriptor word — `0x0008`
+/// for the primary module in a single-module project.
+fn lower_body<'m>(
+    module: &'m BoundModule,
     proc_idx: usize,
     expr_arena: &ExprArena,
-    module_desc: u16,
+    place: Place<'m>,
     static_block: DataBlock,
 ) -> Result<LoweredBody, LowerError> {
     let proc = module.procs.get(proc_idx).ok_or(LowerError::ProcIndexOutOfRange)?;
@@ -409,7 +454,9 @@ fn lower_body(
         numeric_labels: RefCell::new(Vec::new()),
         wide_operands: RefCell::new(Vec::new()),
         exit_stack: RefCell::new(Vec::new()),
-        module_desc,
+        module_desc: place.module_desc,
+        project: place.project,
+        module_index: place.module_index,
         static_offsets,
         line_tracking: proc_needs_line_tracking(NodeId(proc.body), expr_arena),
         line_markers: RefCell::new(Vec::new()),
@@ -657,6 +704,10 @@ fn layout_user_defined_local(
 
 struct LowerCtx<'m> {
     module: &'m BoundModule,
+    /// The project's standard modules by index; empty for a module lowered
+    /// alone.
+    project: &'m [Option<&'m BoundModule>],
+    module_index: Option<usize>,
     proc: &'m BoundProc,
     local_slots: Vec<LocalVar>,
     /// A `Type...End Type`-typed local's UDT binding, parallel to
@@ -741,6 +792,28 @@ struct LowerCtx<'m> {
 }
 
 impl<'m> LowerCtx<'m> {
+    /// Whether the module's `Option Compare` has strings and Variants compared
+    /// as text.
+    fn compares_text(&self) -> bool {
+        self.module.option_compare != CompareMode::Binary
+    }
+
+    /// Allocate a comparison of `lhs` with `rhs`, the operands being of the
+    /// same type.
+    fn alloc_comparison(
+        &self,
+        arena: &mut NodeArena,
+        opcode: u16,
+        type_tag: u16,
+        lhs: NodeRef,
+        rhs: NodeRef,
+    ) -> NodeRef {
+        let node = NodeArena::node(opcode, type_tag, lhs.0, rhs.0, 0, 0);
+        let operands = arena.get(lhs).type_tag();
+        let text = self.compares_text() && matches!(operands, 0xf | 0x10);
+        arena.alloc(if text { NodeArena::text_comparison(node) } else { node })
+    }
+
     fn local_type(&self, idx: usize) -> &VbaType {
         &self.proc.locals[idx].vba_type
     }
@@ -758,9 +831,6 @@ impl<'m> LowerCtx<'m> {
         self.global_offsets[idx].ok_or(LowerError::Unresolved)
     }
 
-    fn global_type(&self, idx: usize) -> &VbaType {
-        &self.module.module_vars[idx].vba_type
-    }
     /// The frame offset of a class-member scratch region's FIRST slot for
     /// the given frame type-context — see `class_member_bases`. Every call
     /// site that reaches this has already had its own need for this exact

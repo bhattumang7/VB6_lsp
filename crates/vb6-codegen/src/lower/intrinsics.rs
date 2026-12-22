@@ -17,17 +17,17 @@ pub(super) fn lower_call(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerError> {
-    let proc_idx = match ctx.module.resolutions.get(&callee_id.0) {
-        Some(NameResolution::Proc(pi)) => *pi,
-        _ => return Err(LowerError::UnsupportedNode),
-    };
-    // A `Declare`d external DLL function resolves to `NameResolution::Proc`
-    // exactly like an ordinary same-module Sub/Function (both are collected
-    // into `module.procs` — see `collect_top_decl`'s `DeclareDecl` arm), but
-    // its calling convention differs and is not implemented.
+    let (proc, callee) = ctx
+        .module
+        .resolutions
+        .get(&callee_id.0)
+        .and_then(|resolution| ctx.procedure(resolution))
+        .ok_or(LowerError::UnsupportedNode)?;
+    // A `Declare`d external DLL function is collected with the module's
+    // procedures, but its calling convention differs and is not implemented.
     // `body == u32::MAX` is the "no body" sentinel `collect_top_decl` uses to
     // mark a Declare.
-    if ctx.module.procs[proc_idx].body == u32::MAX {
+    if proc.body == u32::MAX || proc.params.iter().any(|p| p.flags.param_array) {
         return Err(LowerError::UnsupportedNode);
     }
     let args = call_arg_list(expr_arena, args_id);
@@ -38,28 +38,28 @@ pub(super) fn lower_call(
     // something this lowering pass alone can close. Gate any call whose
     // argument count doesn't match the parameter count rather than emit a
     // short argument list.
-    if args.len() != ctx.module.procs[proc_idx].params.len() {
+    if args.len() != proc.params.len() {
         return Err(LowerError::UnsupportedNode);
     }
     let has_owned_arg = args
         .iter()
         .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RtcString { .. })));
     if has_owned_arg {
-        return lower_call_owned_string_arg(ctx, proc_idx, &args, is_function, expr_arena, out);
+        return lower_call_owned_string_arg(ctx, proc, callee, &args, is_function, expr_arena, out);
     }
     // Build each argument's push bytes (matched to its parameter by position),
     // then emit them right-to-left — VB6 pushes arguments in reverse order.
     let mut arg_bytes: u16 = 0;
     let mut pushes: Vec<Code> = Vec::with_capacity(args.len());
     for (i, &arg) in args.iter().enumerate() {
-        let (buf, size) = build_call_arg(ctx, proc_idx, i, arg, expr_arena)?;
+        let (buf, size) = build_call_arg(ctx, proc, i, arg, expr_arena)?;
         arg_bytes += size;
         pushes.push(buf);
     }
     for buf in pushes.iter().rev() {
         out.append(buf);
     }
-    emit_intra_module_call_op(if is_function { 0x5e } else { 0x0a }, proc_idx, arg_bytes, out);
+    emit_call_op(if is_function { 0x5e } else { 0x0a }, callee, arg_bytes, out);
     Ok(())
 }
 
@@ -71,11 +71,11 @@ fn call_arg_list(expr_arena: &ExprArena, args_id: NodeId) -> Vec<NodeId> {
     }
 }
 
-/// Emit an intra-module call opcode with its `<constant-index><arg-bytes>`
-/// operands.
-fn emit_intra_module_call_op(opcode: u8, proc_idx: usize, arg_bytes: u16, out: &mut Code) {
+/// Emit a call of a standard module's procedure with its
+/// `<constant-index><arg-bytes>` operands.
+fn emit_call_op(opcode: u8, callee: Constant, arg_bytes: u16, out: &mut Code) {
     out.push(opcode);
-    out.push_constant(Constant::Procedure(proc_idx));
+    out.push_constant(callee);
     out.extend_from_slice(&arg_bytes.to_le_bytes());
 }
 
@@ -101,7 +101,8 @@ fn emit_coerced_expr_bytes(
 /// temp (0x35). Only the single-argument Sub-call form is handled.
 fn lower_call_owned_string_arg(
     ctx: &LowerCtx,
-    proc_idx: usize,
+    proc: &BoundProc,
+    callee: Constant,
     args: &[NodeId],
     is_function: bool,
     expr_arena: &ExprArena,
@@ -110,7 +111,7 @@ fn lower_call_owned_string_arg(
     if args.len() != 1 || is_function {
         return Err(LowerError::UnsupportedNode);
     }
-    let param = &ctx.module.procs[proc_idx].params[0];
+    let param = &proc.params[0];
     if !param.flags.by_val || !matches!(param.vba_type, VbaType::String) {
         return Err(LowerError::UnsupportedNode);
     }
@@ -120,7 +121,7 @@ fn lower_call_owned_string_arg(
     let copy_temp = alloc_owned_copy_temp(ctx);
     out.extend_from_slice(&[0xfd, 0xfe]);
     out.extend_from_slice(&copy_temp.to_le_bytes());
-    emit_intra_module_call_op(0x0a, proc_idx, 4, out);
+    emit_call_op(0x0a, callee, 4, out);
     out.push(0x2f);
     out.extend_from_slice(&copy_temp.to_le_bytes());
     emit_variant_temp_free(out, &free);
@@ -131,12 +132,12 @@ fn lower_call_owned_string_arg(
 /// argument bytes it contributes (a ByRef argument pushes a 4-byte pointer).
 fn build_call_arg(
     ctx: &LowerCtx,
-    proc_idx: usize,
+    proc: &BoundProc,
     i: usize,
     arg: NodeId,
     expr_arena: &ExprArena,
 ) -> Result<(Code, u16), LowerError> {
-    let param = ctx.module.procs[proc_idx].params.get(i);
+    let param = proc.params.get(i);
     let by_ref = param.map(|p| !p.flags.by_val).unwrap_or(false);
     if by_ref {
         // ByRef: push the argument variable's address.
@@ -1002,7 +1003,8 @@ pub(super) fn lower_owned_compare(
         }
     }
     let cmp_temp = alloc_string_rtc_temp(ctx);
-    out.extend_from_slice(&[0xfb, cmp]);
+    // The text form of a comparison follows the binary one by two.
+    out.extend_from_slice(&[0xfb, if ctx.compares_text() { cmp + 2 } else { cmp }]);
     out.extend_from_slice(&cmp_temp.to_le_bytes());
     out.push(0x55);
     target.emit_store(ctx, 1, out);

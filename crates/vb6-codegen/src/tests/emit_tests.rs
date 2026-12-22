@@ -2681,3 +2681,48 @@ fn binary_op_setup_0x69_kind9_emits() {
 // value-emitter kind-9 path. (nOp 5 takes the early finalize; nOp 1-4 finalize
 // via the expression-op finalize is not implemented.)
 const BINOP_0X69_BYTES: &[u8] = &[0x6c, 0xf8, 0xff, 0x6c, 0xf4, 0xff, 0xa8, 0x07, 0x00];
+
+/// `lhs op rhs` on two Variant frame loads, comparing text when `text`.
+fn variant_comparison_bytes(op: u16, text: bool) -> Vec<u8> {
+    let mut a = NodeArena::new();
+    let lhs = var_load_typed(&mut a, 0xf, 2, -8);
+    let rhs = var_load_typed(&mut a, 0xf, 2, -12);
+    let node = NodeArena::node(op, 0, lhs.0, rhs.0, 0, 0);
+    let node = a.alloc(if text { NodeArena::text_comparison(node) } else { node });
+    emit(&a, node)
+}
+
+#[test]
+fn a_variant_comparison_of_text_uses_the_text_opcode() {
+    for (op, binary) in
+        [(0x26, 0x2f), (0x27, 0x3c), (0x28, 0x49), (0x29, 0x56), (0x2a, 0x63), (0x2b, 0x70), (0x25, 0x7d)]
+    {
+        let plain = variant_comparison_bytes(op, false);
+        let text = variant_comparison_bytes(op, true);
+        let loads = plain.len() - 2;
+        assert_eq!(plain[loads..], [0xfb, binary], "{op:x}");
+        assert_eq!(text, cat(&[&plain[..loads], &[0xfb, binary + 2]]), "{op:x}");
+    }
+}
+
+#[test]
+fn a_range_test_follows_the_operand_type_and_the_mode() {
+    for (tag, text, second) in [
+        (5, false, 0x84),
+        (6, false, 0x85),
+        (8, false, 0x86),
+        (0xa, false, 0x87),
+        (0xb, false, 0x88),
+        (0xc, false, 0x88),
+        (0xd, false, 0x89),
+        (0xf, false, 0x8a),
+        (0x10, false, 0x8b),
+        (0xf, true, 0x8c),
+        (0x10, true, 0x8d),
+    ] {
+        let arena = NodeArena::new();
+        let mut emitter = Emitter::new(&arena);
+        emitter.emit_range_test(tag, text);
+        assert_eq!(emitter.into_bytes(), [0xfb, second], "{tag:x} {text}");
+    }
+}

@@ -116,6 +116,9 @@ pub struct NodeArena {
     constants: Vec<Constant>,
 }
 
+/// The flag in word[1] of a comparison node that compares text.
+const TEXT_COMPARISON: u32 = 0x8000;
+
 impl NodeArena {
     pub fn new() -> Self {
         // nodes[0] is the null sentinel; never returned by alloc.
@@ -182,5 +185,11 @@ impl NodeArena {
         n.w[6] = w6;
         n.w[7] = w7;
         n
+    }
+
+    /// Mark a comparison node as comparing text: letter case is ignored.
+    pub fn text_comparison(mut node: RawNode) -> RawNode {
+        node.w[1] |= TEXT_COMPARISON;
+        node
     }
 }

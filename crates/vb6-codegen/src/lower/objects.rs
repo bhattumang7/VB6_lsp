@@ -123,8 +123,10 @@ fn lower_object_variable(
             (ctx.local_type(*local_idx), !local.is_static && !local.is_new)
         }
         NameResolution::Param { param_idx, .. } => (ctx.param_type(*param_idx), false),
-        NameResolution::ModuleVar(idx) => (ctx.global_type(*idx), false),
-        _ => return Err(LowerError::UnsupportedNode),
+        other => match ctx.module_variable(other) {
+            Some((var, _)) => (&var.vba_type, false),
+            None => return Err(LowerError::UnsupportedNode),
+        },
     };
     match ty {
         VbaType::Object => {

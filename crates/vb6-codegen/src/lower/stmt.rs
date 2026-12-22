@@ -180,6 +180,10 @@ pub(super) fn lower_stmt(
         ExprNode::NameRef { .. } if resolves_to_proc(ctx, node_id) => {
             lower_call(ctx, node_id, node_id, false, expr_arena, out)
         }
+        // `Module.Foo` with no arguments.
+        ExprNode::MemberAccess { .. } if resolves_to_proc(ctx, node_id) => {
+            lower_call(ctx, node_id, node_id, false, expr_arena, out)
+        }
         // A class-member `Sub`/`Function` called as a bare statement with NO
         // arguments and no parens: `o.Ping` (result discarded) — the parser
         // returns the bare `MemberAccess` node directly for this shape
@@ -246,9 +250,9 @@ fn push_label_patch(ctx: &LowerCtx, out: &mut Code, target: LabelRef) {
     ctx.goto_patches.borrow_mut().push((target, patch));
 }
 
-/// Whether `id` was resolved to an intra-module procedure.
+/// Whether `id` was resolved to a procedure of a module.
 fn resolves_to_proc(ctx: &LowerCtx, id: NodeId) -> bool {
-    matches!(ctx.module.resolutions.get(&id.0), Some(NameResolution::Proc(_)))
+    names_procedure(ctx.module.resolutions.get(&id.0))
 }
 
 /// The base of `id` when it is a member access whose base is a class object.
@@ -934,7 +938,7 @@ pub(super) fn lower_for(
 
 /// Emit one `Case` clause's comparison against the subject temp, producing a
 /// boolean on the stack: a bare value uses `=`; `lo To hi` uses the range test
-/// (0xfb 0x86); `Is <op> <expr>` uses that operator's comparison.
+/// of the subject's type; `Is <op> <expr>` uses that operator's comparison.
 pub(super) fn emit_clause_test(
     ctx: &LowerCtx,
     clause_id: NodeId,
@@ -953,22 +957,20 @@ pub(super) fn emit_clause_test(
             em.emit_expr(temp_load, 0);
             em.emit_expr(lo_r, 0);
             em.emit_expr(hi_r, 0);
-            let mut bytes = em.into_code();
-            bytes.push(0xfb); // range-test opcode (value-emitter index 0x86)
-            bytes.push(0x86);
-            Ok(bytes)
+            em.emit_range_test(subj_tag, ctx.compares_text() && matches!(subj_tag, 0xf | 0x10));
+            Ok(em.into_code())
         }
         ExprNode::CaseIs { op, rhs } => {
             let rhs_r = lower_expr_coerced(ctx, *rhs, expr_arena, &mut arena, Some(subj_tag))?;
             let opcode = binop_node_opcode(*op).ok_or(LowerError::UnsupportedNode)?;
-            let cmp = arena.alloc(NodeArena::node(opcode, 0, temp_load.0, rhs_r.0, 0, 0));
+            let cmp = ctx.alloc_comparison(&mut arena, opcode, 0, temp_load, rhs_r);
             let mut em = Emitter::new(&arena);
             em.emit_expr(cmp, 0);
             Ok(em.into_code())
         }
         _ => {
             let v = lower_expr_coerced(ctx, clause_id, expr_arena, &mut arena, Some(subj_tag))?;
-            let eq = arena.alloc(NodeArena::node(0x26, 0, temp_load.0, v.0, 0, 0));
+            let eq = ctx.alloc_comparison(&mut arena, 0x26, 0, temp_load, v);
             let mut em = Emitter::new(&arena);
             em.emit_expr(eq, 0);
             Ok(em.into_code())
