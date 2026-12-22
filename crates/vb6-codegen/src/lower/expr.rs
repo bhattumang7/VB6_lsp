@@ -243,8 +243,8 @@ fn recorded_type_tag(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
 
 /// Type-conversion intrinsic → explicit-conversion node (0x7c): convert the
 /// single argument to the target type, so it composes inside any expression.
-/// Sources and destinations outside the supported scalar set (Byte,
-/// Boolean/Date/Variant) are gated.
+/// A constant that changes type where it stands, or already has the type, needs
+/// no node.
 fn lower_convert_operand(
     ctx: &LowerCtx,
     target: &VbaType,
@@ -253,17 +253,74 @@ fn lower_convert_operand(
     arena: &mut NodeArena,
 ) -> Result<NodeRef, LowerErrorKind> {
     let dest = vba_type_to_node_tag(target).ok_or(LowerErrorKind::UnsupportedType)?;
-    let src = recorded_type_tag(ctx, arg).ok_or(LowerErrorKind::UnsupportedType)?;
+    let source_type = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::UnsupportedType)?;
+    let src = vba_type_to_node_tag(source_type).ok_or(LowerErrorKind::UnsupportedType)?;
+    let source = conversion_tag(source_type).ok_or(LowerErrorKind::UnsupportedType)?;
+    let target = conversion_tag(target).ok_or(LowerErrorKind::UnsupportedType)?;
+    let arg_root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
+    if let Some(folded) = fold_conversion(source, arg_root, target, arena)? {
+        return Ok(folded);
+    }
     // A `Boolean` becomes "True" or "False", which this node does not produce.
-    if dest == 0x10 && matches!(ctx.module.types.get(&arg.0), Some(VbaType::Boolean)) {
+    if dest == 0x10 && matches!(source_type, VbaType::Boolean) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     const OK: &[u16] = &[6, 8, 0xa, 0xb, 0xd, 0x10];
     if !OK.contains(&dest) || !matches!(src, 6 | 8 | 0xa | 0xb | 0xd) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let arg_root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
+    // A computed `Single` is rounded by `CSng`, which is not produced here.
+    let stored = matches!(arena.get(arg_root).opcode(), 1..=3)
+        || matches!(expr_arena.get(unparenthesized(arg, expr_arena)), ExprNode::NameRef { .. });
+    if src == 0xa && dest == 0xa && !stored {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     Ok(arena.alloc(NodeArena::node(0x7c, dest, arg_root.0, 0, 0, 0)))
+}
+
+fn unparenthesized(mut id: NodeId, expr_arena: &ExprArena) -> NodeId {
+    while let ExprNode::Paren { inner } = expr_arena.get(id) {
+        id = *inner;
+    }
+    id
+}
+
+/// The result of a conversion function on a constant that needs no instruction:
+/// the constant itself if it already has the type (a `Double` is converted even
+/// so), or the constant in its new type.
+fn fold_conversion(
+    source: u16,
+    root: NodeRef,
+    target: u16,
+    arena: &mut NodeArena,
+) -> Result<Option<NodeRef>, LowerErrorKind> {
+    const BOOLEAN: u16 = 3;
+    const BYTE: u16 = 5;
+    const INTEGER: u16 = 6;
+    const LONG: u16 = 8;
+    const SINGLE: u16 = 10;
+    const DOUBLE: u16 = 11;
+    const DATE: u16 = 12;
+    const CURRENCY: u16 = 13;
+    let raw = *arena.get(root);
+    match (raw.opcode(), source, target) {
+        (1, BOOLEAN, BOOLEAN)
+        | (1, BYTE, BYTE)
+        | (1, INTEGER, INTEGER)
+        | (1, LONG, LONG)
+        | (2, CURRENCY, CURRENCY)
+        | (3, SINGLE, SINGLE)
+        | (3, DATE, DATE) => Ok(Some(root)),
+        // `True` is the `Byte` 255.
+        (1, BOOLEAN, BYTE) => {
+            Ok(Some(arena.alloc(NodeArena::node(1, BYTE, raw.w[4] & 0xff, 0, 0, 0))))
+        }
+        (1, BOOLEAN, INTEGER) => Ok(Some(root)),
+        (1, INTEGER, LONG) | (1, BYTE | INTEGER | LONG, BOOLEAN) | (3, DATE, DOUBLE) => {
+            convert(source, root, target, arena).map(Some)
+        }
+        _ => Ok(None),
+    }
 }
 
 /// Dedicated-opcode unary intrinsic → node 0x7d (kind in w[5]); the opcode is

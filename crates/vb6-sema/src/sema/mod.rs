@@ -4,6 +4,7 @@
 
 pub mod binder;
 pub mod builtins;
+mod constants;
 pub mod operators;
 pub mod project;
 pub mod symbol;

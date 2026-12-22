@@ -109,8 +109,46 @@ fn a_constant_without_a_type_has_the_type_of_its_value() {
 fn what_cannot_be_computed_or_converted_is_refused() {
     let smallest = "Dim l As Long\nl = &H80000000 Mod &HFFFFFFFF";
     refused(smallest, LowerErrorKind::UnsupportedNode);
-    refused("Dim i As Integer\nConst k As Integer = 1.5\ni = k", LowerErrorKind::UnsupportedType);
-    refused("Dim s As String\nConst k As String = 5\ns = k", LowerErrorKind::UnsupportedType);
     refused("Dim o As Object\nDim l As Long\nl = -o", LowerErrorKind::UnsupportedType);
     refused("Dim o As Object\nDim l As Long\nl = Abs(o)", LowerErrorKind::UnsupportedNode);
+}
+
+#[test]
+fn a_conversion_function_changes_the_type_of_some_constants_in_place() {
+    check("Dim l As Long\nl = CLng(5)", "f5 05 00 00 00 71 78 ff 14");
+    check("Dim l As Long\nl = CLng((-5))", "f5 fb ff ff ff 71 78 ff 14");
+    check("Dim i As Integer\ni = CInt(5)", "f4 05 70 7a ff 14");
+    check("Dim i As Integer\ni = CInt(True)", "f4 ff 70 7a ff 14");
+    // The result is a constant still, which the assignment widens in place.
+    check("Dim l As Long\nl = CInt(5)", "f5 05 00 00 00 71 78 ff 14");
+    check("Dim y As Byte\ny = CByte(True)", "f3 ff 00 fc f0 7a ff 14");
+}
+
+#[test]
+fn a_conversion_function_converts_other_constants_when_the_code_runs() {
+    check("Dim i As Integer\ni = CInt(100000)", "f5 a0 86 01 00 e4 70 7a ff 14");
+}
+
+#[test]
+fn a_constant_given_by_an_expression_is_its_value() {
+    check("Const k = 1 + 2\nDim i As Integer\ni = k", "f4 03 70 7a ff 14");
+    check("Const a = 100\nConst k = a * 2 + 1\nDim i As Integer\ni = k", "f3 c9 00 70 7a ff 14");
+    check("Const k As Long = 2.5\nDim l As Long\nl = k", "f5 02 00 00 00 71 78 ff 14");
+    check("Const k = 10 / 4\nDim x As Double\nx = k", "fa 00 00 00 00 00 00 04 40 74 74 ff 14");
+    check("Const k = 1 < 2\nDim b As Boolean\nb = k", "f4 ff 70 7a ff 14");
+}
+
+#[test]
+fn a_constant_whose_text_depends_on_the_locale_is_refused() {
+    refused("Const k = \"a\" & 1.5\nDim s As String\ns = k", LowerErrorKind::UnsupportedType);
+    refused("Const k = \"2\" * 3\nDim i As Integer\ni = k", LowerErrorKind::UnsupportedType);
+}
+
+#[test]
+fn a_typed_constant_is_converted_to_its_type() {
+    // Halves round to even.
+    check("Dim i As Integer\nConst k As Integer = 1.5\ni = k", "f4 02 70 7a ff 14");
+    let code = |body: &str| lower(&format!("Sub S()\n{body}\nEnd Sub\n")).module().procs[0].code.to_vec();
+    assert_eq!(code("Dim s As String\nConst k As String = 5\ns = k"), code("Dim s As String\ns = \"5\""));
+    assert_eq!(code("Dim s As String\nConst k = \"a\" & 1 & \"b\"\ns = k"), code("Dim s As String\ns = \"a1b\""));
 }

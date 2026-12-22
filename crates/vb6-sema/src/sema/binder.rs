@@ -84,6 +84,7 @@ use crate::frontend::ast::{ExprArena, ExprNode, FileIoKind, NodeId, NodeSpans, P
 use crate::frontend::diagnostics::Diagnostics;
 use crate::frontend::scanner::ScannerContext;
 use crate::sema::builtins::is_builtin;
+use crate::sema::constants::{Constant, Constants};
 use crate::sema::project::{
     Access, Arity, MemberHit, MemberLookup, MemberStatus, ProjectScope, Qualifier, SemType,
 };
@@ -851,17 +852,19 @@ impl<'a> Binder<'a> {
         let (is_const, is_new, with_events, bounds, type_node, init) =
             (*is_const, *is_new, *with_events, *bounds, *type_node, *init);
         let shape = self.declared_shape(type_node, bounds);
-        let const_value = if is_const { init.and_then(|i| self.eval_const_i64(i)) } else { None };
-        let const_lit = if is_const && const_value.is_none() {
-            init.and_then(|i| self.eval_const_lit(i))
-        } else {
-            None
+        let declared = type_node.map(|_| self.extract_type(type_node));
+        let constant = match init {
+            Some(value) if is_const => self.constant(&[], value, declared.as_ref()),
+            _ => Default::default(),
         };
+        let const_value = constant.number;
+        let const_lit = constant.literal;
         let var = BoundVar {
             sym_id,
-            vba_type: match init {
-                Some(value) if is_const && type_node.is_none() => self.const_type(value),
-                _ => self.extract_type(type_node),
+            vba_type: match constant.vba_type {
+                Some(ty) => ty,
+                None if is_const && type_node.is_none() => VbaType::Variant,
+                None => self.extract_type(type_node),
             },
             is_const,
             const_value,
@@ -1019,38 +1022,18 @@ impl<'a> Binder<'a> {
         }
     }
 
-    /// The type of a constant declared without one: that of its value. A value
-    /// that is not a literal, possibly negated, gives `Variant`.
-    fn const_type(&self, id: NodeId) -> VbaType {
-        use crate::frontend::ast::AstLit;
-        match self.arena.get(id) {
-            ExprNode::Literal { lit } => match lit {
-                AstLit::Int(_) => VbaType::Integer,
-                AstLit::Long(_) => VbaType::Long,
-                AstLit::Single(_) => VbaType::Single,
-                AstLit::Double(_) => VbaType::Double,
-                AstLit::Currency(_) => VbaType::Currency,
-                AstLit::Str(_) => VbaType::String,
-                AstLit::Date(_) => VbaType::Date,
-                AstLit::Bool(_) => VbaType::Boolean,
-                AstLit::Empty | AstLit::Null => VbaType::Variant,
-            },
-            ExprNode::UnOp { op: crate::frontend::ast::UnOpKind::Neg, operand } => {
-                self.const_type(*operand)
-            }
-            ExprNode::Paren { inner } => self.const_type(*inner),
-            _ => VbaType::Variant,
-        }
-    }
-
-    /// Resolve a const initializer that is a (parenthesised) literal to that
-    /// literal, for non-integer constant folding by the code generator.
-    fn eval_const_lit(&self, id: NodeId) -> Option<crate::frontend::ast::AstLit> {
-        match self.arena.get(id) {
-            ExprNode::Literal { lit } => Some(lit.clone()),
-            ExprNode::Paren { inner } => self.eval_const_lit(*inner),
-            _ => None,
-        }
+    /// The value of the constant declared with the expression `init`, which can
+    /// use `locals` and the module's names.
+    fn constant(&self, locals: &[BoundVar], init: NodeId, declared: Option<&VbaType>) -> Constant {
+        let spelling = |sym| self.name_of(sym);
+        let names = Constants {
+            arena: self.arena,
+            locals,
+            module_vars: &self.module_vars,
+            compare: self.option_compare,
+            spelling: &spelling,
+        };
+        names.value(init, declared)
     }
 
     // ── Procedure body binding ────────────────────────────────────────────────
@@ -1718,24 +1701,19 @@ impl<'a> Binder<'a> {
         else {
             return;
         };
-        let t = match init {
-            Some(value) if *is_const && type_node.is_none() => self.const_type(*value),
-            _ => self.extract_type(*type_node),
+        let declared = type_node.map(|_| self.extract_type(*type_node));
+        let constant = match init {
+            Some(value) if *is_const => self.constant(out, *value, declared.as_ref()),
+            _ => Default::default(),
+        };
+        let t = match constant.vba_type {
+            Some(ty) => ty,
+            None if *is_const && type_node.is_none() => VbaType::Variant,
+            None => self.extract_type(*type_node),
         };
         let vba_type = if bounds.is_some() { as_array(t) } else { t };
-        let const_value = if *is_const {
-            (*init).and_then(|i| self.eval_const_i64(i))
-        } else {
-            None
-        };
-        // Non-integer const initializers (String/Double/Single/Currency/Date/
-        // Boolean literals) are carried as the literal itself for the code
-        // generator to fold; integer-valued consts use `const_value`.
-        let const_lit = if *is_const && const_value.is_none() {
-            (*init).and_then(|i| self.eval_const_lit(i))
-        } else {
-            None
-        };
+        let const_value = constant.number;
+        let const_lit = constant.literal;
         let shape = self.declared_shape(*type_node, *bounds);
         out.push(BoundVar {
             sym_id: *name, vba_type,

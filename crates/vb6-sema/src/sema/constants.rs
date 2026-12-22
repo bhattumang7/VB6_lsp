@@ -1,0 +1,202 @@
+//! The values of constants.
+//!
+//! A constant expression is worked out with the operators' own typing: the value
+//! it yields also gives an untyped constant its type. Text made from, or read as,
+//! a number, date or `Boolean` depends on the locale of the machine that
+//! compiles, so a constant that needs it (other than the digits of a whole
+//! number) is left without a value.
+
+use super::symbol::{BoundVar, CompareMode};
+use super::types::VbaType;
+use crate::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, NodeId};
+use crate::frontend::const_eval::{evaluate, Binding, ConstEnv, Context, Evaluated};
+use crate::frontend::const_value::{self, ConstValue, Operand, TargetType};
+
+/// A constant's value as a [`BoundVar`] holds it.
+#[derive(Debug, Default)]
+pub(super) struct Constant {
+    /// The type of the value.
+    pub vba_type: Option<VbaType>,
+    /// The value of a `Byte`, `Integer` or `Long`.
+    pub number: Option<i64>,
+    /// The value of any other constant.
+    pub literal: Option<AstLit>,
+}
+
+/// The names a constant expression can use.
+pub(super) struct Constants<'a> {
+    pub arena: &'a ExprArena,
+    /// The constants of the procedure declared so far.
+    pub locals: &'a [BoundVar],
+    pub module_vars: &'a [BoundVar],
+    pub compare: CompareMode,
+    pub spelling: &'a dyn Fn(u32) -> String,
+}
+
+impl Constants<'_> {
+    /// The value of the constant whose expression is `init`, converted to the
+    /// type it is declared with, if any. Nothing is filled in if the value
+    /// cannot be worked out.
+    pub fn value(&self, init: NodeId, declared: Option<&VbaType>) -> Constant {
+        self.try_value(init, declared).unwrap_or_default()
+    }
+
+    fn try_value(&self, init: NodeId, declared: Option<&VbaType>) -> Option<Constant> {
+        let operand = self.operand(init)?;
+        if !self.locale_free(init) {
+            return None;
+        }
+        let value = match declared {
+            None | Some(VbaType::Variant) => operand.value,
+            Some(ty) => {
+                let target = target_type(ty)?;
+                let source = &operand.value;
+                let to_text = target == TargetType::String;
+                if matches!(source, ConstValue::Str(_)) != to_text && !(to_text && is_digits(source)) {
+                    return None;
+                }
+                operand.convert(target).ok()?
+            }
+        };
+        let vba_type = declared.cloned().or_else(|| value_type(&value));
+        let (number, literal) = match value {
+            ConstValue::Byte(v) => (Some(i64::from(v)), None),
+            ConstValue::Integer(v) => (Some(i64::from(v)), None),
+            ConstValue::Long(v) => (Some(i64::from(v)), None),
+            ConstValue::Boolean(v) => (None, Some(AstLit::Bool(v))),
+            ConstValue::Single(v) => (None, Some(AstLit::Single(v))),
+            ConstValue::Double(v) => (None, Some(AstLit::Double(v))),
+            ConstValue::Currency(v) => (None, Some(AstLit::Currency(v))),
+            ConstValue::Date(v) => (None, Some(AstLit::Date(v))),
+            ConstValue::Str(v) => (None, Some(AstLit::Str(v.into()))),
+            ConstValue::Empty => (None, Some(AstLit::Empty)),
+            ConstValue::Null => (None, Some(AstLit::Null)),
+            ConstValue::Nothing => return None,
+        };
+        Some(Constant { vba_type, number, literal })
+    }
+
+    fn operand(&self, node: NodeId) -> Option<Operand> {
+        match evaluate(self.arena, node, self, Context::ConstValue) {
+            Ok(Evaluated::Value(operand)) => Some(operand),
+            _ => None,
+        }
+    }
+
+    /// Whether no operator under `node` turns text into a value or a value
+    /// other than a whole number into text.
+    fn locale_free(&self, node: NodeId) -> bool {
+        match self.arena.get(node) {
+            ExprNode::Paren { inner } => self.locale_free(*inner),
+            ExprNode::UnOp { operand, .. } => {
+                self.locale_free(*operand)
+                    && !matches!(self.operand(*operand).map(|o| o.value), Some(ConstValue::Str(_)))
+            }
+            ExprNode::BinOp { op, lhs, rhs } => {
+                let (Some(l), Some(r)) = (self.operand(*lhs), self.operand(*rhs)) else { return false };
+                let (l, r) = (l.value, r.value);
+                let texts = [&l, &r].iter().filter(|v| matches!(v, ConstValue::Str(_))).count();
+                let here = match op {
+                    BinOpKind::Cat => [&l, &r]
+                        .iter()
+                        .all(|v| matches!(v, ConstValue::Str(_)) || is_digits(v)),
+                    BinOpKind::Add => texts != 1,
+                    BinOpKind::Eq
+                    | BinOpKind::Ne
+                    | BinOpKind::Lt
+                    | BinOpKind::Gt
+                    | BinOpKind::Le
+                    | BinOpKind::Ge
+                    | BinOpKind::Like => {
+                        texts == 0 || (texts == 2 && self.compare == CompareMode::Binary)
+                    }
+                    _ => texts == 0,
+                };
+                here && self.locale_free(*lhs) && self.locale_free(*rhs)
+            }
+            _ => true,
+        }
+    }
+
+    fn find(&self, sym: u32) -> Option<&BoundVar> {
+        let name = (self.spelling)(sym);
+        let same = |v: &&BoundVar| (self.spelling)(v.sym_id).eq_ignore_ascii_case(&name);
+        self.locals.iter().find(same).or_else(|| self.module_vars.iter().find(same))
+    }
+}
+
+impl ConstEnv for Constants<'_> {
+    fn lookup(&self, sym: u32) -> Binding {
+        let Some(var) = self.find(sym) else { return Binding::Unknown };
+        if !var.is_const {
+            return Binding::NotConstant;
+        }
+        let value = match (var.const_value, &var.const_lit, &var.vba_type) {
+            (Some(v), _, VbaType::Byte) => u8::try_from(v).ok().map(ConstValue::Byte),
+            (Some(v), _, VbaType::Integer) => i16::try_from(v).ok().map(ConstValue::Integer),
+            (Some(v), _, VbaType::Long) => i32::try_from(v).ok().map(ConstValue::Long),
+            // The type of the value inside a `Variant` is not kept.
+            (_, _, VbaType::Variant) => None,
+            (_, Some(AstLit::Bool(v)), _) => Some(ConstValue::Boolean(*v)),
+            (_, Some(AstLit::Single(v)), _) => Some(ConstValue::Single(*v)),
+            (_, Some(AstLit::Double(v)), _) => Some(ConstValue::Double(*v)),
+            (_, Some(AstLit::Currency(v)), _) => Some(ConstValue::Currency(*v)),
+            (_, Some(AstLit::Date(v)), _) => Some(ConstValue::Date(*v)),
+            (_, Some(AstLit::Str(v)), _) => Some(ConstValue::Str(v.to_string())),
+            _ => None,
+        };
+        value.map_or(Binding::Unknown, |v| Binding::Constant(Operand::plain(v)))
+    }
+
+    fn lookup_qualified(&self, _path: &[u32], _member: u32) -> Binding {
+        Binding::Unknown
+    }
+
+    fn compare_mode(&self) -> const_value::CompareMode {
+        match self.compare {
+            CompareMode::Text => const_value::CompareMode::Text,
+            CompareMode::Binary | CompareMode::Database => const_value::CompareMode::Binary,
+        }
+    }
+
+    fn spelling(&self, sym: u32) -> String {
+        (self.spelling)(sym)
+    }
+}
+
+/// Whether the text of `value` is the same in every locale.
+fn is_digits(value: &ConstValue) -> bool {
+    matches!(value, ConstValue::Byte(_) | ConstValue::Integer(_) | ConstValue::Long(_) | ConstValue::Empty)
+}
+
+fn target_type(ty: &VbaType) -> Option<TargetType> {
+    Some(match ty {
+        VbaType::Boolean => TargetType::Boolean,
+        VbaType::Byte => TargetType::Byte,
+        VbaType::Integer => TargetType::Integer,
+        VbaType::Long => TargetType::Long,
+        VbaType::Single => TargetType::Single,
+        VbaType::Double => TargetType::Double,
+        VbaType::Currency => TargetType::Currency,
+        VbaType::Date => TargetType::Date,
+        VbaType::String => TargetType::String,
+        _ => return None,
+    })
+}
+
+/// The type an untyped constant with this value has.
+fn value_type(value: &ConstValue) -> Option<VbaType> {
+    Some(match value {
+        ConstValue::Boolean(_) => VbaType::Boolean,
+        ConstValue::Byte(_) => VbaType::Byte,
+        ConstValue::Integer(_) => VbaType::Integer,
+        ConstValue::Long(_) => VbaType::Long,
+        ConstValue::Single(_) => VbaType::Single,
+        ConstValue::Double(_) => VbaType::Double,
+        ConstValue::Currency(_) => VbaType::Currency,
+        ConstValue::Date(_) => VbaType::Date,
+        ConstValue::Str(_) => VbaType::String,
+        ConstValue::Empty | ConstValue::Null => VbaType::Variant,
+        ConstValue::Nothing => return None,
+    })
+}
