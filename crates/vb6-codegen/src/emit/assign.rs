@@ -59,9 +59,15 @@ impl Storage {
 /// parent qualifies, which takes the value.
 fn load_operation(context: u32) -> i32 {
     match context {
-        0 => VALUE,
+        0 => unreachable!("a variable is loaded as an operand, its stored bytes or an address"),
         other => other as i32,
     }
+}
+
+/// Whether a reference leaves a floating-point value: a `Single`, `Double` or
+/// `Date` read as an operand.
+pub(super) fn reference_result(n_op: i32, n_type: i32) -> u32 {
+    u32::from(n_op == VALUE && matches!(n_type, 10..=0xc))
 }
 
 /// The type code of a variable of load/store context `type_ctx`.
@@ -86,31 +92,46 @@ impl<'a> Emitter<'a> {
     /// Dispatch a synthetic ByRef parameter load node (opcode 0x75): the bound
     /// symbol child carries the frame offset in `type_info()`; `word[5]` is the
     /// type context.
-    pub(super) fn emit_byref_param_node(&mut self, n: &RawNode) {
+    pub(super) fn emit_byref_param_node(&mut self, n: &RawNode, context: u32) -> u32 {
         let type_ctx = n.word(5) as usize;
         let sym = self.arena.get(n.lhs());
         let frame_offset = sym.type_info() as i16;
-        self.emit_byref_load(type_ctx, frame_offset);
+        self.emit_load(Storage::ByRef(frame_offset), type_code(type_ctx), context)
     }
 
     /// Dispatch a synthetic module-global load node (opcode 0x77): `word[4]` low
     /// u16 = module descriptor, high u16 = field offset; `word[5]` = type context.
-    pub(super) fn emit_global_node_load(&mut self, n: &RawNode) {
+    pub(super) fn emit_global_node_load(&mut self, n: &RawNode, context: u32) -> u32 {
         let type_ctx = n.word(5) as usize;
         let packed = n.word(4);
         let module_desc = (packed & 0xffff) as u16;
         let field_offset = (packed >> 16) as u16;
-        self.emit_global_load(type_ctx, module_desc, field_offset);
+        let storage = Storage::Module { module_desc, offset: field_offset };
+        self.emit_load(storage, type_code(type_ctx), context)
+    }
+
+    /// Dispatch a synthetic node (opcode 0x7a) loading another module's
+    /// variable: `word[4]` = its constant, `word[5]` = type context.
+    pub(super) fn emit_import_node_load(&mut self, n: &RawNode, context: u32) -> u32 {
+        let storage = Storage::Imported(self.arena.constant(n.w[4]));
+        self.emit_load(storage, type_code(n.word(5) as usize), context)
+    }
+
+    /// Load a variable in the usage `context`.
+    fn emit_load(&mut self, storage: Storage, n_type: i32, context: u32) -> u32 {
+        let n_op = load_operation(context);
+        self.emit_variable(storage, n_type, n_op, 0);
+        reference_result(n_op, n_type)
     }
 
     /// Emit a typed local-variable load. The synthetic node carries the frame
     /// offset in the bound symbol child's `type_info()` and the type context in
     /// `word[5]`. Node types `0x74` and `0x76` both route here.
-    pub(super) fn emit_var_load(&mut self, n: &RawNode, context: u32) {
+    pub(super) fn emit_var_load(&mut self, n: &RawNode, context: u32) -> u32 {
         let type_ctx = n.word(5) as usize;
         let sym = self.arena.get(n.lhs());
         let frame_offset = sym.type_info() as i16;
-        self.emit_variable(Storage::Frame(frame_offset), type_code(type_ctx), load_operation(context), 0);
+        self.emit_load(Storage::Frame(frame_offset), type_code(type_ctx), context)
     }
 
     /// Emit a reference to a variable: operation `n_op` with `f_flags` on a
@@ -128,8 +149,16 @@ impl<'a> Emitter<'a> {
     /// Store the value on the stack into a variable. Context 8 stores a copy
     /// of a String, context 9 moves a freshly produced one in.
     fn emit_store_of(&mut self, storage: Storage, type_ctx: usize) {
+        self.emit_store_value(storage, type_ctx, true);
+    }
+
+    /// As the typed stores, for a value that `on_fpu` says is or is not on the
+    /// floating-point stack: a `Single` or `Double` that is not there is
+    /// stored as its bytes.
+    pub(crate) fn emit_store_value(&mut self, storage: Storage, type_ctx: usize, on_fpu: bool) {
         let flags = match type_ctx {
-            3 | 4 => FLOAT_VALUE,
+            3 | 4 if on_fpu => FLOAT_VALUE,
+            3 | 4 => 0,
             8 => COPIED_VALUE,
             1 | 2 | 6 | 7 | 9 => 0,
             _ => unimplemented!("no store opcode for type context {}", type_ctx),
@@ -153,11 +182,6 @@ impl<'a> Emitter<'a> {
     /// Push the value of another module's variable.
     pub(crate) fn emit_import_load(&mut self, type_ctx: usize, variable: Constant) {
         self.emit_value_of(Storage::Imported(variable), type_ctx);
-    }
-
-    /// Store the value on the stack into another module's variable.
-    pub(crate) fn emit_import_store(&mut self, type_ctx: usize, variable: Constant) {
-        self.emit_store_of(Storage::Imported(variable), type_ctx);
     }
 
     /// Move a Variant temporary into another module's variable.
@@ -309,14 +333,14 @@ impl<'a> Emitter<'a> {
 
     /// Emit a Static-local load (synthetic node 0x7b): `0x5f <module_desc> 0x0004
     /// <load-op> <static offset>`. The load opcode follows from the type tag.
-    pub(super) fn emit_static_load(&mut self, n: &RawNode, context: u32) {
+    pub(super) fn emit_static_load(&mut self, n: &RawNode, context: u32) -> u32 {
         let module_desc = (n.w[4] & 0xffff) as u16;
         let static_off = (n.w[4] >> 16) as u16;
         self.stream.emit_byte(0x5f);
         self.stream.emit_word(module_desc);
         self.stream.emit_word(0x0004);
         let n_type = n.type_tag();
-        self.emit_variable(Storage::Static(static_off), n_type, load_operation(context), 0);
+        self.emit_load(Storage::Static(static_off), n_type, context)
     }
 
     /// Emit the store opcode for an object/UDT-destination assignment whose

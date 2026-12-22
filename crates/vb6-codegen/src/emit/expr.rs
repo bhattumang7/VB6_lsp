@@ -1,4 +1,5 @@
 use super::*;
+use super::assign::reference_result;
 use super::intrinsics::{explicit_conversion_bytes, unary_intrinsic_bytes};
 
 /// Outcome of emitting one node kind: either the node is complete and yields a
@@ -53,36 +54,48 @@ impl<'a> Emitter<'a> {
     /// Synthetic IR nodes (opcodes `>= 0x74`, which the dispatch guard rejects)
     /// whose byte form is produced directly. `None` for every other opcode.
     fn emit_synthetic_node(&mut self, n: &RawNode, op: i32, context: u32) -> Option<u32> {
-        match op {
+        let result = match op {
             // Synthetic typed-load IR nodes.
             0x74 | 0x76 => self.emit_var_load(n, context),
             // Synthetic ByRef parameter load: same layout as a local load node,
             // routed through the ByRef opcode (base + 0x14).
-            0x75 => self.emit_byref_param_node(n),
+            0x75 => self.emit_byref_param_node(n, context),
             // Synthetic module-global load: module descriptor in the low u16 of
             // word[4], field offset in the high u16, type context word[5].
-            0x77 => self.emit_global_node_load(n),
+            0x77 => self.emit_global_node_load(n, context),
             // Synthetic operand coercion: widen a binary-operation operand to the
             // operation type. Node type tag = target type; word[4] = the operand.
-            0x78 => self.emit_coerce_node(n),
+            0x78 => {
+                self.emit_coerce_node(n);
+                self.emit_validate_type_operation(n.type_tag(), 0, context)
+            }
             // Synthetic string literal: push a pooled string constant by index.
-            0x79 => self.emit_opcode_constant(0x3bf, self.arena.constant(n.w[4])),
+            0x79 => {
+                self.emit_opcode_constant(0x3bf, self.arena.constant(n.w[4]));
+                0
+            }
             // Synthetic load of another module's variable: constant word[4],
             // type context word[5].
-            0x7a => self.emit_import_load(n.w[5] as usize, self.arena.constant(n.w[4])),
+            0x7a => self.emit_import_node_load(n, context),
             // Synthetic Static-local load: read from the procedure's static block.
             0x7b => self.emit_static_load(n, context),
             // Synthetic explicit type-conversion intrinsic.
-            0x7c => self.emit_explicit_conversion_node(n),
+            0x7c => {
+                self.emit_explicit_conversion_node(n);
+                self.emit_validate_type_operation(n.type_tag(), 0, context)
+            }
             // Synthetic dedicated-opcode unary intrinsic.
-            0x7d => self.emit_unary_intrinsic_node(n),
+            0x7d => {
+                self.emit_unary_intrinsic_node(n);
+                self.emit_validate_type_operation(n.type_tag(), 0, context)
+            }
             // Synthetic function-call-in-expression: a pre-emitted call byte
             // blob (result left on the stack) at blob offset word[4], length
             // word[5]. Emit the blob verbatim.
-            0x7e => return Some(self.emit_call_blob(n, context)),
+            0x7e => self.emit_call_blob(n, context),
             _ => return None,
-        }
-        Some(0)
+        };
+        Some(result)
     }
 
     /// A pre-emitted call. A floating-point result is on the FPU: it stays
@@ -323,8 +336,7 @@ impl<'a> Emitter<'a> {
     /// 8-byte literal — Currency (0x3bb → 0xf6) or, when tagged Date (0xc), an
     /// OLE date serial (0x3bd → 0xfa).
     fn op_wide_literal(&mut self, n: &RawNode) -> Step {
-        let push = if n.type_tag() == 0xc { 0x3bd } else { 0x3bb };
-        self.emit_value2(push);
+        self.emit_value2(0x3bb);
         self.stream.emit_bytes(&n.literal8());
         DONE
     }
@@ -646,15 +658,8 @@ impl<'a> Emitter<'a> {
         Self::gate_assign_stmt_shapes(flags, &ln, &rn);
 
         let desc = self.resolve_assign_lhs(lhs, &ln);
-        let (mut f_flags, also_emit_lhs) = Self::assign_store_flags(n.w[0], flags, rhs_result, context);
+        let (f_flags, also_emit_lhs) = Self::assign_store_flags(n.w[0], flags, rhs_result, context);
         let n_type = ((ln.w[0] & 0xffff_0000) >> 16) as i32;
-        // The source was emitted as an operand (context 2), which leaves a
-        // Single or Double on the floating-point stack.
-        if f_flags & (0x8000 | 0x1000 | 0x800 | 0x400 | 0x200 | 0x20) == 0
-            && matches!(Self::map_type_code3(RT_TYPE_OFFSET[n_type as usize]), 3 | 4)
-        {
-            f_flags |= 0x80;
-        }
         self.emit_reference(&desc, 4, f_flags, n_type);
         if also_emit_lhs {
             self.emit_expr(lhs, context);
@@ -1059,7 +1064,7 @@ impl<'a> Emitter<'a> {
             self.member_reference_descriptor(node)
         };
         self.emit_reference(&desc, context as i32, 0, n_type);
-        DONE
+        Step::Done(reference_result(context as i32, n_type))
     }
 
     /// Descriptor for the operator-reference (0x69) form.

@@ -141,19 +141,22 @@ impl Slot {
     pub(super) fn emit_store(self, ctx: &LowerCtx, store_ctx: usize, out: &mut Code) {
         let arena = NodeArena::new();
         let mut em = Emitter::new(&arena);
-        self.store_with(ctx, store_ctx, &mut em);
+        self.store_with(ctx, store_ctx, true, &mut em);
         out.append(&em.into_code());
     }
 
-    fn store_with(self, ctx: &LowerCtx, store_ctx: usize, em: &mut Emitter) {
-        match self {
-            Slot::Frame(offset) => em.emit_var_store(store_ctx, offset),
-            Slot::ByRef(offset) => em.emit_byref_store(store_ctx, offset),
-            Slot::Module(offset) => em.emit_global_store(store_ctx, ctx.module_desc, offset),
+    /// Store as `emit_store` does; `on_fpu` tells whether a floating-point
+    /// value was left on the floating-point stack.
+    fn store_with(self, ctx: &LowerCtx, store_ctx: usize, on_fpu: bool, em: &mut Emitter) {
+        let storage = match self {
+            Slot::Frame(offset) => Storage::Frame(offset),
+            Slot::ByRef(offset) => Storage::ByRef(offset),
+            Slot::Module(offset) => Storage::Module { module_desc: ctx.module_desc, offset },
             Slot::Imported { module, var } => {
-                em.emit_import_store(store_ctx, Constant::ModuleVariable { module, var_idx: var })
+                Storage::Imported(Constant::ModuleVariable { module, var_idx: var })
             }
-        }
+        };
+        em.emit_store_value(storage, store_ctx, on_fpu);
     }
 
     /// Push the variable's address.
@@ -330,15 +333,15 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
         return Ok(false);
     }
     let ty = ctx.local_type(local_idx).clone();
-    let store_op = static_store_op(&ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let off = ctx.static_offsets[local_idx];
     let coerce_tag = conversion_tag(&ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, site.value_id, site.expr_arena, &mut arena)?;
     let root = coerce_assign_value(ctx, site.value_id, root, coerce_tag, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
-    emitter.emit_expr(root, 2);
+    let on_fpu = emitter.emit_expr(root, 2) & 1 != 0;
     out.append(&emitter.into_code());
+    let store_op = static_store_op(&ty, on_fpu).ok_or(LowerErrorKind::UnsupportedType)?;
     emit_static_access(ctx, out, &store_op, off);
     Ok(true)
 }
@@ -475,7 +478,7 @@ fn assign_variant_source(site: &AssignSite, out: &mut Code) -> Result<bool, Lowe
     let mut em = Emitter::new(&arena);
     // Variant (tag 0xf) → target conversion, then the plain target store.
     em.emit_conversion(target_tag as i32, 0xf);
-    target.store_with(ctx, store_ctx, &mut em);
+    target.store_with(ctx, store_ctx, true, &mut em);
     out.append(&em.into_code());
     Ok(true)
 }
@@ -678,8 +681,8 @@ fn lower_plain_assign(site: &AssignSite, out: &mut Code) -> Result<(), LowerErro
     // The assigned value is an rvalue: emit it in value context (2). This is the
     // context that selects the typed floating-point push forms (Double/Date push
     // 0xfa, Single push 0xf9); context 0 would fall to the untyped push (0xf6/0xf5).
-    emitter.emit_expr(value_root, 2);
-    emit_target_store(site, &mut emitter, value_is_fresh_string)?;
+    let on_fpu = emitter.emit_expr(value_root, 2) & 1 != 0;
+    emit_target_store(site, &mut emitter, value_is_fresh_string, on_fpu)?;
     out.append(&emitter.into_code());
     Ok(())
 }
@@ -715,10 +718,11 @@ fn emit_target_store(
     site: &AssignSite,
     emitter: &mut Emitter,
     value_is_fresh_string: bool,
+    on_fpu: bool,
 ) -> Result<(), LowerErrorKind> {
     let (slot, ty) = site.variable()?;
     let sctx = store_ctx_of(ty, value_is_fresh_string)?;
-    slot.store_with(site.ctx, sctx, emitter);
+    slot.store_with(site.ctx, sctx, on_fpu, emitter);
     Ok(())
 }
 

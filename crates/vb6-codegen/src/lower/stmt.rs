@@ -596,7 +596,7 @@ pub(super) fn lower_expr_to_bytes(
     let mut arena = NodeArena::new();
     let root = lower_expr(ctx, node_id, expr_arena, &mut arena)?;
     let mut emitter = Emitter::new(&arena);
-    emitter.emit_expr(root, 0);
+    emitter.emit_expr(root, 1);
     Ok(emitter.into_code())
 }
 
@@ -735,7 +735,7 @@ pub(super) fn lower_negated_condition_bytes(
             let mut arena = NodeArena::new();
             let root = lower_binop(ctx, neg, lhs_id, rhs_id, expr_arena, &mut arena)?;
             let mut emitter = Emitter::new(&arena);
-            emitter.emit_expr(root, 0);
+            emitter.emit_expr(root, 1);
             return Ok(Some(emitter.into_code()));
         }
     }
@@ -853,21 +853,33 @@ pub(super) fn lower_do_inner(
     }
 }
 
-/// Emit expression bytes with optional integer-literal coercion.
+/// Emit a converted value pushed as a statement's operand.
 pub(super) fn lower_expr_to_bytes_coerced(
     ctx: &LowerCtx,
     node_id: NodeId,
     expr_arena: &ExprArena,
     coerce_tag: Option<u16>,
 ) -> Result<Code, LowerErrorKind> {
+    Ok(lower_converted(ctx, node_id, expr_arena, coerce_tag, 1)?.0)
+}
+
+/// Emit an expression converted to `coerce_tag`, in usage `context`; also
+/// tells whether a floating-point value was left on the floating-point stack.
+fn lower_converted(
+    ctx: &LowerCtx,
+    node_id: NodeId,
+    expr_arena: &ExprArena,
+    coerce_tag: Option<u16>,
+    context: u32,
+) -> Result<(Code, bool), LowerErrorKind> {
     let mut arena = NodeArena::new();
     let mut root = lower_expr_coerced(ctx, node_id, expr_arena, &mut arena, coerce_tag)?;
     if let Some(tag) = coerce_tag {
         root = coerce_assign_value(ctx, node_id, root, tag, &mut arena)?;
     }
     let mut emitter = Emitter::new(&arena);
-    emitter.emit_expr(root, 0);
-    Ok(emitter.into_code())
+    let on_fpu = emitter.emit_expr(root, context) & 1 != 0;
+    Ok((emitter.into_code(), on_fpu))
 }
 
 /// The child nodes of a `For` statement.
@@ -1046,9 +1058,9 @@ pub(super) fn emit_clause_test(
             let lo_r = value(*lo, &mut arena)?;
             let hi_r = value(*hi, &mut arena)?;
             let mut em = Emitter::new(&arena);
-            em.emit_expr(temp_load, 0);
-            em.emit_expr(lo_r, 0);
-            em.emit_expr(hi_r, 0);
+            em.emit_expr(temp_load, 2);
+            em.emit_expr(lo_r, 2);
+            em.emit_expr(hi_r, 2);
             em.emit_range_test(subj_tag, ctx.compares_text() && matches!(subj_tag, 0xf | 0x10));
             Ok(em.into_code())
         }
@@ -1057,14 +1069,14 @@ pub(super) fn emit_clause_test(
             let opcode = binop_node_opcode(*op).ok_or(LowerErrorKind::UnsupportedNode)?;
             let cmp = ctx.alloc_comparison(&mut arena, opcode, 0, temp_load, rhs_r);
             let mut em = Emitter::new(&arena);
-            em.emit_expr(cmp, 0);
+            em.emit_expr(cmp, 2);
             Ok(em.into_code())
         }
         _ => {
             let v = value(clause_id, &mut arena)?;
             let eq = ctx.alloc_comparison(&mut arena, 0x26, 0, temp_load, v);
             let mut em = Emitter::new(&arena);
-            em.emit_expr(eq, 0);
+            em.emit_expr(eq, 2);
             Ok(em.into_code())
         }
     }
@@ -1096,8 +1108,8 @@ pub(super) fn lower_select(
         let mut arena = NodeArena::new();
         let root = lower_expr(ctx, subject_id, expr_arena, &mut arena)?;
         let mut emitter = Emitter::new(&arena);
-        emitter.emit_expr(root, 0);
-        emitter.emit_var_store(lctx, temp_offset);
+        let on_fpu = emitter.emit_expr(root, 2) & 1 != 0;
+        emitter.emit_store_value(Storage::Frame(temp_offset), lctx, on_fpu);
         out.append(&emitter.into_code());
     }
 
@@ -1229,6 +1241,7 @@ pub(super) fn lower_array_store(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let elem_tag = vba_type_to_node_tag(&elem).ok_or(LowerErrorKind::UnsupportedType)?;
+    let mut on_fpu = false;
     if matches!(elem, VbaType::Variant) {
         // A Variant element store pushes the source variant's address, not value.
         let v_off = match (expr_arena.get(value_id), ctx.module.resolutions.get(&value_id.0)) {
@@ -1242,7 +1255,10 @@ pub(super) fn lower_array_store(
         out.push(0x04);
         out.extend_from_slice(&v_off.to_le_bytes());
     } else {
-        out.append(&lower_expr_to_bytes_coerced(ctx, value_id, expr_arena, Some(elem_tag))?);
+        // The element is assigned from an operand.
+        let (value, fpu) = lower_converted(ctx, value_id, expr_arena, Some(elem_tag), 2)?;
+        out.append(&value);
+        on_fpu = fpu;
     }
     for &idx in &indices {
         out.append(&lower_expr_to_bytes_coerced(ctx, idx, expr_arena, Some(8))?);
@@ -1255,8 +1271,8 @@ pub(super) fn lower_array_store(
             VbaType::Integer | VbaType::Boolean => out.push(0xa2),
             VbaType::Long => out.push(0xa3),
             VbaType::Currency => out.push(0xa4),
-            VbaType::Single => out.push(0xa5),
-            VbaType::Double | VbaType::Date => out.push(0xa6),
+            VbaType::Single => out.push(if on_fpu { 0xa5 } else { 0xa3 }),
+            VbaType::Double | VbaType::Date => out.push(if on_fpu { 0xa6 } else { 0xa4 }),
             VbaType::String => out.push(0x3b),
             VbaType::Byte => out.extend_from_slice(&[0xfc, 0xa0]),
             // Variant element store: move the source variant (loaded by address

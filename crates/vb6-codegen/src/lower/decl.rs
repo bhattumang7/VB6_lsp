@@ -330,13 +330,15 @@ pub(super) fn static_var_size(ty: &VbaType) -> u16 {
 
 /// Store-access opcode bytes for a Static local of the given type. The numeric/
 /// String classes use a 1- or 2-byte opcode through the per-procedure static block.
-pub(super) fn static_store_op(ty: &VbaType) -> Option<Vec<u8>> {
+pub(super) fn static_store_op(ty: &VbaType, on_fpu: bool) -> Option<Vec<u8>> {
     Some(match ty {
         VbaType::Integer | VbaType::Boolean => vec![0x8e],
         VbaType::Long => vec![0x8f],
-        VbaType::Single => vec![0x91],
+        VbaType::Single if on_fpu => vec![0x91],
+        VbaType::Single => vec![0x8f],
         VbaType::Currency => vec![0x90],
-        VbaType::Double | VbaType::Date => vec![0x92],
+        VbaType::Double | VbaType::Date if on_fpu => vec![0x92],
+        VbaType::Double | VbaType::Date => vec![0x90],
         VbaType::Byte => vec![0xfd, 0x80],
         VbaType::String => vec![0xfd, 0x91],
         _ => return None,

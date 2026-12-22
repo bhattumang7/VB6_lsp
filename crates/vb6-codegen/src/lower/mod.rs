@@ -23,7 +23,7 @@ use vb6_syntax::support::arena::NodeId;
 use crate::bind::{LocalVar, ParamVar, ProcFrame, UdtLocal};
 use crate::constants::{Code, Constant, ConstantTable, ConstantUse};
 use crate::bridge::{load_store_ctx, param_frame_from_types, type_ctx, UnsupportedType};
-use crate::emit::Emitter;
+use crate::emit::{Emitter, Storage};
 use crate::module_data::DataBlock;
 use crate::node::{NodeArena, NodeRef};
 

@@ -4,7 +4,7 @@ use crate::node::NodeArena;
 
 fn emit_expr(arena: &NodeArena, root: NodeRef) -> Vec<u8> {
     let mut e = Emitter::new(arena);
-    e.emit_expr(root, 0);
+    e.emit_expr(root, 2);
     e.into_bytes()
 }
 
@@ -50,7 +50,7 @@ fn full_proc_binder_add_two_longs_and_store() {
     let lb = binder.bind_local_load(&mut arena, "b").unwrap();
     let add = arena.alloc(NodeArena::node(0x16, 8, la.0, lb.0, 0, 0));
     let mut emitter = Emitter::new(&arena);
-    emitter.emit_expr(add, 0);
+    emitter.emit_expr(add, 2);
     emitter.emit_var_store(rv.type_ctx, rv.frame_offset);
     assert_eq!(
         emitter.into_bytes(),

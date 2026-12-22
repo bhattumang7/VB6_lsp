@@ -50,7 +50,7 @@ fn emit_tree(ctx: &LowerCtx, arena: &NodeArena, root: NodeRef) -> Code {
     if let Some(symbol) = ctx.member_symbol.borrow_mut().take() {
         emitter = emitter.with_symbol_context(symbol);
     }
-    emitter.emit_expr(root, 0);
+    emitter.emit_expr(root, 1);
     emitter.into_code()
 }
 

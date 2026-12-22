@@ -27,7 +27,7 @@ fn var_load_typed(arena: &mut NodeArena, vb_type: u16, type_ctx: u16, offset: i1
 
 fn emit(arena: &NodeArena, root: NodeRef) -> Vec<u8> {
     let mut e = Emitter::new(arena);
-    e.emit_expr(root, 0);
+    e.emit_expr(root, 2);
     e.into_bytes()
 }
 
@@ -102,7 +102,7 @@ fn ref_expected(base: i32, operand: u16) -> Vec<u8> {
 /// Bytes of `traverse_node_tree` over `root`.
 fn traverse_bytes(a: &NodeArena, root: NodeRef) -> Vec<u8> {
     let mut e = Emitter::new(a);
-    e.traverse_node_tree(root, 0);
+    e.traverse_node_tree(root, 2);
     e.into_bytes()
 }
 
@@ -592,7 +592,9 @@ fn single_lit_non_assign_emits_f5_and_f32() {
     let n = float_lit(&mut a, 10, 1.5_f64);
     let mut expected = vec![0xf5];
     expected.extend_from_slice(&(1.5_f32).to_bits().to_le_bytes());
-    assert_eq!(emit(&a, n), expected.as_slice());
+    let mut e = Emitter::new(&a);
+    e.emit_expr(n, 1);
+    assert_eq!(e.into_bytes(), expected.as_slice());
 }
 
 // op=3, type_tag=10 (Single), assign context (call_ctx=2):
@@ -608,7 +610,7 @@ fn single_lit_assign_ctx_emits_f9_and_f32() {
     assert_eq!(e.into_bytes(), expected.as_slice());
 }
 
-// op=3, type_tag=11 (Double), non-assign (call_ctx=0):
+// op=3, type_tag=11 (Double), pushed (context 1):
 //   n_opc=0x3bc=956 → rt_byte=0xf6 → emit [0xf6] + 8-byte f64 LE
 #[test]
 fn double_lit_non_assign_emits_f6_and_f64() {
@@ -617,7 +619,9 @@ fn double_lit_non_assign_emits_f6_and_f64() {
     let n = float_lit(&mut a, 11, val);
     let mut expected = vec![0xf6];
     expected.extend_from_slice(&val.to_bits().to_le_bytes());
-    assert_eq!(emit(&a, n), expected.as_slice());
+    let mut e = Emitter::new(&a);
+    e.emit_expr(n, 1);
+    assert_eq!(e.into_bytes(), expected.as_slice());
 }
 
 // op=4 (String literal), null string (word[1] bit 15 set):
@@ -1363,7 +1367,7 @@ fn assignment_statement_compound_op_store_dispatches_through_case_0x2c() {
     let node = a.alloc(stmt);
 
     let mut e = Emitter::new(&a);
-    e.emit_expr(node, 0);
+    e.emit_expr(node, 2);
     let mut want = opc2(0x18f, 4);
     want.extend_from_slice(&0x0042u16.to_le_bytes());
     assert_eq!(e.into_bytes(), want);
@@ -1405,7 +1409,7 @@ fn traverse_two_element_list_emits_last_to_first() {
     let list_b = a.alloc(NodeArena::node(0x37, 0, child_b.0, 0, 0, 0));
     let list_a = a.alloc(NodeArena::node(0x37, 0, child_a.0, list_b.0, 0, 0));
     let mut e = Emitter::new(&a);
-    e.traverse_node_tree(list_a, 0);
+    e.traverse_node_tree(list_a, 2);
     assert_eq!(
         e.into_bytes(),
         &[0x94, 0x08, 0x00, 0x04, 0x00, 0x94, 0x08, 0x00, 0x00, 0x00]
@@ -1451,6 +1455,10 @@ fn v2(n: usize) -> Vec<u8> {
 /// Bytes a `global_long_load` child emits at field offset 0 / 4.
 const GL0: [u8; 5] = [0x94, 0x08, 0x00, 0x00, 0x00];
 const GL4: [u8; 5] = [0x94, 0x08, 0x00, 0x04, 0x00];
+// The same variables taken by address (context 5) and released (context 6).
+const GL0_ADDRESS: [u8; 5] = [0x07, 0x08, 0x00, 0x00, 0x00];
+const GL0_RELEASE: [u8; 5] = [0x5f, 0x08, 0x00, 0x00, 0x00];
+const GL4_RELEASE: [u8; 5] = [0x5f, 0x08, 0x00, 0x04, 0x00];
 
 /// A node whose `word[5]` points at `child` (the list/traversal operand used by
 /// the `0x3a/0x3b/0x4d/0x4f/0x50/0x53/0x56..0x59` cases).
@@ -1848,14 +1856,14 @@ fn map_call_type_code_covers_every_entry() {
 #[test]
 fn emit_call_procedure_common_path_emits_callee_opcode_then_member_word() {
     let (mut a, null) = arena_with_null();
-    let callee = global_long_load(&mut a, 0); // emits GL0 (context-independent)
+    let callee = global_long_load(&mut a, 0); // emits GL0_RELEASE (context 6)
     // region 0x20000, type tag 2; index 0 → no argument list
     let desc = procedure_call_desc(callee, null, 0, 0x0002_0000, 0x0007, 0);
     let mut e = Emitter::new(&a);
     e.emit_call(&desc, 0);
 
     // call opcode 0x310 + 0xc, then the finalize trailing member-id word
-    assert_eq!(e.into_bytes(), cat(&[&GL0, &v2(0x31c), &[0x07, 0x00]]));
+    assert_eq!(e.into_bytes(), cat(&[&GL0_RELEASE, &v2(0x31c), &[0x07, 0x00]]));
 }
 
 // The finalize step's type-node path (call node type region 0x140000) builds a
@@ -1891,7 +1899,7 @@ fn emit_call_dispatch_finalize_word_is_type_pool_index_of_node9() {
 
     // map_call_type_code(RT_CALL_TYPECODE[1] = 0x310); member-id word; trailing:
     // type-pool index 0 (first intern)
-    assert_eq!(e.into_bytes(), cat(&[&GL0, &v2(0x169), &[0x05, 0x00], &[0x00, 0x00]]));
+    assert_eq!(e.into_bytes(), cat(&[&GL0_RELEASE, &v2(0x169), &[0x05, 0x00], &[0x00, 0x00]]));
 }
 
 // A repeat call with the same `node9` type value reuses the first-seen
@@ -1919,11 +1927,11 @@ fn emit_call_dispatch_finalize_word_dedups_across_call_sites() {
 
     let call_op = v2(0x169);
     let expected = cat(&[
-        &GL0, &call_op, &[0x01, 0x00], // desc_a member id
+        &GL0_RELEASE, &call_op, &[0x01, 0x00], // desc_a member id
         &[0x00, 0x00], // desc_a trailing: index 0 (first seen)
-        &GL4, &call_op, &[0x02, 0x00], // desc_b member id
+        &GL4_RELEASE, &call_op, &[0x02, 0x00], // desc_b member id
         &[0x01, 0x00], // desc_b trailing: index 1 (new value)
-        &GL4, &call_op, &[0x03, 0x00], // desc_c member id
+        &GL4_RELEASE, &call_op, &[0x03, 0x00], // desc_c member id
         &[0x00, 0x00], // desc_c trailing: index 0 (dedup of 0x1234)
     ]);
     let mut table = ConstantTable::default();
@@ -1947,7 +1955,7 @@ fn case_0x61_call_node_assembles_descriptor_and_dispatches() {
     let n = a.alloc(raw);
 
     // call opcode 0x310 + 0xc; finalize trailing member-id word
-    assert_eq!(emit(&a, n), cat(&[&GL0, &v2(0x31c), &[0x07, 0x00]]));
+    assert_eq!(emit(&a, n), cat(&[&GL0_RELEASE, &v2(0x31c), &[0x07, 0x00]]));
 }
 
 // ── Type coercion / conversion cases ─────────────────────────────────────────
@@ -2111,7 +2119,7 @@ fn case_0x66_emits_pooled_member_opcode_0x2f4() {
 #[test]
 fn case_0x67_emits_child_then_pooled_0x2f5() {
     // word[4]=child, word[5]=type value
-    assert_eq!(gl0_child_pooled_bytes(0x67), cat(&[&GL0, &v2(0x2f5), &[0x00, 0x00]]));
+    assert_eq!(gl0_child_pooled_bytes(0x67), cat(&[&GL0_ADDRESS, &v2(0x2f5), &[0x00, 0x00]]));
 }
 
 #[test]
@@ -2177,7 +2185,7 @@ fn case_0x6e_emits_target_opcode_and_pooled_word() {
     let (mut a, child) = null_arena_gl0();
     let n = a.alloc(NodeArena::node(0x6e, 0, child.0, 0, 0, 0x99)); // w4=child, w7=type value
     // pooled type word, then the member word (forced by fHasArg)
-    assert_eq!(emit(&a, n), cat(&[&GL0, &v2(0x398), &[0x00, 0x00], &[0x00, 0x00]]));
+    assert_eq!(emit(&a, n), cat(&[&GL0_RELEASE, &v2(0x398), &[0x00, 0x00], &[0x00, 0x00]]));
 }
 
 #[test]
@@ -2189,7 +2197,7 @@ fn case_0x6c_walks_arg_then_emits_target_opcode_member_word() {
     let (mut a, child) = null_arena_gl0();
     let arg = a.alloc(NodeArena::node(0, 0, 0, 0, 0, 0)); // opcode 0 → emits nothing
     let n = a.alloc(NodeArena::node(0x6c, 0, child.0, arg.0, 0, 0x99)); // w4=child, w5=arg, w7=type
-    assert_eq!(emit(&a, n), cat(&[&GL0, &v2(0x39b), &[0x00, 0x00]])); // pooled word only
+    assert_eq!(emit(&a, n), cat(&[&GL0_RELEASE, &v2(0x39b), &[0x00, 0x00]])); // pooled word only
 }
 
 #[test]
@@ -2202,7 +2210,7 @@ fn case_0x6c_member_word_forced_when_0x2000_set() {
     node.w[1] = 0x2000;
     let n = a.alloc(node);
     // pooled word, then the member word (forced by 0x2000)
-    assert_eq!(emit(&a, n), cat(&[&GL0, &v2(0x39c), &[0x00, 0x00], &[0x00, 0x00]]));
+    assert_eq!(emit(&a, n), cat(&[&GL0_RELEASE, &v2(0x39c), &[0x00, 0x00], &[0x00, 0x00]]));
 }
 
 #[test]
@@ -2292,7 +2300,7 @@ fn case_0x11_emits_wrapped_typed_node() {
     let _null = a.alloc(NodeArena::node(0, 0, 0, 0, 0, 0));
     let child = global_long_load(&mut a, 0);
     let n = a.alloc(NodeArena::node(0x11, 0, child.0, 0, 0, 0));
-    assert_eq!(emit(&a, n), GL0.as_slice());
+    assert_eq!(emit(&a, n), GL0_ADDRESS.as_slice());
 }
 
 #[test]
@@ -2321,7 +2329,7 @@ fn case_0x12_member_deref_0x160000_0x67_emits_pooled_2f6() {
     let grandchild = global_long_load(&mut a, 0);
     let child = a.alloc(NodeArena::node(0x67, 0, grandchild.0, 0x99, 0, 0)); // w4=gc, w5=type
     let n = a.alloc(NodeArena::node(0x12, 0x16, child.0, 0, 0, 0)); // region 0x160000, w4=child
-    let mut expected = GL0.to_vec();
+    let mut expected = GL0_ADDRESS.to_vec();
     expected.extend(v2(0x2f6));
     expected.extend_from_slice(&[0x00, 0x00]);
     assert_eq!(emit(&a, n), expected.as_slice());
@@ -2412,7 +2420,7 @@ fn case_0x6e_with_member_emits_arglist_first() {
     raw.w[8] = 1; // member id 1 (find-actual depth + trailing member word)
     let n = a.alloc(raw);
     let mut expected = GL0.to_vec(); // arg emitted first
-    expected.extend_from_slice(&GL4);
+    expected.extend_from_slice(&GL4_RELEASE);
     expected.extend(v2(0x398));
     expected.extend_from_slice(&[0x00, 0x00, 0x01, 0x00]); // pooled word + member word
     assert_eq!(emit(&a, n), expected.as_slice());
@@ -2649,7 +2657,7 @@ fn assignment_0x2c_emits_rhs_then_resolved_store() {
     let node = a.alloc(asn);
 
     let mut e = Emitter::new(&a).with_symbol_context(member_record_symbol());
-    e.emit_expr(node, 0);
+    e.emit_expr(node, 2);
     let bytes = e.into_bytes();
     assert_eq!(bytes, ASSIGN_0X2C_BYTES);
 }
@@ -2771,6 +2779,6 @@ fn assignment_0x2c_whose_value_is_used_reloads_the_target() {
     let node = a.alloc(asn);
 
     let mut e = Emitter::new(&a).with_symbol_context(member_record_symbol());
-    e.emit_expr(node, 0);
+    e.emit_expr(node, 2);
     assert_eq!(e.into_bytes(), [0x6c, 0xf8, 0xff, 0x71, 0x74, 0x00, 0x6c, 0x74, 0x00]);
 }

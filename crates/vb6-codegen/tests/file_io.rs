@@ -126,7 +126,7 @@ fn print_values_are_pushed_last_first() {
     check(
         "Dim i As Integer\nDim d As Double\nWrite #2, i, d",
         // i at -134, d at -144; a Double takes 8 bytes
-        "6f 70 ff 6b 7a ff f4 02 ff 0f 00 00 14 00 14",
+        "6d 70 ff 6b 7a ff f4 02 ff 0f 00 00 14 00 14",
     );
 }
 
@@ -166,7 +166,7 @@ fn print_every_value_type() {
     // -134 Byte, -136 Boolean, -140 Long, -144 Single, -152 Currency, -160 Date
     check(
         "Dim y As Byte\nDim b As Boolean\nDim n As Long\nDim s As Single\nDim c As Currency\nDim d As Date\nPrint #1, y; b; n; s; c; d",
-        "6f 60 ff 6d 68 ff 6e 70 ff 6c 74 ff 6b 78 ff fc e0 7a ff f4 01 ff 0e 00 00 28 00 14",
+        "6d 60 ff 6d 68 ff 6c 70 ff 6c 74 ff 6b 78 ff fc e0 7a ff f4 01 ff 0e 00 00 28 00 14",
     );
 }
 

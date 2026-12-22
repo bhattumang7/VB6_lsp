@@ -37,6 +37,7 @@ use crate::tables::{RT_BINOP_BASE, RT_CALL_TYPECODE, RT_DISPATCH_FLAG, RT_OPCODE
 use crate::constants::{Code, Constant};
 
 mod assign;
+pub(crate) use assign::Storage;
 mod calls;
 mod expr;
 mod intrinsics;

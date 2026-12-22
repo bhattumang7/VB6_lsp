@@ -345,11 +345,10 @@ pub(super) fn lower_lit(lit: &AstLit, arena: &mut NodeArena) -> Result<NodeRef, 
             let bits = *v as u64;
             Ok(arena.alloc(NodeArena::node(2, 0, bits as u32, (bits >> 32) as u32, 0, 0)))
         }
-        // A Date literal carries the OLE date serial as an f64; it pushes as an
-        // 8-byte literal (the case-2 path) tagged Date (0xc) → push opcode 0xfa.
+        // A Date literal is the floating-point literal of its serial number.
         AstLit::Date(v) => {
             let bits = v.to_bits();
-            Ok(arena.alloc(NodeArena::node(2, 0xc, bits as u32, (bits >> 32) as u32, 0, 0)))
+            Ok(arena.alloc(NodeArena::node(3, 0xc, bits as u32, (bits >> 32) as u32, 0, 0)))
         }
         _ => Err(LowerErrorKind::UnsupportedNode),
     }

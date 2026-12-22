@@ -4,7 +4,7 @@ use super::*;
 fn emit_nodes(arena: &NodeArena, nodes: &[crate::node::NodeRef]) -> Vec<u8> {
     let mut emitter = crate::emit::Emitter::new(arena);
     for node in nodes {
-        emitter.emit_expr(*node, 0);
+        emitter.emit_expr(*node, 2);
     }
     emitter.into_bytes()
 }
@@ -35,7 +35,7 @@ fn proc_binop_bytes(
     let lb = f.make_load_node(&mut arena, rhs).unwrap();
     let node = arena.alloc(NodeArena::node(op, type_tag, la.0, lb.0, 0, 0));
     let mut emitter = crate::emit::Emitter::new(&arena);
-    emitter.emit_expr(node, 0);
+    emitter.emit_expr(node, 2);
     if let Some(name) = target {
         let rv = f.resolve(name).unwrap();
         emitter.emit_var_store(rv.type_ctx, rv.frame_offset);
