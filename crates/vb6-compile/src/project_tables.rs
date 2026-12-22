@@ -54,6 +54,15 @@ impl ModuleOption {
     }
 }
 
+/// The data a module's `Static` locals live in.
+#[derive(Debug, Clone, Copy)]
+pub struct ModuleStatics {
+    /// The description of the data.
+    pub data: Ref,
+    /// Where the data starts in uninitialised storage.
+    pub storage: u32,
+}
+
 /// What one compiled standard module puts in its descriptor.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleEntry {
@@ -63,6 +72,7 @@ pub struct ModuleEntry {
     pub data: Ref,
     /// Where the module's data starts in uninitialised storage.
     pub storage: u32,
+    pub statics: Option<ModuleStatics>,
     pub method_count: u32,
     /// The word at offset 0x24 of the descriptor.
     pub word_24: u32,
@@ -146,10 +156,10 @@ impl ProjectTables {
                 ObjectDescriptor {
                     info: Some(entry.info),
                     public_bytes: Some(entry.data),
-                    static_bytes: None,
+                    static_bytes: entry.statics.map(|statics| statics.data),
                     storage: Some(ObjectStorage {
                         public: BssSymbol { offset: entry.storage, name: Some(symbol) },
-                        statics: None,
+                        statics: entry.statics.map(|statics| statics.storage),
                     }),
                     name: Some(*name),
                     method_count: entry.method_count,

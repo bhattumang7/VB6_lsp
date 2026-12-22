@@ -1,4 +1,4 @@
-//! The table of frame entries that have to be released when a procedure is left.
+//! The tables of variables, or of record members, that have to be released or converted.
 
 use vb6_image::Ref;
 
@@ -15,6 +15,8 @@ const FIXED_TEXT: u16 = 4;
 const ARRAY: u16 = 5;
 const PLAIN: u16 = 6;
 const RECORD: u16 = 9;
+const MEMBER_TEXT: u16 = 10;
+const MEMBER_NUMBER: u16 = 11;
 const KIND: u16 = 0x0F;
 const BY_LAYOUT: u16 = 0x20;
 const NUMBERED_MEMBERS: u16 = 0x40;
@@ -25,11 +27,19 @@ const HAS_NUMBER: u16 = 0x400;
 const MARKED: u16 = 0x1000;
 const WIDE_NUMBER: u16 = 0x2000;
 
+/// The table byte at 0x0B.
+const RESULT: u8 = 0x01;
+const LAYOUT: u8 = 0x04;
+const RELEASES: u8 = 0x08;
+const NUMBERED: u8 = 0x10;
+const HAS_TEXT: u8 = 0x20;
+
 /// A finished table and its pointers, keyed by their offset in it.
 type Table = (Vec<u8>, Vec<(usize, Ref)>);
 
-/// A table being filled: a 12-byte header (length, count of entries to initialise at 4, entry
-/// count at 6, flags at 0x0B) followed by the entries.
+/// A table being filled: a 12-byte header (length, data or record size at 2, count of entries to
+/// initialise at 4, entry count at 6, flags at 0x0B) followed by the entries. A record layout also
+/// holds the size a converted record takes at 8 and the record's alignment at 0x0A.
 pub(crate) struct ReleaseTable {
     data: Vec<u8>,
     links: Vec<(usize, Ref)>,
@@ -38,6 +48,10 @@ pub(crate) struct ReleaseTable {
     has_result: bool,
     /// Set by the first record with numbered members; later entries carry their number too.
     numbered: bool,
+    /// The table describes the members of a record.
+    layout: bool,
+    releases: bool,
+    has_text: bool,
 }
 
 /// What a type needs: the entry's flag word and the pointer to the record layout, if any.
@@ -55,7 +69,40 @@ impl ReleaseTable {
             count: 0,
             has_result: false,
             numbered: false,
+            layout: false,
+            releases: false,
+            has_text: false,
         }
+    }
+
+    /// The layout of a record, whose members are pushed like variables. A member's number is its
+    /// offset in the converted record.
+    pub(crate) fn record_layout() -> Self {
+        ReleaseTable { layout: true, ..Self::new() }
+    }
+
+    /// The finished layout of a record of `size` bytes, `converted` bytes once converted.
+    pub(crate) fn finish_layout(
+        mut self,
+        size: u16,
+        converted: u16,
+        alignment: u8,
+    ) -> Result<(Table, LayoutTraits), ProcedureError> {
+        let traits = LayoutTraits { releases: self.releases, has_text: self.has_text };
+        let mut flags = LAYOUT;
+        if self.numbered {
+            flags |= NUMBERED;
+        }
+        if self.releases {
+            flags |= RELEASES;
+        }
+        if self.has_text {
+            flags |= HAS_TEXT;
+        }
+        self.put(2, size);
+        self.put(8, converted);
+        self.data[0x0A] = alignment;
+        self.close(flags).map(|table| (table, traits))
     }
 
     /// An entry that only names a frame offset.
@@ -76,13 +123,23 @@ impl ReleaseTable {
         self.push_slot(slot, false)
     }
 
-    pub(crate) fn finish(mut self) -> Result<Table, ProcedureError> {
+    pub(crate) fn finish(self) -> Result<Table, ProcedureError> {
+        let flags = if self.has_result { RESULT } else { 0 };
+        self.close(flags)
+    }
+
+    fn close(mut self, flags: u8) -> Result<Table, ProcedureError> {
         let length = u16::try_from(self.data.len()).map_err(|_| ProcedureError::TooLarge)?;
         self.put(0, length);
         self.put(4, self.initialised);
         self.put(6, self.count);
-        self.data[0x0B] = self.has_result.into();
+        self.data[0x0B] = flags;
         Ok((self.data, self.links))
+    }
+
+    /// Whether later entries carry their number.
+    pub(crate) fn is_numbered(&self) -> bool {
+        self.numbered
     }
 
     fn grow(&mut self, len: usize) -> usize {
@@ -100,9 +157,16 @@ impl ReleaseTable {
         let mut layout = None;
         let flags = match kind {
             SlotKind::Plain => 0,
+            SlotKind::Number { .. } if self.layout && self.numbered => MEMBER_NUMBER,
+            SlotKind::Number { .. } => 0,
             SlotKind::Text => TEXT,
             SlotKind::Variant => VARIANT,
             SlotKind::Object => OBJECT,
+            // A record member is converted, which numbers this and every later entry.
+            SlotKind::FixedText { .. } if self.layout => {
+                self.numbered = true;
+                MEMBER_TEXT
+            }
             // Only a variable of its own is released, never an array element.
             SlotKind::FixedText { .. } if of_symbol => FIXED_TEXT,
             SlotKind::FixedText { .. } => 0,
@@ -119,7 +183,7 @@ impl ReleaseTable {
                     }
                 }
                 if flags & (BY_LAYOUT | NUMBERED_MEMBERS) != 0 {
-                    layout = Some(record.layout);
+                    layout = record.layout;
                 } else if !self.numbered {
                     flags = 0;
                 }
@@ -174,11 +238,14 @@ impl ReleaseTable {
         match &slot.kind {
             SlotKind::FixedText { length } => {
                 self.put(at + 8, *length);
-                initialise = true;
+                initialise = !self.layout;
             }
-            SlotKind::Record(_) => {
+            SlotKind::Number { size } => self.put(at + 4, u16::from(*size)),
+            SlotKind::Record(record) => {
                 if let Some(layout) = layout {
                     self.links.push((at + 8, layout));
+                } else if self.layout {
+                    self.put(at + 4, record.size);
                 }
             }
             SlotKind::Array(array) => {
@@ -189,6 +256,10 @@ impl ReleaseTable {
                 }
                 if let Some(layout) = element.layout {
                     self.links.push((at + 0x0C, layout));
+                } else if let (true, SlotKind::FixedText { length }) =
+                    (element.flags & KIND == MEMBER_TEXT, &array.element)
+                {
+                    self.put(at + 0x0C, *length);
                 }
             }
             _ => {}
@@ -196,10 +267,29 @@ impl ReleaseTable {
         if flags & WIDE_NUMBER != 0 {
             self.put(at + 6, slot.number.unwrap_or(u16::MAX));
         }
+        if self.layout {
+            self.mark(flags, element.flags);
+        }
         self.count += 1;
         self.initialised += u16::from(initialise);
         self.has_result |= result;
         Ok(())
+    }
+
+    /// Records what a member's entry says about the whole record.
+    fn mark(&mut self, flags: u16, element: u16) {
+        let kind = flags & KIND;
+        self.releases |= match kind {
+            MEMBER_NUMBER | MEMBER_TEXT => false,
+            RECORD => flags & BY_LAYOUT != 0,
+            ARRAY => flags & NO_HEADER != 0 || releasable(element),
+            _ => true,
+        };
+        self.has_text |= flags & NUMBERED_MEMBERS != 0
+            || matches!(kind, TEXT | MEMBER_TEXT)
+            || kind == ARRAY
+                && (element & NUMBERED_MEMBERS != 0
+                    || matches!(element & KIND, TEXT | MEMBER_TEXT));
     }
 
     /// Copies the bounds header into the array entry at `at` and fills what follows it.
@@ -225,6 +315,19 @@ impl ReleaseTable {
     }
 }
 
+/// Whether the elements of an array with a bounds header have to be released.
+fn releasable(element: u16) -> bool {
+    matches!(element & KIND, TEXT | VARIANT | OBJECT)
+        || element & (BY_LAYOUT | NUMBERED_MEMBERS) != 0
+}
+
+/// What a finished layout says about the variables of its record type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LayoutTraits {
+    pub releases: bool,
+    pub has_text: bool,
+}
+
 /// The length of the per-dimension part of a bounds header, which must be complete.
 fn list_len(header: &[u8]) -> Result<usize, ProcedureError> {
     let dimensions = match header {
@@ -245,19 +348,21 @@ fn entry_len(flags: u16, element: u16, kind: &SlotKind) -> Result<Option<usize>,
         TEXT | VARIANT | OBJECT => floor.max(if flags & WIDE_NUMBER != 0 { 8 } else { 4 }),
         FIXED_TEXT => 10,
         RECORD => 0x1C,
+        MEMBER_TEXT => 10,
+        MEMBER_NUMBER => 8,
         _ => {
             let SlotKind::Array(array) = kind else { return Ok(None) };
             let wide = element & (BY_LAYOUT | NUMBERED_MEMBERS) != 0;
             if array.no_header {
                 if element & (BY_LAYOUT | NUMBERED_MEMBERS) != 0 {
                     0x20
+                } else if element & KIND == MEMBER_TEXT {
+                    0x0E
                 } else {
                     0x0A
                 }
             } else {
-                let releases = matches!(element & KIND, TEXT | VARIANT | OBJECT)
-                    || element & (BY_LAYOUT | NUMBERED_MEMBERS) != 0;
-                if !releases && flags & IN_FRAME != 0 && flags & (WIDE_NUMBER | OPAQUE) == 0 {
+                if !releasable(element) && flags & IN_FRAME != 0 && flags & (WIDE_NUMBER | OPAQUE) == 0 {
                     return Ok(None);
                 }
                 let list = list_len(&array.header)?;

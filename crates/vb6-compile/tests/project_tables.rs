@@ -46,6 +46,7 @@ fn entry(arena: ArenaId, number: usize, option: ModuleOption) -> ModuleEntry {
         data: at(arena, 20 + number),
         storage: 0x100 * number as u32,
         method_count: 5 + number as u32,
+        statics: None,
         word_24: 7 + number as u32,
         option,
     }

@@ -1,0 +1,292 @@
+//! Records holding members that are released or converted, and arrays of such records.
+
+mod common;
+
+use common::*;
+use vb6_compile::*;
+
+/// The `.text` section of a module of `text`.
+fn text_section(text: &str) -> Section {
+    let source = parse("Module1", text);
+    let object = read(&compile(project(vec![source.module()])).unwrap());
+    let section = object.sections.into_iter().find(|s| s.name == ".text");
+    section.expect("a text section")
+}
+
+/// The one place `expected` stands at, comparing every byte but the four of each pointer.
+fn find(section: &Section, expected: &[u8], pointers: &[usize]) -> usize {
+    let places: Vec<usize> = (0..=section.data.len() - expected.len())
+        .filter(|&at| {
+            (0..expected.len()).all(|i| {
+                pointers.iter().any(|&p| (p..p + 4).contains(&i))
+                    || section.data[at + i] == expected[i]
+            })
+        })
+        .collect();
+    assert_eq!(places.len(), 1, "{expected:02x?} in {:02x?}", section.data);
+    places[0]
+}
+
+/// The offset in the section that the pointer at `at` leads to.
+fn pointee(section: &Section, at: usize) -> usize {
+    let (_, target, kind) = section
+        .relocations
+        .iter()
+        .find(|(offset, ..)| *offset as usize == at)
+        .expect("a relocation");
+    assert_eq!(*kind, 6);
+    let addend = u32::from_le_bytes(section.data[at..at + 4].try_into().unwrap()) as usize;
+    let base = match target.split_once('+') {
+        Some((".text", base)) => usize::from_str_radix(base.trim_start_matches("0x"), 16).unwrap(),
+        None if target == ".text" => 0,
+        _ => panic!("{target}"),
+    };
+    base + addend
+}
+
+/// The pointers of the section between `from` and `from + len`, relative to `from`.
+fn pointers(section: &Section, from: usize, len: usize) -> Vec<usize> {
+    let mut all: Vec<usize> = section
+        .relocations
+        .iter()
+        .map(|(offset, ..)| *offset as usize)
+        .filter(|offset| (from..from + len).contains(offset))
+        .map(|offset| offset - from)
+        .collect();
+    all.sort_unstable();
+    all
+}
+
+/// Places a table, and checks the pointers it holds are exactly those at `at`.
+fn table(section: &Section, expected: &str, at: &[usize]) -> usize {
+    let expected = hex(expected);
+    let found = find(section, &expected, at);
+    assert_eq!(pointers(section, found, expected.len()), at);
+    found
+}
+
+/// The table of a module whose one record variable `v` needs an entry with `flags`, and takes
+/// `size` bytes of module data; returns where it stands.
+fn record_variable(section: &Section, size: u8, flags: &str) -> usize {
+    let text = format!(
+        "28 00 {size:02x} 00 00 00 01 00 00 00 00 00 | 00 00 {flags} 00 00 ff ff \
+         | 00 00 00 00 | 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
+    );
+    table(section, &text, &[0x14])
+}
+
+#[test]
+fn strings_variants_and_objects_are_listed_in_the_layout() {
+    let section = text_section(
+        "Type T\n    s As String\n    n As Integer\n    v As Variant\n    o As Object\n\
+         End Type\nDim v As T\n",
+    );
+    let layout = table(
+        &section,
+        "1e 00 1c 00 00 00 03 00 1c 00 04 2c \
+         | 00 00 01 04 01 00 | 08 00 02 04 09 00 | 18 00 03 04 19 00",
+        &[],
+    );
+    let variable = record_variable(&section, 0x20, "69 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
+fn a_fixed_length_string_numbers_itself_and_every_later_member() {
+    let section = text_section(
+        "Type T\n    a As Long\n    f As String * 3\n    b As Long\n    s As String\n\
+         End Type\nDim v As T\n",
+    );
+    let layout = table(
+        &section,
+        "26 00 14 00 00 00 03 00 10 00 04 3c \
+         | 04 00 0a 24 05 00 04 00 03 00 \
+         | 0c 00 0b 24 04 00 08 00 \
+         | 10 00 01 24 0d 00 0c 00",
+        &[],
+    );
+    let variable = record_variable(&section, 0x18, "69 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
+fn every_numeric_type_is_listed_with_its_size_once_numbered() {
+    let section = text_section(
+        "Type T\n    f As String * 1\n    a As Byte\n    b As Boolean\n    c As Integer\n\
+             d As Single\n    e As Double\n    g As Currency\n    h As Date\nEnd Type\nDim v As T\n",
+    );
+    table(
+        &section,
+        "4e 00 24 00 00 00 08 00 24 00 04 34 \
+         | 00 00 0a 24 01 00 00 00 01 00 \
+         | 02 00 0b 24 01 00 01 00 \
+         | 04 00 0b 24 02 00 02 00 \
+         | 06 00 0b 24 02 00 04 00 \
+         | 08 00 0b 24 04 00 08 00 \
+         | 0c 00 0b 24 08 00 0c 00 \
+         | 14 00 0b 24 08 00 14 00 \
+         | 1c 00 0b 24 08 00 1c 00",
+        &[],
+    );
+}
+
+#[test]
+fn a_nested_record_points_at_its_own_layout() {
+    let section = text_section(
+        "Type Inner\n    s As String\nEnd Type\nType Outer\n    n As Long\n    i As Inner\n\
+         End Type\nDim v As Outer\n",
+    );
+    let inner = table(&section, "12 00 04 00 00 00 01 00 04 00 04 2c | 00 00 01 04 01 00", &[]);
+    let outer = table(
+        &section,
+        "28 00 08 00 00 00 01 00 08 00 04 3c | 04 00 69 24 05 00 04 00 00 00 00 00 \
+         00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        &[0x14],
+    );
+    assert_eq!(pointee(&section, outer + 0x14), inner);
+    let variable = record_variable(&section, 0x0C, "69 20");
+    assert_eq!(pointee(&section, variable + 0x14), outer);
+}
+
+#[test]
+fn a_nested_record_with_nothing_to_release_records_its_size_once_numbered() {
+    let section = text_section(
+        "Type P\n    x As Long\n    y As Long\nEnd Type\nType Q\n    f As String * 1\n\
+             p As P\nEnd Type\nDim v As Q\n",
+    );
+    let layout = table(
+        &section,
+        "32 00 0c 00 00 00 02 00 0c 00 04 34 \
+         | 00 00 0a 24 01 00 00 00 01 00 \
+         | 04 00 09 24 08 00 04 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        &[],
+    );
+    let variable = record_variable(&section, 0x10, "49 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
+fn dynamic_array_members_name_their_elements() {
+    let section = text_section(
+        "Type T\n    a() As String\n    b() As String * 7\n    c() As Long\nEnd Type\nDim v As T\n",
+    );
+    let layout = table(
+        &section,
+        "2e 00 0c 00 00 00 03 00 0c 00 04 3c \
+         | 00 00 05 05 01 00 00 00 01 00 \
+         | 04 00 05 25 05 00 04 00 0a 20 00 00 07 00 \
+         | 08 00 05 25 09 00 08 00 0b 20",
+        &[],
+    );
+    let variable = record_variable(&section, 0x10, "69 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
+fn fixed_array_members_carry_their_descriptors() {
+    let section = text_section(
+        "Type T\n    s As String\n    a(1) As Long\n    w(2 To 3) As String\nEnd Type\nDim v As T\n",
+    );
+    let layout = table(
+        &section,
+        "6a 00 14 00 02 00 03 00 14 00 04 2c \
+         | 00 00 01 04 01 00 \
+         | 04 00 05 04 05 00 00 00 00 00 00 00 00 00 00 00 \
+           01 00 96 00 04 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 00 00 00 00 03 00 00 00 \
+         | 0c 00 05 04 0d 00 00 00 01 00 00 00 00 00 00 00 \
+           01 00 96 01 04 00 00 00 00 00 00 00 00 00 00 00 02 00 00 00 02 00 00 00 08 00 00 00",
+        &[],
+    );
+    let variable = record_variable(&section, 0x18, "69 20");
+    assert_eq!(pointee(&section, variable + 0x14), layout);
+}
+
+#[test]
+fn a_dynamic_array_of_records_points_at_their_layout() {
+    let section =
+        text_section("Type T\n    s As String\nEnd Type\nDim a() As T\n");
+    let layout = table(&section, "12 00 04 00 00 00 01 00 04 00 04 2c | 00 00 01 04 01 00", &[]);
+    let variable = table(
+        &section,
+        "2c 00 08 00 00 00 01 00 00 00 00 00 | 00 00 05 21 00 00 ff ff 69 20 00 00 \
+         00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        &[0x18],
+    );
+    assert_eq!(pointee(&section, variable + 0x18), layout);
+}
+
+#[test]
+fn a_record_local_is_listed_with_its_layout() {
+    let section = text_section(
+        "Type T\n    s As String\nEnd Type\nSub S()\n    Dim v As T\nEnd Sub\n",
+    );
+    let layout = table(&section, "12 00 04 00 00 00 01 00 04 00 04 2c | 00 00 01 04 01 00", &[]);
+    let frame = table(
+        &section,
+        "28 00 00 00 00 00 01 00 00 00 00 00 | 78 ff 69 20 00 00 ff ff \
+         00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00",
+        &[0x14],
+    );
+    assert_eq!(pointee(&section, frame + 0x14), layout);
+}
+
+#[test]
+fn a_record_that_releases_nothing_has_no_entry() {
+    let section = text_section(
+        "Type T\n    x As Long\n    a(3) As Integer\nEnd Type\nDim v As T\n",
+    );
+    table(&section, "0c 00 10 00 00 00 00 00 00 00 00 00", &[]);
+}
+
+#[test]
+fn record_members_that_cannot_be_described_are_refused() {
+    for members in [
+        "a(1) As Object",
+        "a(1, 2) As Long",
+        "a(1) As String * 2",
+        "a(1) As U",
+        "f As String * 1\n    e As E",
+    ] {
+        let text = format!(
+            "Enum E\n    one\nEnd Enum\nType U\n    x As Long\nEnd Type\n\
+             Type T\n    {members}\nEnd Type\nDim v As T\n"
+        );
+        let source = parse("Module1", &text);
+        let vba_type = source.bound().module_vars[0].vba_type.clone();
+        let module = "Module1".to_owned();
+        match compile(project(vec![source.module()])) {
+            Err(CompileError::Unsupported(part)) => {
+                assert_eq!(part, Unsupported::VariableType { module, vba_type }, "{members}");
+            }
+            other => panic!("{members}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn every_declared_record_has_a_layout_whether_used_or_not() {
+    let section = text_section(
+        "Type Unused\n    s As String\nEnd Type\nType Plain\n    n As Long\nEnd Type\n\
+         Sub S()\nEnd Sub\n",
+    );
+    let strings = table(&section, "12 00 04 00 00 00 01 00 04 00 04 2c | 00 00 01 04 01 00", &[]);
+    let plain = table(&section, "0c 00 04 00 00 00 00 00 04 00 04 04", &[]);
+    assert!(strings < plain, "layouts stand in declaration order");
+}
+
+#[test]
+fn an_unused_record_that_cannot_be_described_is_refused() {
+    let source = parse(
+        "Module1",
+        "Type U\n    x As Long\nEnd Type\nType T\n    a(1, 2) As Long\nEnd Type\n",
+    );
+    let name = source.bound().type_decls[1].sym_id;
+    let expected = Unsupported::VariableType {
+        module: "Module1".to_owned(),
+        vba_type: vb6_sema::sema::VbaType::UserDefined(name),
+    };
+    match compile(project(vec![source.module()])) {
+        Err(CompileError::Unsupported(part)) => assert_eq!(part, expected),
+        other => panic!("{other:?}"),
+    }
+}

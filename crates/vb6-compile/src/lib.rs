@@ -24,5 +24,7 @@ pub use procedure::{
     ArrayType, LineNumber, Procedure, ProcedureError, RecordType, Slot, SlotKind, EMPTY_FRAME_LOW,
     NO_PARAMETERS_END,
 };
-pub use project_tables::{ModuleEntry, ModuleOption, ProjectFacts, ProjectTables};
+pub use project_tables::{
+    ModuleEntry, ModuleOption, ModuleStatics, ProjectFacts, ProjectTables,
+};
 pub use stubs::{is_startup_procedure, procedure_stub, ProcedureKind};

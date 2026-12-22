@@ -53,7 +53,8 @@ fn a_record_variable_points_at_its_layout() {
     let mut records = ModuleDataRecords::new(ArenaId(0));
     let layout = Ref { arena: ArenaId(0), record: 7, offset: 4 };
     let record = SlotKind::Record(RecordType {
-        layout,
+        layout: Some(layout),
+        size: 4,
         owns_members: true,
         numbered_members: false,
         marked: false,

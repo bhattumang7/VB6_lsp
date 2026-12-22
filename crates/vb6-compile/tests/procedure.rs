@@ -98,7 +98,13 @@ fn a_fixed_length_string_records_its_length_and_is_initialised() {
 }
 
 fn record(owns_members: bool, numbered_members: bool, marked: bool) -> SlotKind {
-    SlotKind::Record(RecordType { layout: to(5), owns_members, numbered_members, marked })
+    SlotKind::Record(RecordType {
+        layout: Some(to(5)),
+        size: 4,
+        owns_members,
+        numbered_members,
+        marked,
+    })
 }
 
 #[test]

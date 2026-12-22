@@ -165,14 +165,6 @@ fn fixed_arrays_of_objects_and_of_several_dimensions_are_refused() {
 }
 
 #[test]
-fn a_record_that_holds_strings_is_refused() {
-    let text = "Type T\n    s As String\nEnd Type\nDim v As T\n";
-    let source = parse("Module1", text);
-    let vba_type = source.bound().module_vars[0].vba_type.clone();
-    assert_eq!(refused(text), Unsupported::VariableType { module: module(), vba_type });
-}
-
-#[test]
 fn an_array_of_fixed_length_strings_is_refused() {
     for text in ["Dim a() As String * 5\n", "Dim a(1) As String * 5\n"] {
         let vba_type = VbaType::Array(Box::new(VbaType::String));

@@ -18,11 +18,14 @@ pub struct Slot {
 pub enum SlotKind {
     /// Holds nothing that has to be released.
     Plain,
+    /// A number of `size` bytes held by a record, listed in a layout that has converted members.
+    Number { size: u8 },
     /// A variable-length string.
     Text,
     Variant,
     Object,
-    /// A fixed-length string that has to be released, of `length` characters.
+    /// A fixed-length string of `length` characters that is released, or converted as a record
+    /// member.
     FixedText { length: u16 },
     Record(RecordType),
     Array(Box<ArrayType>),
@@ -31,8 +34,10 @@ pub enum SlotKind {
 /// A user-defined type, as its layout describes it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordType {
-    /// The record's layout description.
-    pub layout: Ref,
+    /// The record's layout description, if it releases or converts anything.
+    pub layout: Option<Ref>,
+    /// The bytes a value takes in memory.
+    pub size: u16,
     /// The layout marks members that are released through it.
     pub owns_members: bool,
     /// The layout marks numbered members.

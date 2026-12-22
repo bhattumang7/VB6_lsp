@@ -1,13 +1,17 @@
 //! What releasing a variable takes, from how it is declared.
 
-use vb6_sema::sema::{ArrayBound, BoundModule, VbaType};
+use vb6_image::Arenas;
+use vb6_sema::sema::{ArrayBound, BoundModule, BoundTypeDecl, BoundTypeMember, VbaType};
 
-use crate::{ArrayType, SlotKind};
+use crate::procedure::ReleaseTable;
+use crate::{ArrayType, ModuleDataRecords, RecordType, Slot, SlotKind};
 
 /// The longest `String * n` that is certain to be stored in place with nothing to release.
 const LONGEST_PLAIN_FIXED_STRING: u16 = 64;
-/// The most bytes the elements of a fixed-size array may take.
+/// The most bytes the elements of a fixed-size array, or a record, may take.
 const MOST_FIXED_DATA: u64 = 0xFFE8;
+/// The alignment no record member exceeds.
+const MOST_ALIGNMENT: u64 = 4;
 
 /// Static storage whose size cannot change.
 const STATIC_FIXED: u16 = 0x0012;
@@ -34,87 +38,204 @@ pub(crate) enum KindError {
     ArrayTooLarge,
 }
 
-pub(crate) fn slot_kind(
-    module: &BoundModule,
-    declared: &Declared,
-) -> Result<SlotKind, KindError> {
-    match declared.vba_type {
-        VbaType::Array(element) => match declared.dimensions {
-            None if declared.fixed_length.is_none() => dynamic_array(module, element),
-            // Arrays of fixed-length strings are not implemented.
-            None => Err(KindError::Unsupported),
-            Some(1) => fixed_array(element, declared),
-            // The order of the bounds of several dimensions is not implemented.
-            Some(_) => Err(KindError::Unsupported),
-        },
-        other => scalar_kind(module, other, declared.fixed_length).ok_or(KindError::Unsupported),
+/// The bytes a value takes in memory and once converted for a file or an external call, and the
+/// multiple it starts on in both.
+#[derive(Debug, Clone, Copy)]
+struct Extent {
+    size: u64,
+    converted: u64,
+    alignment: u64,
+}
+
+impl Extent {
+    fn same(size: u64) -> Self {
+        Extent { size, converted: size, alignment: size.min(MOST_ALIGNMENT) }
     }
 }
 
-fn scalar_kind(
-    module: &BoundModule,
-    vba_type: &VbaType,
-    fixed_length: Option<u16>,
-) -> Option<SlotKind> {
-    if let Some(length) = fixed_length {
-        return (length <= LONGEST_PLAIN_FIXED_STRING).then_some(SlotKind::Plain);
-    }
-    match vba_type {
-        VbaType::String => Some(SlotKind::Text),
-        VbaType::Variant => Some(SlotKind::Variant),
-        VbaType::Object => Some(SlotKind::Object),
-        VbaType::UserDefined(name) if module.class_field_info.contains_key(name) => {
-            Some(SlotKind::Object)
+/// Describes the variables of one module; record layouts go into the project's descriptions.
+pub(crate) struct Kinds<'a> {
+    pub module: &'a BoundModule,
+    pub arenas: &'a mut Arenas,
+    pub tables: &'a mut ModuleDataRecords,
+}
+
+impl Kinds<'_> {
+    pub(crate) fn slot_kind(&mut self, declared: &Declared) -> Result<SlotKind, KindError> {
+        match declared.vba_type {
+            VbaType::Array(element) => match declared.dimensions {
+                None if declared.fixed_length.is_none() => {
+                    let element = self.scalar(element, None, &mut Vec::new())?.0;
+                    Ok(dynamic_array(element))
+                }
+                // Arrays of fixed-length strings are not implemented.
+                None => Err(KindError::Unsupported),
+                Some(1) if declared.fixed_length.is_none() => {
+                    Ok(fixed_array(element, declared.bounds)?.0)
+                }
+                // The order of the bounds of several dimensions is not implemented.
+                Some(_) => Err(KindError::Unsupported),
+            },
+            other => match declared.fixed_length {
+                Some(length) if length > LONGEST_PLAIN_FIXED_STRING => Err(KindError::Unsupported),
+                Some(_) => Ok(SlotKind::Plain),
+                None => Ok(match self.scalar(other, None, &mut Vec::new())?.0 {
+                    // Outside a record a number needs nothing.
+                    SlotKind::Number { .. } => SlotKind::Plain,
+                    kind => kind,
+                }),
+            },
         }
-        other => is_plain(module, other, &mut Vec::new()).then_some(SlotKind::Plain),
     }
-}
 
-/// Whether a value of a type holds nothing that has to be released or converted: a number, or a
-/// record made only of such values.
-fn is_plain(module: &BoundModule, vba_type: &VbaType, open: &mut Vec<u32>) -> bool {
-    match vba_type {
-        VbaType::Byte
-        | VbaType::Boolean
-        | VbaType::Integer
-        | VbaType::Long
-        | VbaType::Single
-        | VbaType::Double
-        | VbaType::Currency
-        | VbaType::Date => true,
-        VbaType::UserDefined(name) => {
-            if module.enum_decls.iter().any(|e| e.sym_id == *name) {
-                return true;
+    /// The kind and extent of a value that is not an array, as a record member or array element.
+    /// `open` holds the records being described: one cannot contain itself.
+    fn scalar(
+        &mut self,
+        vba_type: &VbaType,
+        fixed_length: Option<u16>,
+        open: &mut Vec<u32>,
+    ) -> Result<(SlotKind, Extent), KindError> {
+        if let Some(length) = fixed_length {
+            // Two bytes a character in memory, one once converted.
+            let units = u64::from(length);
+            let extent = Extent { size: 2 * units, converted: units, alignment: 1 };
+            return Ok((SlotKind::FixedText { length }, extent));
+        }
+        let number = |size: u8| (SlotKind::Number { size }, Extent::same(size.into()));
+        let pointer = |kind| (kind, Extent::same(4));
+        Ok(match vba_type {
+            VbaType::Byte => number(1),
+            VbaType::Boolean | VbaType::Integer => number(2),
+            VbaType::Long | VbaType::Single => number(4),
+            VbaType::Double | VbaType::Currency | VbaType::Date => number(8),
+            VbaType::String => pointer(SlotKind::Text),
+            VbaType::Object => pointer(SlotKind::Object),
+            VbaType::Variant => (SlotKind::Variant, Extent::same(16)),
+            VbaType::UserDefined(name) => {
+                let module = self.module;
+                if module.class_field_info.contains_key(name) {
+                    pointer(SlotKind::Object)
+                } else if module.enum_decls.iter().any(|e| e.sym_id == *name) {
+                    number(4)
+                } else {
+                    let record = module.type_decls.iter().find(|t| t.sym_id == *name);
+                    let record = record.ok_or(KindError::Unsupported)?;
+                    let (record, extent) = self.record(record, open)?;
+                    (SlotKind::Record(record), extent)
+                }
             }
-            let Some(record) = module.type_decls.iter().find(|t| t.sym_id == *name) else {
-                return false;
-            };
-            if open.contains(name) {
-                return false;
+            VbaType::Decimal | VbaType::Any | VbaType::Array(_) => {
+                return Err(KindError::Unsupported)
             }
-            open.push(*name);
-            let plain = record.members.iter().all(|member| {
-                let held = match &member.vba_type {
-                    VbaType::Array(element) if member.array_dims.is_some() => element,
-                    other => other,
+        })
+    }
+
+    /// The kind and extent of a record member.
+    fn member(
+        &mut self,
+        member: &BoundTypeMember,
+        open: &mut Vec<u32>,
+    ) -> Result<(SlotKind, Extent), KindError> {
+        if member.unevaluated {
+            return Err(KindError::Unsupported);
+        }
+        let VbaType::Array(element) = &member.vba_type else {
+            return self.scalar(&member.vba_type, member.fixed_string_len, open);
+        };
+        match member.array_dims {
+            None => {
+                let element = self.scalar(element, member.fixed_string_len, open)?.0;
+                Ok((dynamic_array(element), Extent::same(4)))
+            }
+            // Fixed-length string elements and several dimensions are not implemented.
+            Some(1) if member.fixed_string_len.is_none() => {
+                let (kind, element, count) = fixed_array(element, member.array_bounds.as_deref())?;
+                let stride = |size: u64| size.next_multiple_of(element.alignment) * count;
+                let extent = Extent {
+                    size: stride(element.size),
+                    converted: stride(element.converted),
+                    alignment: element.alignment,
                 };
-                member.fixed_string_len.is_none() && is_plain(module, held, open)
-            });
-            open.pop();
-            plain
+                Ok((kind, extent))
+            }
+            Some(_) => Err(KindError::Unsupported),
         }
-        VbaType::String
-        | VbaType::Variant
-        | VbaType::Object
-        | VbaType::Decimal
-        | VbaType::Any
-        | VbaType::Array(_) => false,
+    }
+
+    /// Describes every record type the module declares, in order. Each has a layout, used or
+    /// not. A failure names the type.
+    pub(crate) fn declare_types(&mut self) -> Result<(), (KindError, u32)> {
+        let module = self.module;
+        for record in &module.type_decls {
+            self.record(record, &mut Vec::new()).map_err(|error| (error, record.sym_id))?;
+        }
+        Ok(())
+    }
+
+    /// Describes a record type. Its layout is referred to only if it releases or converts
+    /// something.
+    fn record(
+        &mut self,
+        record: &BoundTypeDecl,
+        open: &mut Vec<u32>,
+    ) -> Result<(RecordType, Extent), KindError> {
+        if open.contains(&record.sym_id) {
+            return Err(KindError::Unsupported);
+        }
+        open.push(record.sym_id);
+        let mut table = ReleaseTable::record_layout();
+        let (mut end, mut converted_end, mut alignment) = (0_u64, 0_u64, 1_u64);
+        let mut numbered_enum = false;
+        for member in &record.members {
+            let (kind, extent) = self.member(member, open)?;
+            let at = end.next_multiple_of(extent.alignment);
+            let converted_at = converted_end.next_multiple_of(extent.alignment);
+            end = at + extent.size;
+            converted_end = converted_at + extent.converted;
+            alignment = alignment.max(extent.alignment);
+            if end > MOST_FIXED_DATA {
+                return Err(KindError::Unsupported);
+            }
+            let slot = Slot {
+                // Offsets are below 64K; the entry holds them as 16-bit patterns.
+                offset: at as u16 as i16,
+                number: Some(converted_at as u16),
+                number_hidden: false,
+                kind,
+            };
+            table.push(&slot).map_err(|_| KindError::Unsupported)?;
+            let enumeration = matches!(&member.vba_type, VbaType::UserDefined(name)
+                if self.module.enum_decls.iter().any(|e| e.sym_id == *name));
+            numbered_enum |= enumeration && table.is_numbered();
+        }
+        open.pop();
+        // What the entry of an enumeration member holds in a numbered layout is not implemented.
+        if numbered_enum {
+            return Err(KindError::Unsupported);
+        }
+        let size = end.next_multiple_of(alignment);
+        let converted = converted_end.next_multiple_of(alignment);
+        let extent = Extent { size, converted, alignment };
+        // Both sizes and the alignment fit, being bounded above.
+        let ((data, links), traits) = table
+            .finish_layout(size as u16, converted as u16, alignment as u8)
+            .map_err(|_| KindError::Unsupported)?;
+        let needed = traits.releases || traits.has_text;
+        let layout = self.tables.share(self.arenas, data, links);
+        let record = RecordType {
+            layout: needed.then_some(layout),
+            size: size as u16,
+            owns_members: traits.releases,
+            numbered_members: traits.has_text,
+            marked: false,
+        };
+        Ok((record, extent))
     }
 }
 
-fn dynamic_array(module: &BoundModule, element: &VbaType) -> Result<SlotKind, KindError> {
-    let element = scalar_kind(module, element, None).ok_or(KindError::Unsupported)?;
-    Ok(SlotKind::Array(Box::new(ArrayType {
+fn dynamic_array(element: SlotKind) -> SlotKind {
+    SlotKind::Array(Box::new(ArrayType {
         in_frame: false,
         no_header: true,
         opaque: false,
@@ -122,25 +243,26 @@ fn dynamic_array(module: &BoundModule, element: &VbaType) -> Result<SlotKind, Ki
         element_code: 0,
         header: Vec::new(),
         header_target: None,
-    })))
+    }))
 }
 
-/// A one-dimensional array of fixed size, with the descriptor it starts out with.
+/// A one-dimensional array of fixed size, with the descriptor it starts out with; also the extent
+/// of one element and the number of them.
 ///
 /// Arrays of objects, records, enumerations and fixed-length strings are not implemented.
-fn fixed_array(element: &VbaType, declared: &Declared) -> Result<SlotKind, KindError> {
-    if declared.fixed_length.is_some() {
-        return Err(KindError::Unsupported);
-    }
+fn fixed_array(
+    element: &VbaType,
+    bounds: Option<&[ArrayBound]>,
+) -> Result<(SlotKind, Extent, u64), KindError> {
     let (element_code, size, features, kind) = match element {
-        VbaType::Byte => (17, 1_u16, 0, SlotKind::Plain),
-        VbaType::Boolean => (11, 2, 0, SlotKind::Plain),
-        VbaType::Integer => (2, 2, 0, SlotKind::Plain),
-        VbaType::Long => (3, 4, 0, SlotKind::Plain),
-        VbaType::Single => (4, 4, 0, SlotKind::Plain),
-        VbaType::Double => (5, 8, 0, SlotKind::Plain),
-        VbaType::Currency => (6, 8, 0, SlotKind::Plain),
-        VbaType::Date => (7, 8, 0, SlotKind::Plain),
+        VbaType::Byte => (17, 1_u16, 0, SlotKind::Number { size: 1 }),
+        VbaType::Boolean => (11, 2, 0, SlotKind::Number { size: 2 }),
+        VbaType::Integer => (2, 2, 0, SlotKind::Number { size: 2 }),
+        VbaType::Long => (3, 4, 0, SlotKind::Number { size: 4 }),
+        VbaType::Single => (4, 4, 0, SlotKind::Number { size: 4 }),
+        VbaType::Double => (5, 8, 0, SlotKind::Number { size: 8 }),
+        VbaType::Currency => (6, 8, 0, SlotKind::Number { size: 8 }),
+        VbaType::Date => (7, 8, 0, SlotKind::Number { size: 8 }),
         VbaType::String => (8, 4, STRING_ELEMENTS, SlotKind::Text),
         VbaType::Variant => (12, 16, VARIANT_ELEMENTS, SlotKind::Variant),
         VbaType::Object
@@ -149,7 +271,7 @@ fn fixed_array(element: &VbaType, declared: &Declared) -> Result<SlotKind, KindE
         | VbaType::Any
         | VbaType::Array(_) => return Err(KindError::Unsupported),
     };
-    let Some([bound]) = declared.bounds else {
+    let Some([bound]) = bounds else {
         return Err(KindError::Unsupported);
     };
     let count = bound
@@ -173,7 +295,7 @@ fn fixed_array(element: &VbaType, declared: &Declared) -> Result<SlotKind, KindE
     // The count is at most the largest data size.
     header.extend((count as u32).to_le_bytes());
     header.extend(lower.to_le_bytes());
-    Ok(SlotKind::Array(Box::new(ArrayType {
+    let array = SlotKind::Array(Box::new(ArrayType {
         in_frame: false,
         no_header: false,
         opaque: false,
@@ -181,5 +303,6 @@ fn fixed_array(element: &VbaType, declared: &Declared) -> Result<SlotKind, KindE
         element_code,
         header,
         header_target: None,
-    })))
+    }));
+    Ok((array, Extent::same(size.into()), count))
 }

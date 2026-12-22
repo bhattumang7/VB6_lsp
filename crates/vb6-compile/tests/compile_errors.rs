@@ -38,13 +38,6 @@ fn a_module_that_states_binary_comparison_compiles_like_one_that_does_not() {
 }
 
 #[test]
-fn a_procedure_with_temporaries() {
-    let source = parse("Module1", "Sub S()\n    Dim i As Long\n    For i = 1 To 2\n    Next\nEnd Sub\n");
-    let expected = Unsupported::Temporaries { module: module(), procedure: "S".to_owned() };
-    assert_eq!(unsupported(refused(&source, |_| {})), expected);
-}
-
-#[test]
 fn a_long_fixed_length_string() {
     for text in ["Dim t As String * 65\n", "Sub S()\n    Dim t As String * 65\nEnd Sub\n"] {
         let source = parse("Module1", text);
@@ -54,9 +47,12 @@ fn a_long_fixed_length_string() {
 }
 
 #[test]
-fn a_static_local() {
-    let source = parse("Module1", "Sub S()\n    Static n As Long\nEnd Sub\n");
-    assert_eq!(unsupported(refused(&source, |_| {})), Unsupported::Static { module: module() });
+fn a_static_local_in_a_module_that_another_follows() {
+    let source = parse("Module1", "Sub S()\n    Static n As Long\n    n = 1\nEnd Sub\n");
+    let other = parse("Module2", "Sub T()\nEnd Sub\n");
+    let refused = compile(project(vec![source.module(), other.module()]));
+    let Err(error) = refused else { panic!("compiled") };
+    assert_eq!(unsupported(error), Unsupported::Static { module: module() });
 }
 
 #[test]

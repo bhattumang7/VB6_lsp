@@ -36,6 +36,16 @@ impl ModuleDataRecords {
         }
         let (mut data, links) = table.finish()?;
         data[2..4].copy_from_slice(&size.to_le_bytes());
+        Ok(self.share(arenas, data, links))
+    }
+
+    /// The record holding a finished table, which equal tables share.
+    pub(crate) fn share(
+        &mut self,
+        arenas: &mut Arenas,
+        data: Vec<u8>,
+        links: Vec<(usize, Ref)>,
+    ) -> Ref {
         let arena = self.arena;
         let record = *self.records.entry((data, links)).or_insert_with_key(|(data, links)| {
             let mut data = data.clone();
@@ -46,6 +56,6 @@ impl ModuleDataRecords {
             records.push(Record { name: None, body: Body::TypeTable(TypeTable { data, links }) });
             records.len() - 1
         });
-        Ok(Ref { arena, record, offset: 0 })
+        Ref { arena, record, offset: 0 }
     }
 }
