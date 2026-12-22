@@ -1,5 +1,6 @@
 //! Compiles the bound modules of a project into the tables of its program image.
 
+mod compile;
 mod constants;
 mod literals;
 mod local_order;
@@ -10,6 +11,7 @@ mod procedure;
 mod project_tables;
 mod stubs;
 
+pub use compile::{compile_project, CompileError, ModuleSource, ProjectSource, Unsupported};
 pub use constants::ConstantTable;
 pub use literals::StringLiterals;
 pub use local_order::order_locals;
