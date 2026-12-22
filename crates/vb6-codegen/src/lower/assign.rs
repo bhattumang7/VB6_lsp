@@ -1,6 +1,7 @@
 use vb6_sema::sema::operator_types;
 use crate::constants::{Code, Constant};
 use super::*;
+use super::condition::releasing;
 use super::decl::*;
 use super::expr::*;
 use super::coerce::{conversion_tag, convert};
@@ -62,6 +63,15 @@ pub(super) fn lower_assign(
         lowered?;
         emit_temp_release_list(&temps, out);
         return Ok(());
+    }
+    // A number takes what was computed from strings, which are released after
+    // the store.
+    let number = !matches!(
+        ctx.module.types.get(&target_id.0),
+        Some(VbaType::String | VbaType::Variant | VbaType::Object) | None
+    );
+    if number {
+        return releasing(ctx, out, |out| run_assign_handlers(&site, out));
     }
     run_assign_handlers(&site, out)
 }

@@ -311,6 +311,21 @@ pub(super) fn lower_string_or_variant_value(
     Ok(Some(AssignedValue { node: value.node, transfer, strings: value.strings }))
 }
 
+/// The operand that pushes a `String` by running `code`.
+pub(super) fn string_bytes(code: &Code, arena: &mut NodeArena) -> NodeRef {
+    let offset = arena.alloc_code(code);
+    arena.alloc(NodeArena::node(BYTES, STRING, offset, code.len() as u32, 0, 0))
+}
+
+/// Whether the join `id` is of constants alone, and so is made when compiled.
+pub(super) fn is_constant_join(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    join_operands(ctx, id, expr_arena).is_some_and(|parts| {
+        parts.into_iter().all(|part| {
+            matches!(expr_arena.get(part), ExprNode::Literal { .. }) || is_constant_name(ctx, part)
+        })
+    })
+}
+
 fn temporary(offset: i16, arena: &mut NodeArena) -> NodeRef {
     arena.alloc(NodeArena::node(TEMPORARY, 0, u32::from(offset as u16), 0, 0, 0))
 }
@@ -560,8 +575,7 @@ fn evaluate_operand<'a>(
     let value = if !variable && is_computed_string(ctx, id, expr_arena) {
         let mut code = Code::new();
         strings = emit_computed_string(ctx, id, expr_arena, &mut code)?;
-        let offset = arena.alloc_code(&code);
-        arena.alloc(NodeArena::node(BYTES, STRING, offset, code.len() as u32, 0, 0))
+        string_bytes(&code, arena)
     } else {
         lower_expr(ctx, id, expr_arena, arena)?
     };
@@ -657,14 +671,14 @@ fn join_operands(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<V
 
 /// A `String` that is made when the statement runs: a join, a number converted
 /// by `CStr` or a procedure's result.
-fn is_computed_string(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+pub(super) fn is_computed_string(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     string_call(ctx, id, expr_arena).is_some()
         || cstr_argument(ctx, id, expr_arena).is_some()
         || join_operands(ctx, id, expr_arena).is_some()
 }
 
 /// Push a computed string, returning the temporaries made on the way.
-fn emit_computed_string(
+pub(super) fn emit_computed_string(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,

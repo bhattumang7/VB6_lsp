@@ -396,6 +396,11 @@ fn lower_unary_operand(
 ) -> Result<NodeRef, LowerErrorKind> {
     let result = recorded_type_tag(ctx, node_id).ok_or(LowerErrorKind::UnsupportedType)?;
     let arg_type = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::Unresolved)?;
+    if k == UnaryIntrinsic::Len && *arg_type == VbaType::String {
+        if let Some([kept]) = super::condition::kept_string_operands(ctx, [arg], expr_arena, arena)? {
+            return Ok(arena.alloc(NodeArena::node(0x7d, result, kept.0, k as u32, 0, 0)));
+        }
+    }
     let root = lower_expr_coerced(ctx, arg, expr_arena, arena, None)?;
     let node = |arena: &mut NodeArena, value: NodeRef| {
         arena.alloc(NodeArena::node(0x7d, result, value.0, k as u32, 0, 0))
@@ -1364,8 +1369,15 @@ pub(super) fn lower_binop(
             _ => coerce_assign_value(ctx, id, root, tag, arena),
         }
     };
-    let mut lhs_ref = operand(lhs_id, &types.left, arena)?;
-    let mut rhs_ref = operand(rhs_id, &types.right, arena)?;
+    let strings = is_comparison_op(op) && *lhs_ty == VbaType::String && *rhs_ty == VbaType::String;
+    let made = match strings {
+        true => super::condition::kept_string_operands(ctx, [lhs_id, rhs_id], expr_arena, arena)?,
+        false => None,
+    };
+    let [mut lhs_ref, mut rhs_ref] = match made {
+        Some(operands) => operands,
+        None => [operand(lhs_id, &types.left, arena)?, operand(rhs_id, &types.right, arena)?],
+    };
     // A number compared with a `Date` is converted even if it is a `Double`.
     if precision.is_some()
         && types.right == VbaType::Date

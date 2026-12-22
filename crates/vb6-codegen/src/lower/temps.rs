@@ -77,6 +77,12 @@ impl TempPool {
         self.taken.values().sum()
     }
 
+    /// How many of them hold something to release.
+    pub(super) fn owned_taken_by_statement(&self) -> usize {
+        use TemporaryKind::{Object, String, Variant};
+        [String, Object, Variant].iter().filter_map(|kind| self.taken.get(kind)).sum()
+    }
+
     /// A temporary for the current statement.
     pub(super) fn take(&mut self, type_ctx: usize, owns: bool) -> i16 {
         let kind = TemporaryKind::of(type_ctx, owns);

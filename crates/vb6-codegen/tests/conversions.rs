@@ -200,9 +200,7 @@ fn a_new_string_from_cstr_used_any_other_way_is_refused() {
     for body in [
         "l = CStr(i)",
         "l = CLng(CStr(i))",
-        "l = Len(CStr(i))",
         "s = CStr(i) & \"1\"",
-        "If CStr(i) = \"\" Then\nEnd If",
     ] {
         let body = format!("Dim i As Integer\nDim l As Long\nDim s As String\n{body}");
         refused(&body, LowerErrorKind::UnsupportedNode);

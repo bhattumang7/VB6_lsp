@@ -29,6 +29,7 @@ use crate::node::{NodeArena, NodeRef};
 
 mod assign;
 mod coerce;
+mod condition;
 mod data;
 mod element;
 mod decl;
@@ -461,6 +462,7 @@ fn lower_body<'m>(
         line_markers: RefCell::new(Vec::new()),
         string_receiver: Cell::new(None),
         released_strings: RefCell::new(None),
+        statement_releases: RefCell::new(None),
         error_position: Cell::new(None),
         statement_position: Cell::new(None),
     };
@@ -827,6 +829,10 @@ struct LowerCtx<'m> {
     /// Set while lowering a statement that releases the `String`s it reads
     /// from class instances: the temporaries holding them, in the order read.
     released_strings: RefCell<Option<Vec<i16>>>,
+    /// Set while lowering a condition or an assignment of a number: the
+    /// temporaries of the strings its operators are given, released once it
+    /// has its value.
+    statement_releases: RefCell<Option<Vec<i16>>>,
 }
 
 impl<'m> LowerCtx<'m> {
@@ -911,6 +917,12 @@ impl<'m> LowerCtx<'m> {
     /// taken earlier.
     pub(super) fn queue_temp(&self, type_ctx: usize, offset: i16) {
         self.temps.borrow_mut().queue(type_ctx, true, vec![offset]);
+    }
+
+    /// How many temporaries holding something to release the current
+    /// statement has taken.
+    pub(super) fn owned_temps_taken(&self) -> usize {
+        self.temps.borrow().owned_taken_by_statement()
     }
 
     /// How many temporaries the current statement has taken.

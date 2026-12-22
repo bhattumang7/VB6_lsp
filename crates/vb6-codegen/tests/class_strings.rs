@@ -122,13 +122,44 @@ fn a_parenthesized_new_string_is_moved_too() {
     }
 }
 
+/// A comparison in a condition releases what it read before the branch.
+#[test]
+fn a_compared_string_is_released_before_the_branch() {
+    check(
+        "If o.F = t Then\nEnd If",
+        format!("{} 6c 4c ff 6c 70 ff fb 30 2f 4c ff 1c 1c 00 14", get("4c ff")),
+    );
+    check(
+        "If o.F = o.F Then\nEnd If",
+        format!(
+            "{} 6c 4c ff {} 6c 48 ff fb 30 32 04 00 4c ff 48 ff 1c 2e 00 14",
+            get("4c ff"),
+            get("48 ff")
+        ),
+    );
+    check(
+        "If o.F = t & s & t Then\nEnd If",
+        format!(
+            "{} 6c 4c ff 6c 70 ff 6c 74 ff 2a 23 48 ff 6c 70 ff 2a 23 44 ff fb 30 \
+             32 06 00 48 ff 4c ff 44 ff 1c 30 00 14",
+            get("4c ff")
+        ),
+    );
+}
+
+#[test]
+fn a_string_measured_or_compared_for_a_number_is_released_after_the_store() {
+    check("n = Len(o.F)", format!("{} 6c 4c ff 4a 71 6c ff 2f 4c ff 14", get("4c ff")));
+    check(
+        "n = (o.F = t)",
+        format!("{} 6c 4c ff 6c 70 ff fb 30 e7 71 6c ff 2f 4c ff 14", get("4c ff")),
+    );
+}
+
 /// Where the statement would not release the temporary, the read is refused.
 #[test]
 fn other_uses_of_the_string_are_refused() {
     for statement in [
-        "If o.F = t Then n = 1",
-        "n = (o.F = t)",
-        "n = Len(o.F)",
         "s = CStr(o.F)",
         "s = t & (n & o.F)",
         "Print #1, t & o.F",
@@ -145,15 +176,10 @@ fn a_join_that_nothing_would_release_is_refused() {
     for statement in [
         "n = s & t",
         "n = CLng(s & t)",
-        "n = (s & t = \"a\")",
-        "If s & t = \"a\" Then n = 1",
         "n = InStr(s & t, s)",
-        "n = Len(s & t)",
         "n = -(s & t)",
         "n = (s + t) + 1",
-        "n = (s & t) Like s",
         "Select Case s & t\nEnd Select",
-        "Do While s & t = s\nLoop",
         "s = (s & t) + t",
         "s = (n & n)",
     ] {

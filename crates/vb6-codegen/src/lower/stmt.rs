@@ -1,5 +1,6 @@
 use crate::constants::Code;
 use super::*;
+use super::condition::{lower_condition, lower_negated_condition};
 use super::assign::*;
 use super::decl::*;
 use super::frame;
@@ -649,8 +650,7 @@ pub(super) fn lower_if(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
-    let cond_bytes = lower_expr_to_bytes(ctx, cond_id, expr_arena)?;
-    out.append(&cond_bytes);
+    lower_condition(ctx, cond_id, expr_arena, out)?;
 
     // BranchFalse — opcode 0x1c + 2-byte absolute target (patched below)
     let branch_false_patch = emit_branch_placeholder(out, 0x1c);
@@ -693,8 +693,7 @@ pub(super) fn lower_while(
 ) -> Result<(), LowerErrorKind> {
     let loop_start = out.len() as u16;
 
-    let cond_bytes = lower_expr_to_bytes(ctx, cond_id, expr_arena)?;
-    out.append(&cond_bytes);
+    lower_condition(ctx, cond_id, expr_arena, out)?;
 
     let branch_false_patch = emit_branch_placeholder(out, 0x1c);
 
@@ -732,27 +731,6 @@ pub(super) fn negate_comparison(op: BinOpKind) -> Option<BinOpKind> {
         BinOpKind::Le => BinOpKind::Gt,
         _ => return None,
     })
-}
-
-/// Emit the bytes for a loop `Until` condition as its negation (`While Not cond`).
-/// Returns `Some(bytes)` when the condition is a negatable comparison; `None`
-/// otherwise (the caller then uses the non-negated condition + branch-on-true).
-pub(super) fn lower_negated_condition_bytes(
-    ctx: &LowerCtx,
-    cond_id: NodeId,
-    expr_arena: &ExprArena,
-) -> Result<Option<Code>, LowerErrorKind> {
-    if let ExprNode::BinOp { op, lhs, rhs } = expr_arena.get(cond_id) {
-        if let Some(neg) = negate_comparison(*op) {
-            let (lhs_id, rhs_id) = (*lhs, *rhs);
-            let mut arena = NodeArena::new();
-            let root = lower_binop(ctx, neg, lhs_id, rhs_id, expr_arena, &mut arena)?;
-            let mut emitter = Emitter::new(&arena);
-            emitter.emit_expr(root, 1);
-            return Ok(Some(emitter.into_code()));
-        }
-    }
-    Ok(None)
 }
 
 pub(super) fn lower_do(
@@ -796,8 +774,7 @@ pub(super) fn lower_do_inner(
             // VB6 compiles `Do Until cond` as `Do While Not cond`: for a
             // comparison the negation folds into the compare opcode and the exit
             // branch is BranchFalse (0x1c) — byte-identical to PreWhile.
-            if let Some(neg_bytes) = lower_negated_condition_bytes(ctx, cond, expr_arena)? {
-                out.append(&neg_bytes);
+            if lower_negated_condition(ctx, cond, expr_arena, out)? {
                 let branch_false_patch = emit_branch_placeholder(out, 0x1c);
                 lower_block(ctx, body_id, expr_arena, out)?;
                 out.push(0x1e);
@@ -807,8 +784,7 @@ pub(super) fn lower_do_inner(
             }
 
             // Non-comparison condition: exit when the condition is true.
-            let cond_bytes = lower_expr_to_bytes(ctx, cond, expr_arena)?;
-            out.append(&cond_bytes);
+            lower_condition(ctx, cond, expr_arena, out)?;
             let branch_true_patch = emit_branch_placeholder(out, 0x1d);
             lower_block(ctx, body_id, expr_arena, out)?;
             out.push(0x1e);
@@ -824,8 +800,7 @@ pub(super) fn lower_do_inner(
             // The condition is a statement of its own.
             ctx.temps.borrow_mut().end_statement();
 
-            let cond_bytes = lower_expr_to_bytes(ctx, cond, expr_arena)?;
-            out.append(&cond_bytes);
+            lower_condition(ctx, cond, expr_arena, out)?;
 
             // BranchTrue back to start — "Loop While" continues when true
             out.push(0x1d);
@@ -842,15 +817,13 @@ pub(super) fn lower_do_inner(
 
             // `Loop Until cond` = `Loop While Not cond`: negated comparison +
             // BranchTrue back to start (mirrors PostWhile).
-            if let Some(neg_bytes) = lower_negated_condition_bytes(ctx, cond, expr_arena)? {
-                out.append(&neg_bytes);
+            if lower_negated_condition(ctx, cond, expr_arena, out)? {
                 out.push(0x1d);
                 out.extend_from_slice(&loop_start.to_le_bytes());
                 return Ok(());
             }
 
-            let cond_bytes = lower_expr_to_bytes(ctx, cond, expr_arena)?;
-            out.append(&cond_bytes);
+            lower_condition(ctx, cond, expr_arena, out)?;
             // BranchFalse back to start — "Loop Until" continues when still false
             out.push(0x1c);
             out.extend_from_slice(&loop_start.to_le_bytes());
