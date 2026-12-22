@@ -47,23 +47,80 @@ pub fn within_reach(pixel: i32) -> i32 {
     pixel.clamp(-FURTHEST_PIXEL - 1, FURTHEST_PIXEL)
 }
 
-/// Move a control `by` pixels: all four numbers become whole pixels. A `windowed`
-/// control starts from the window as created, which is within reach and no larger
-/// than the reach either way, and is then moved as far as asked. What has no window
-/// of its own has no such bounds.
-pub fn move_by(twips: &mut [i32; 4], by: [i32; 2], windowed: bool, environment: &Environment) {
+/// The furthest a window can be moved to, in pixels, on the far and the near side.
+const FURTHEST_MOVE: (i64, i64) = (i16::MIN as i64, i16::MAX as i64);
+
+/// How far a control was moved along one axis, in one or more steps.
+#[derive(Debug, Clone, Copy)]
+struct Travel {
+    distance: i64,
+    /// Where a window that was moved can be, after stopping at each step.
+    low: i64,
+    high: i64,
+}
+
+/// The moves a control went through after it was read. What its container draws goes
+/// the whole distance; a window stops at each step no further than it can be moved to.
+#[derive(Debug, Clone, Copy)]
+pub struct Moved([Travel; 2]);
+
+impl Default for Moved {
+    fn default() -> Self {
+        let (low, high) = FURTHEST_MOVE;
+        Self(
+            [Travel {
+                distance: 0,
+                low,
+                high,
+            }; 2],
+        )
+    }
+}
+
+impl Moved {
+    /// These moves followed by one of `by` pixels.
+    pub fn then(self, by: [i32; 2]) -> Self {
+        let (near, far) = FURTHEST_MOVE;
+        let step = |travel: Travel, by: i32| {
+            let by = i64::from(by);
+            Travel {
+                distance: travel.distance + by,
+                low: (travel.low + by).clamp(near, far),
+                high: (travel.high + by).clamp(near, far),
+            }
+        };
+        Self([step(self.0[0], by[0]), step(self.0[1], by[1])])
+    }
+
+    /// Where the pixel `from` along `side` (0 across, 1 down) is after the moves.
+    pub fn apply(&self, side: usize, from: i32, windowed: bool) -> i32 {
+        let travel = self.0[side];
+        let to = i64::from(from) + travel.distance;
+        if windowed {
+            to.clamp(travel.low, travel.high) as i32
+        } else {
+            // Drawn positions are 32-bit numbers that wrap.
+            to as i32
+        }
+    }
+}
+
+/// Move a control: all four numbers become whole pixels. A `windowed` control starts
+/// from the window as created, which is within reach and no larger than the reach
+/// either way, and is then moved step by step. What has no window of its own has no
+/// such bounds.
+pub fn move_control(
+    twips: &mut [i32; 4],
+    moved: &Moved,
+    windowed: bool,
+    environment: &Environment,
+) {
     let x = environment.twips_per_pixel_x;
     let y = environment.twips_per_pixel_y;
     let [left, top, width, height] = *twips;
-    let at = |value: i32, offset: i32| {
-        if !windowed {
-            return value.wrapping_add(offset);
-        }
-        let moved = within_reach(value).wrapping_add(offset);
-        if i16::try_from(moved).is_err() {
-            unimplemented!("find where a window moved to pixel {moved} is held")
-        }
-        moved
+    let at = |side, value: i32| {
+        let from = if windowed { within_reach(value) } else { value };
+        moved.apply(side, from, windowed)
     };
     let size = |value: i32| {
         if windowed {
@@ -73,10 +130,10 @@ pub fn move_by(twips: &mut [i32; 4], by: [i32; 2], windowed: bool, environment: 
         }
     };
     *twips = [
-        at(pixels(left, x), by[0]) * x,
-        at(pixels(top, y), by[1]) * y,
-        size(pixels(width, x)) * x,
-        size(pixels(height, y)) * y,
+        at(0, pixels(left, x)).wrapping_mul(x),
+        at(1, pixels(top, y)).wrapping_mul(y),
+        size(pixels(width, x)).wrapping_mul(x),
+        size(pixels(height, y)).wrapping_mul(y),
     ];
 }
 

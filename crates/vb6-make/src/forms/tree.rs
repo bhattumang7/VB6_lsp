@@ -11,7 +11,7 @@ use super::record::{self, Context};
 use super::scale::{Environment, ExternalControl, Scale};
 use super::tables::EXTERNAL;
 use super::value::{self, Files};
-use super::window;
+use super::window::{self, Moved};
 use super::FormError;
 
 /// The first child of the record just written follows.
@@ -51,8 +51,8 @@ struct Walk<'a> {
 /// A loaded control with the controls it holds once the form is loaded.
 struct Node<'a> {
     block: &'a BeginBlock,
-    /// How many pixels the control was moved after it was read.
-    moved: Option<[i32; 2]>,
+    /// The moves of the control after it was read.
+    moved: Option<Moved>,
     /// Those with a window, from the first in the stack to the last.
     windows: Vec<Node<'a>>,
     /// Those their container draws.
@@ -315,8 +315,7 @@ impl Walk<'_> {
                 .iter_mut()
                 .chain(&mut container.drawn[after_drawn..]);
             for follower in followers {
-                let [x, y] = follower.moved.unwrap_or_default();
-                follower.moved = Some([x.wrapping_add(by[0]), y.wrapping_add(by[1])]);
+                follower.moved = Some(follower.moved.unwrap_or_default().then(by));
             }
         }
         if let Some(at) = window {
@@ -330,7 +329,7 @@ impl Walk<'_> {
         &'c self,
         block: &BeginBlock,
         container: Scale,
-        moved: Option<[i32; 2]>,
+        moved: Option<Moved>,
     ) -> Result<Context<'c>, FormError> {
         Ok(Context {
             environment: self.environment,

@@ -316,12 +316,60 @@ fn a_holder_moves_what_it_holds_by_where_its_window_is() {
 }
 
 #[test]
-#[should_panic(expected = "find where a window moved to pixel 49149 is held")]
-fn a_window_moved_past_sixteen_bits_is_not_worked_out() {
-    let far = "Left = 500000\n Top = 60\n Width = 1000\n Height = 500";
-    let second = block("CommandButton", "Q", far, "");
-    let third = block("CommandButton", "R", far, "");
-    let holder = block("CommandButton", "O", far, &third);
-    let inner = [holder, second].join("\n");
-    let _ = encode(&form(&block("CommandButton", "P", far, &inner)));
+fn a_window_stops_at_each_move_no_further_than_it_can_be_moved() {
+    let place = |left: i32| format!("Left = {left}\n Top = 60\n Width = 1000\n Height = 500");
+    let (far, near) = (place(500_000), place(-500_000));
+    // A is made at pixel -16384, B, C and R at 16383, and each holds the next.
+    let r = block("CommandButton", "R", &far, "");
+    let c = block("CommandButton", "C", &far, &r);
+    let b = block("CommandButton", "B", &far, &c);
+    let output = encode(&form(&block("CommandButton", "A", &near, &b)));
+    // R moves by C to 32766, by B to 32767 and not to 49149, then by A back to 16383.
+    // C is moved by B to 32766 and by A to 16382; B by A to -1.
+    assert_once(
+        &output,
+        &[[245_730, 180, 1005, 504], [245_745, 240, 1005, 504]],
+    );
+    let expected: Vec<u8> = [-15_i16, 120, 1005, 504]
+        .iter()
+        .flat_map(|n| n.to_le_bytes())
+        .collect();
+    assert_eq!(
+        output
+            .windows(expected.len())
+            .filter(|w| *w == expected)
+            .count(),
+        1
+    );
 }
+
+#[test]
+fn a_window_is_moved_no_further_on_the_near_side_or_downwards() {
+    let far = "Left = -500000\n Top = 500000\n Width = 1000\n Height = 500";
+    let r = block("CommandButton", "R", far, "");
+    let c = block("CommandButton", "C", far, &r);
+    let output = encode(&form(&block("CommandButton", "B", far, &c)));
+    // C is moved by B to -32768; R by C to -32768 and by B no further. Downwards
+    // C goes to pixel 32766 and R stops at 32767.
+    let place = long([-491_520, 393_192, 1005, 504]);
+    let lower = long([-491_520, 393_204, 1005, 504]);
+    for expected in [place, lower] {
+        assert_eq!(
+            output
+                .windows(expected.len())
+                .filter(|w| *w == expected)
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_drawn_position_wraps_when_moved_past_its_numbers() {
+    let far = "Left = 2000000000\n Top = 60\n Width = 1000\n Height = 500";
+    let inner = block("Label", "B", far, "");
+    let output = encode(&form(&block("Label", "A", far, &inner)));
+    // Pixel 133333333 moved by as much again, in twips as a 32-bit number.
+    assert_once(&output, &[[-294_967_306, 120, 1005, 504]]);
+}
+

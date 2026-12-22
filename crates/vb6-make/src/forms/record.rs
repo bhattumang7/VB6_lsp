@@ -24,8 +24,8 @@ pub struct Context<'a> {
     pub container: Scale,
     /// Whether the control is a menu with menus below it.
     pub has_submenu: bool,
-    /// How many pixels a control read inside one that holds none was moved.
-    pub moved: Option<[i32; 2]>,
+    /// The moves of a control read inside one that holds none.
+    pub moved: Option<window::Moved>,
     /// The window the form gives an aligned control: left, top, width, height in pixels.
     pub aligned: Option<[i32; 4]>,
     /// The place in the tab order, for the classes that have one.
@@ -668,9 +668,11 @@ fn write_property(
             None if property.default.is_some() => {}
             None if matches!(line_name, "Left" | "Top") => {
                 let at = if line_name == "Left" {
-                    context.moved.map_or(0, |by| by[0]) * context.environment.twips_per_pixel_x
+                    moved_from_origin(class, context, 0)
+                        .wrapping_mul(context.environment.twips_per_pixel_x)
                 } else {
-                    context.moved.map_or(0, |by| by[1]) * context.environment.twips_per_pixel_y
+                    moved_from_origin(class, context, 1)
+                        .wrapping_mul(context.environment.twips_per_pixel_y)
                 };
                 out.push(code);
                 out.extend_from_slice(&at.to_le_bytes());
@@ -893,7 +895,7 @@ pub fn place(
     window::settle(&mut twips, class, block, context)?;
     window::fit_picture(&mut twips, class, block, context)?;
     if let Some(by) = context.moved {
-        window::move_by(&mut twips, by, windowed(class, context), context.environment);
+        window::move_control(&mut twips, &by, windowed(class, context), context.environment);
     }
     Ok(twips)
 }
@@ -950,10 +952,18 @@ pub fn origin(
         if windowed(class, context) {
             pixel = window::within_reach(pixel);
         }
-        let moved = context.moved.map_or(0, |by| by[i]);
-        at[i] = pixel.wrapping_add(moved);
+        at[i] = context
+            .moved
+            .map_or(pixel, |m| m.apply(i, pixel, windowed(class, context)));
     }
     Ok(at)
+}
+
+/// Where a control that was at the origin is along `side` after its moves.
+fn moved_from_origin(class: &Class, context: &Context<'_>, side: usize) -> i32 {
+    context
+        .moved
+        .map_or(0, |m| m.apply(side, 0, windowed(class, context)))
 }
 
 fn write_position(
