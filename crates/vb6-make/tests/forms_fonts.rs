@@ -239,8 +239,7 @@ fn the_numbers_of_a_font_block_may_be_written_in_any_numeric_form() {
         ("8.25", 82_500),
         ("14.", 140_000),
         (".5", 5_000),
-        ("0", 0),
-        ("-0.0", 0),
+        ("19660.9999", 196_609_999),
     ] {
         assert_eq!(
             stored(&members(size, "0", "400")),
@@ -292,4 +291,99 @@ fn the_last_of_two_font_blocks_is_the_font() {
     let mut expected = form_with_font(font("Arial", 0, 400, 0, 120_000));
     expected.push(4);
     assert_eq!(stored(&lines), expected);
+}
+
+/// A form whose font lines give a font unlike the default in every member, followed by
+/// a block of `members`.
+fn over_lines(members: &str) -> String {
+    format!(
+        "FontName = \"Courier\"\n FontSize = 12\n FontBold = -1\n FontItalic = -1\n \
+         FontStrikethru = -1\n FontUnderline = -1\n BeginProperty Font\n {members}\n EndProperty"
+    )
+}
+
+fn form_font(name: &str, charset: u16, weight: u16, flags: u8, size: u32) -> Vec<u8> {
+    let mut out = form_with_font(font(name, charset, weight, flags, size));
+    out.push(4);
+    out
+}
+
+#[test]
+fn a_member_a_font_block_lacks_stays_as_the_font_had_it() {
+    let charset = environment().charset_of(b"Courier").map_or(u16::MAX, u16::from);
+    for (members, expected) in [
+        ("", form_font("Courier", charset, 700, 14, 120_000)),
+        ("Name = \"Arial\"", form_font("Arial", charset, 700, 14, 120_000)),
+        ("Name = \"COURIER\"", form_font("Courier", charset, 700, 14, 120_000)),
+        ("Size = 8.25", form_font("Courier", charset, 700, 14, 82_500)),
+        ("Charset = 2", form_font("Courier", 2, 700, 14, 120_000)),
+        ("Weight = 100", form_font("Courier", charset, 100, 14, 120_000)),
+        ("Italic = 0", form_font("Courier", charset, 700, 12, 120_000)),
+        ("Underline = 0", form_font("Courier", charset, 700, 10, 120_000)),
+        ("Strikethrough = 0", form_font("Courier", charset, 700, 6, 120_000)),
+        // A number out of the 16-bit range does not convert.
+        ("Charset = 40000", form_font("Courier", charset, 700, 14, 120_000)),
+        ("Weight = -40000", form_font("Courier", charset, 700, 14, 120_000)),
+        ("Bold = 0\n Other = \"x\"", form_font("Courier", charset, 700, 14, 120_000)),
+        // The first of two members with one name is read.
+        ("Weight = 100\n weight = 200", form_font("Courier", charset, 100, 14, 120_000)),
+    ] {
+        assert_eq!(stored(&over_lines(members)), expected, "{members}");
+    }
+}
+
+#[test]
+fn values_a_font_refuses() {
+    let long = format!("\"{}\"", "a".repeat(32));
+    for (property, value) in [
+        ("Name", long.as_str()),
+        ("Size", "0"),
+        ("Size", "-0.0"),
+        ("Size", "-8"),
+        ("Size", "-8.25"),
+        ("Size", "19661"),
+        ("Charset", "256"),
+        ("Charset", "-1"),
+        ("Weight", "1001"),
+        ("Weight", "-1"),
+    ] {
+        let lines = over_lines(&format!("{property} = {value}"));
+        assert_eq!(
+            encode_with(&form(&lines), &[]),
+            Err(FormError::Refused {
+                control: "F".into(),
+                property: property.into(),
+                value: value.into(),
+            }),
+            "{property} = {value}"
+        );
+    }
+}
+
+#[test]
+fn the_largest_values_a_font_takes() {
+    let name = "a".repeat(31);
+    let members = format!("Name = \"{name}\"\n Charset = 255\n Weight = 1000");
+    assert_eq!(
+        stored(&over_lines(&members)),
+        form_font(&name, 255, 1000, 14, 120_000)
+    );
+}
+
+#[test]
+fn every_member_of_every_font_block_has_to_read() {
+    let bad = "BeginProperty Font\n Unused = yes\n EndProperty";
+    for lines in [
+        bad.to_string(),
+        format!("{bad}\n{}", block("Arial")),
+    ] {
+        assert_eq!(
+            encode_with(&form(&lines), &[]),
+            Err(FormError::Refused {
+                control: "F".into(),
+                property: "Unused".into(),
+                value: "yes".into(),
+            })
+        );
+    }
 }

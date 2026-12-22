@@ -638,13 +638,6 @@ fn errors() {
         error("Begin VB.Menu M\n Begin VB.Timer T\n End\n End"),
         FormError::MisplacedMenu("T".into())
     );
-    assert_eq!(
-        error("BeginProperty Font\n Name = \"Arial\"\n EndProperty"),
-        FormError::MissingProperty {
-            control: "F".into(),
-            property: "Font.Size".into()
-        }
-    );
     let many: String = (0..255)
         .map(|i| format!("Begin VB.Menu M{i}\n End\n"))
         .collect();

@@ -288,89 +288,145 @@ impl<'a> Value<'a> {
         Err(self.refused())
     }
 
-    fn member_flag(&self) -> Result<bool, FormError> {
+    /// The member as a Boolean. `None` if it does not convert, which leaves the font
+    /// as it was.
+    fn member_flag(&self) -> Result<Option<bool>, FormError> {
         Ok(match self.member()? {
-            Member::Whole(n) => n != 0,
+            Member::Whole(n) => Some(n != 0),
             Member::Real(d) if !d.exponent => {
-                d.whole.bytes().chain(d.fraction.bytes()).any(|b| b != b'0')
+                Some(d.whole.bytes().chain(d.fraction.bytes()).any(|b| b != b'0'))
             }
             _ => unimplemented!("conversion of {} to a Boolean member", self.text),
         })
     }
 
-    fn member_short(&self) -> Result<i16, FormError> {
-        let number = match self.member()? {
+    /// The member as a 16-bit number, or `None` if it is out of that range.
+    fn member_short(&self) -> Result<Option<i16>, FormError> {
+        Ok(match self.member()? {
             Member::Whole(n) => i16::try_from(n).ok(),
             Member::Real(d) if !d.exponent && d.fraction.bytes().all(|b| b == b'0') => {
                 let sign = if d.negative { "-" } else { "" };
                 format!("{sign}0{}", d.whole).parse().ok()
             }
-            _ => None,
-        };
-        Ok(number.unwrap_or_else(|| unimplemented!("conversion of {} to a 16-bit member", self.text)))
+            _ => unimplemented!("conversion of {} to a 16-bit member", self.text),
+        })
     }
 
-    /// A size in points as a currency value: ten-thousandths.
-    fn member_size(&self) -> Result<u32, FormError> {
+    /// A 16-bit member the font takes from zero to `largest`.
+    fn member_unsigned(&self, largest: u16) -> Result<Option<u16>, FormError> {
+        self.member_short()?
+            .map(|n| {
+                u16::try_from(n)
+                    .ok()
+                    .filter(|&n| n <= largest)
+                    .ok_or_else(|| self.refused())
+            })
+            .transpose()
+    }
+
+    /// A size in points as a currency value, ten-thousandths, on a screen of `dpi`
+    /// dots to the inch.
+    fn member_size(&self, dpi: u64) -> Result<u32, FormError> {
         let ten_thousandths = match self.member()? {
-            Member::Whole(n) if n >= 0 => u64::try_from(n).ok().map(|n| n * 10_000),
+            Member::Whole(n) => u64::try_from(n).ok().map(|n| n * 10_000),
             Member::Real(d) if !d.exponent && d.fraction.len() <= 4 => {
                 let digits = format!("0{}{:0<4}", d.whole, d.fraction);
-                digits.parse::<u64>().ok().filter(|&n| !d.negative || n == 0)
+                digits.parse::<u64>().ok().filter(|_| !d.negative)
             }
-            Member::Real(d) if !d.negative => None,
-            Member::Text => None,
-            _ => return Err(self.bad()),
+            _ => unimplemented!("conversion of {} to a font size", self.text),
         };
-        Ok(ten_thousandths
+        ten_thousandths
+            .filter(|&n| n > 0 && n <= LARGEST_SIZE && n / 10_000 * dpi < LARGEST_HEIGHT)
             .and_then(|n| u32::try_from(n).ok())
-            .unwrap_or_else(|| unimplemented!("conversion of {} to a font size", self.text)))
+            .ok_or_else(|| self.refused())
     }
 }
 
-/// The font a `BeginProperty Font` block describes.
-pub fn font(
+/// The longest face name, in characters, that a font takes.
+const LONGEST_FACE: usize = 31;
+/// The largest size of a font: 65535 points, in ten-thousandths.
+const LARGEST_SIZE: u64 = 655_350_000;
+/// A font's height on the screen, in dots, stays below this.
+const LARGEST_HEIGHT: u64 = 0x24_0000;
+
+/// Every member of a property block has to read as a text or a number, whether or
+/// not the object has a use for it.
+pub fn check_members(
     control: &str,
     members: &[Property],
     companions: &Companions<'_>,
+) -> Result<(), FormError> {
+    for property in members {
+        if let PropValue::Scalar(text) = &property.value {
+            if !text.contains(':') {
+                Value {
+                    control,
+                    property: property.name.as_str(),
+                    text,
+                    companions,
+                }
+                .member()?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The font `start` with the members of a `BeginProperty Font` block put into it. A
+/// member the block lacks, or whose value does not convert, stays as it was.
+pub fn font(
+    control: &str,
+    members: &[Property],
+    start: &StdFontRecord,
+    dpi: u64,
+    companions: &Companions<'_>,
 ) -> Result<StdFontRecord, FormError> {
+    // Of two members with one name, the first is read.
     let member = |name: &str| {
-        let mut named = members
+        members
             .iter()
-            .filter(|p| p.name.eq_ignore_ascii_case(name));
-        if named.nth(1).is_some() {
-            unimplemented!("which of two members called {name} a property block gives");
-        }
-        find_in(control, members, name, companions).ok_or_else(|| FormError::MissingProperty {
-            control: control.to_string(),
-            property: format!("Font.{name}"),
-        })
+            .find(|p| p.name.eq_ignore_ascii_case(name))
+            .and_then(|p| find_in(control, std::slice::from_ref(p), name, companions))
     };
-    let size_times_10k = member("Size")?.member_size()?;
-    let style = [
-        ("Italic", 0x02),
+    let mut font = start.clone();
+    if let Some(name) = member("Name") {
+        let Member::Text = name.member()? else {
+            unimplemented!("conversion of a number to a font name");
+        };
+        let face = name.string()?;
+        if face.len() > LONGEST_FACE {
+            return Err(name.refused());
+        }
+        // A name that differs only in case keeps the spelling the font has.
+        if !face.eq_ignore_ascii_case(&font.name) {
+            font.name = face;
+        }
+    }
+    if let Some(size) = member("Size") {
+        font.size_times_10k = size.member_size(dpi)?;
+    }
+    if let Some(charset) = member("Charset") {
+        if let Some(n) = charset.member_unsigned(255)? {
+            font.charset = n;
+        }
+    }
+    if let Some(weight) = member("Weight") {
+        if let Some(n) = weight.member_unsigned(1000)? {
+            font.weight = n;
+        }
+    }
+    for (name, bit) in [
         ("Underline", 0x04),
+        ("Italic", 0x02),
         ("Strikethrough", 0x08),
-    ];
-    let mut flags = 0;
-    for (name, bit) in style {
-        if member(name)?.member_flag()? {
-            flags |= bit;
+    ] {
+        if let Some(style) = member(name) {
+            match style.member_flag()? {
+                Some(true) => font.flags |= bit,
+                Some(false) => font.flags &= !bit,
+                None => {}
+            }
         }
     }
-    let name = member("Name")?;
-    let Member::Text = name.member()? else {
-        unimplemented!("conversion of a number to a font name");
-    };
-    let face = name.string()?;
-    if face.len() > 255 {
-        return Err(name.bad());
-    }
-    Ok(StdFontRecord {
-        charset: member("Charset")?.member_short()? as u16,
-        flags,
-        weight: member("Weight")?.member_short()? as u16,
-        size_times_10k,
-        name: face,
-    })
+    Ok(font)
 }

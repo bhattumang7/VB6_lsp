@@ -1000,13 +1000,19 @@ pub fn font_of(
             }
         }
     }
-    // Each block replaces the font as it is read.
+    // Every block is read; the last one is put into the font.
+    let mut last = None;
     for property in &block.properties {
         if let PropValue::Bag(members) = &property.value {
             if property.name.eq_ignore_ascii_case("Font") {
-                font = value::font(&block.name, members, companions)?;
+                value::check_members(&block.name, members, companions)?;
+                last = Some(members);
             }
         }
+    }
+    if let Some(members) = last {
+        let dpi = 1440 / u64::from(environment.twips_per_pixel_y.unsigned_abs());
+        font = value::font(&block.name, members, &font, dpi, companions)?;
     }
     Ok(font)
 }
