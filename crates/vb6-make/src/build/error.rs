@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use vb6_build::ObjectNameError;
 use vb6_compile::CompileError;
 use vb6_link::LinkError;
+use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::icon::IconError;
 use crate::options::Rejection;
@@ -49,8 +50,8 @@ pub enum BuildError {
     AmbiguousName(String),
     /// The project's own conditional compilation arguments cannot be read.
     ConditionalConstants,
-    /// A module has errors: their codes and the offsets they are at.
-    Source { module: String, errors: Vec<(u32, u32)> },
+    /// A module has errors.
+    Source { module: String, errors: Vec<Diagnostic> },
     Resources(ResourceFileError),
     Icon(IconError),
     Compile(CompileError),
@@ -76,7 +77,7 @@ impl BuildError {
         };
         let with_path = |text: &str, path: &PathBuf| format!("{text}: '{}'", path.display());
         Some(match rejection {
-            Rejection::Unlicensed => return None,
+            Rejection::Unlicensed => "No make available in the Working Model Edition".into(),
             Rejection::UnattendedWithUserInterface => {
                 "Unattended Project Cannot be visible at runtime.".into()
             }
@@ -101,9 +102,9 @@ impl fmt::Display for BuildError {
             return f.write_str(&message);
         }
         match self {
-            BuildError::Rejected(_) => f.write_str("no licensed edition"),
             // These have a message.
-            BuildError::MainNameTaken
+            BuildError::Rejected(_)
+            | BuildError::MainNameTaken
             | BuildError::InvalidUseOfProperty
             | BuildError::AmbiguousName(_) => Ok(()),
             BuildError::Unsupported { part, name } => write!(f, "not supported yet: {part:?} {name}"),

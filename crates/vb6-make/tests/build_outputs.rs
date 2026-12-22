@@ -43,8 +43,9 @@ fn an_output_file_in_use_is_refused_and_logged() {
         "{error:?}"
     );
     let log = folder.path.join("log.txt");
-    write_log(&log, &error, encoding_rs::WINDOWS_1252).unwrap();
-    let expected = format!("\r\nPermission denied: '{}'\r\n", output.display());
+    write_log(&log, Some("p.exe"), Err(&error), encoding_rs::WINDOWS_1252).unwrap();
+    let expected =
+        format!("\r\nPermission denied: '{}'\r\nBuild of 'p.exe' failed.\r\n", output.display());
     assert_eq!(std::fs::read(&log).unwrap(), expected.as_bytes());
     drop(held);
     assert_eq!(std::fs::read(&output).unwrap(), b"old");

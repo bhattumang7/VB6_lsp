@@ -36,6 +36,14 @@ pub(super) struct Module {
     pub method_count: u32,
 }
 
+/// The standard modules of a project, parsed.
+pub(super) struct Modules {
+    pub modules: Vec<Module>,
+    /// The errors of the first module that has any. They are reported when the
+    /// program is compiled, after every reason not to start on it.
+    pub errors: Option<BuildError>,
+}
+
 /// The methods a standard module records: its `Sub`, `Function` and `Property`
 /// procedures and its `Declare` statements, whatever their visibility. The
 /// number is kept in 16 bits.
@@ -139,9 +147,11 @@ impl Project {
         &self,
         input: &BuildInput,
         _settings: &ProjectSettings,
-    ) -> Result<Vec<Module>, BuildError> {
+    ) -> Result<Modules, BuildError> {
         let constants = self.constants(input)?;
-        self.file
+        let mut first_errors = None;
+        let modules = self
+            .file
             .modules
             .iter()
             .map(|member| {
@@ -153,20 +163,20 @@ impl Project {
                 let mut parser = Parser::new(&mut context, source.as_bytes());
                 parser.set_conditional_constants(constants.clone());
                 let top = parser.parse_module(&mut arena);
-                let errors: Vec<(u32, u32)> =
-                    parser.diagnostics.items().iter().map(|d| (d.code, d.span.start)).collect();
+                let errors = parser.diagnostics.items().to_vec();
                 let spans = std::mem::take(&mut parser.node_spans);
                 let visibility = std::mem::take(&mut parser.decl_public);
                 drop(parser);
-                if !errors.is_empty() {
-                    return Err(BuildError::Source { module: name, errors });
+                if !errors.is_empty() && first_errors.is_none() {
+                    first_errors = Some(BuildError::Source { module: name.clone(), errors });
                 }
                 // Names are checked by the compiler, which sees every module.
                 let declarations = bind(&context, &arena, &top, &spans, &visibility);
                 let method_count = method_count(&arena, &top);
                 Ok(Module { name, context, arena, top, spans, visibility, declarations, method_count })
             })
-            .collect()
+            .collect::<Result<_, BuildError>>()?;
+        Ok(Modules { modules, errors: first_errors })
     }
 }
 

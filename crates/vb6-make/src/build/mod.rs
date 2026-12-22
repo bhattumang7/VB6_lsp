@@ -13,11 +13,12 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use encoding_rs::Encoding;
+use vb6_compile::CompileError;
 
 pub use command_line::{parse_command_line, ArgumentError, CommandLine, CommandLineError, Mode};
 pub use error::{BuildError, Unsupported};
 
-use crate::options::{application_title, build_options, BuildEnvironment, Rejection, SourceFacts};
+use crate::options::{application_title, build_options, output_path, BuildEnvironment, Rejection, SourceFacts};
 use crate::program::Language;
 use crate::settings::{Edition, ProjectSettings, Startup};
 
@@ -52,7 +53,7 @@ pub fn build(input: &BuildInput) -> Result<PathBuf, BuildError> {
     let project = project::Project::open(input)?;
     let settings = ProjectSettings::read(project.file.project_type, &project.text, input.environment.edition);
     project.check_parts(&settings, input.environment.edition)?;
-    let modules = project.modules(input, &settings)?;
+    let project::Modules { modules, errors } = project.modules(input, &settings)?;
 
     // A failed look for `Sub Main` is reported after the other reasons to refuse.
     let lookup = match settings.startup {
@@ -67,6 +68,9 @@ pub fn build(input: &BuildInput) -> Result<PathBuf, BuildError> {
     // A project here has no forms, so a startup setting naming one names
     // nothing and the program starts with `Sub Main`.
     let sub_main = lookup?;
+    if let Some(errors) = errors {
+        return Err(errors);
+    }
     let title = application_title(&input.project_path, &settings);
     let image = program::make(input, &project, &settings, &options, &title, &modules, sub_main)?;
     fs::write(&options.output, image)
@@ -74,14 +78,46 @@ pub fn build(input: &BuildInput) -> Result<PathBuf, BuildError> {
     Ok(options.output)
 }
 
-/// Writes a failed build's message to the file named with `/out`, if the failure
-/// has one. An existing file is written over from its start and keeps any bytes
-/// past the new text.
-pub fn write_log(path: &Path, error: &BuildError, code_page: &'static Encoding) -> io::Result<()> {
-    let Some(message) = error.message() else {
-        return Ok(());
-    };
-    let text = format!("\r\n{message}\r\n");
+/// The file name of the program the project builds, which the log names it by.
+/// `None` if the project cannot be read.
+pub fn output_name(input: &BuildInput) -> Option<String> {
+    let project = project::Project::open(input).ok()?;
+    let kind = project.file.project_type;
+    let settings = ProjectSettings::read(kind, &project.text, input.environment.edition);
+    let output = output_path(kind, &input.project_path, &settings, &input.environment).ok()?;
+    Some(output.file_name()?.to_string_lossy().into_owned())
+}
+
+/// Writes what a command line build reports to the file named with `/out`: the
+/// failure's message if it has one, then whether the program named `output_name`
+/// was built. An existing file is written over from its start and keeps any
+/// bytes past the new text.
+///
+/// The line reporting an error in a module's code is not implemented: for such a
+/// failure nothing is written and the error's kind is
+/// [`io::ErrorKind::Unsupported`].
+pub fn write_log(
+    path: &Path,
+    output_name: Option<&str>,
+    result: Result<(), &BuildError>,
+    code_page: &'static Encoding,
+) -> io::Result<()> {
+    if let Err(BuildError::Source { .. } | BuildError::Compile(CompileError::Lower { .. })) = result {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "not implemented: the log line of an error in a module's code",
+        ));
+    }
+    let mut text = String::new();
+    if let Some(message) = result.err().and_then(BuildError::message) {
+        text.push_str("\r\n");
+        text.push_str(&message);
+    }
+    if let Some(name) = output_name {
+        let outcome = if result.is_ok() { "succeeded" } else { "failed" };
+        text.push_str(&format!("\r\nBuild of '{name}' {outcome}."));
+    }
+    text.push_str("\r\n");
     let mut file = OpenOptions::new().write(true).create(true).truncate(false).open(path)?;
     file.write_all(&code_page.encode(&text).0)
 }

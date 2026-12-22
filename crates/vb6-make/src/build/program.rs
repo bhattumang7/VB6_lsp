@@ -182,10 +182,9 @@ pub(super) fn make(
         input.timestamp,
     )
     .map_err(|error| match error {
-        CompileError::Binding { module, diagnostics } => BuildError::Source {
-            module,
-            errors: diagnostics.iter().map(|d| (d.code, d.span.start)).collect(),
-        },
+        CompileError::Binding { module, diagnostics } => {
+            BuildError::Source { module, errors: diagnostics }
+        }
         other => BuildError::Compile(other),
     })?;
 

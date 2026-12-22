@@ -89,11 +89,9 @@ fn only_one_declaration_may_be_named_main() {
 
 #[test]
 fn a_module_declaring_main_twice_has_an_error() {
-    let (_, error) = failure("twice_in_one", "", &["Sub Main()\nEnd Sub\nSub maiN(a)\nEnd Sub\n"]);
-    assert!(
-        matches!(&error, BuildError::Source { module, errors } if module == "Module1" && errors == &[(32812, 53)]),
-        "{error:?}"
-    );
+    let (message, error) = failure("twice_in_one", "", &["Sub Main()\nEnd Sub\nSub maiN(a)\nEnd Sub\n"]);
+    assert_eq!(message.as_deref(), Some("Ambiguous name detected: maiN"));
+    assert!(matches!(&error, BuildError::AmbiguousName(name) if name == "maiN"), "{error:?}");
 }
 
 #[test]
