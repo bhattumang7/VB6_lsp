@@ -180,9 +180,6 @@ pub(super) fn make(
             let identity = ClassIdentity {
                 build_id: new_identifier()?,
                 interface_id: new_identifier()?,
-                // Nothing in a running program reads these two words.
-                build_word: 0,
-                source_build_word: 0,
             };
             Ok(ClassModule { module, identity })
         })

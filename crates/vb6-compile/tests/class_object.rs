@@ -17,8 +17,6 @@ fn facts() -> ClassFacts {
         events: at(4),
         source_name: at(5),
         module_name: b"Class1".to_vec(),
-        build_word: 0x1122_3344,
-        source_build_word: 0x5566_7788,
         storage: 0x40,
     }
 }
@@ -35,7 +33,6 @@ fn a_class_without_members_has_one_interface_and_itself_as_event_source() {
     expected[0x58] = 1;
     expected[0x64] = 0x0C;
     expected[0x66] = 0x10;
-    expected[0x74..].copy_from_slice(&[0x44, 0x33, 0x22, 0x11]);
     assert_eq!(data, expected);
 
     assert_eq!(optional.link_3c, Some(at(1)));
@@ -60,7 +57,7 @@ fn a_class_without_members_has_one_interface_and_itself_as_event_source() {
             0, 0, 0, 0, // 0x10, 0x12
             0, 0, 0, 0, // 0x14
             0, 0, 0, 0, // handler table link
-            0x88, 0x77, 0x66, 0x55, // 0x1C
+            0, 0, 0, 0, // 0x1C
             0, 0, 0, 0, // name link
             0xFF, 0xFF, 0xFF, 0xFF, // 0x24
         ]
@@ -90,7 +87,7 @@ fn a_record_without_the_optional_part_is_refused() {
 
 #[test]
 fn the_private_object_of_a_class_without_members() {
-    let private = ClassFacts::private_object(at(7));
+    let private = ClassFacts::private_object(at(7), false);
 
     let mut expected = [0; 0x40];
     expected[0x08..0x0C].copy_from_slice(&[0xFF; 4]);
@@ -103,4 +100,11 @@ fn the_private_object_of_a_class_without_members() {
     assert!(private.methods.is_empty());
     assert!(private.events.is_empty());
     assert!(private.links_28.is_empty());
+}
+
+#[test]
+fn the_private_object_says_whether_the_class_is_creatable() {
+    let mut expected = ClassFacts::private_object(at(7), false).data;
+    expected[0x3D] = 1;
+    assert_eq!(ClassFacts::private_object(at(7), true).data, expected);
 }

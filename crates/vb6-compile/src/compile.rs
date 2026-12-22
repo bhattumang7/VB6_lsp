@@ -14,7 +14,7 @@ use vb6_image::{
     PROJECT_HEADER_LEN,
 };
 use vb6_object::{ObjectBuilder, ObjectError, SectionFlags, SectionId};
-use vb6_sema::frontend::ast::{AstLit, ExprArena, ExprNode, NodeId, NodeSpans, ProcKind};
+use vb6_sema::frontend::ast::{AstLit, ExprArena, ExprNode, NodeId, NodeSpans, ProcKind, UnOpKind};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{
     bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, VbaType,
@@ -81,7 +81,7 @@ pub struct ProjectSource<'a> {
 pub enum Unsupported {
     /// A class module that declares something.
     ClassMember { module: String },
-    /// A class module with an attribute other than those a private, creatable class has.
+    /// A class module with an attribute other than those a private class has.
     ClassAttribute { module: String, attribute: String },
     /// A `Declare` statement.
     Declare { module: String },
@@ -181,9 +181,11 @@ struct Shared {
     data: ModuleDataRecords,
 }
 
-/// Refuses a class module that declares anything or is not a private, creatable class.
-fn check_class(source: &ModuleSource) -> Result<(), CompileError> {
+/// Refuses a class module that declares anything or is not a private class. Returns whether
+/// the class is creatable: what its last `VB_Creatable` attribute says, false without one.
+fn check_class(source: &ModuleSource) -> Result<bool, CompileError> {
     let module = || source.name.to_owned();
+    let mut creatable = false;
     for &node in source.top {
         match source.arena.get(node) {
             ExprNode::OptionExplicit
@@ -192,31 +194,58 @@ fn check_class(source: &ModuleSource) -> Result<(), CompileError> {
             | ExprNode::DefType { .. } => {}
             ExprNode::Attribute { target: None, name, values } => {
                 let attribute = source.context.sym_name(*name as usize);
-                if !is_private_class_attribute(source, attribute, values) {
-                    let attribute = attribute.to_owned();
-                    return Err(Unsupported::ClassAttribute { module: module(), attribute }.into());
+                match class_attribute(source, attribute, values) {
+                    Some(ClassAttribute::Name | ClassAttribute::Private) => {}
+                    Some(ClassAttribute::Creatable(value)) => creatable = value,
+                    None => {
+                        let (module, attribute) = (module(), attribute.to_owned());
+                        return Err(Unsupported::ClassAttribute { module, attribute }.into());
+                    }
                 }
             }
             _ => return Err(Unsupported::ClassMember { module: module() }.into()),
         }
     }
-    Ok(())
+    Ok(creatable)
 }
 
-fn is_private_class_attribute(source: &ModuleSource, name: &str, values: &[NodeId]) -> bool {
-    let expected = match name.to_ascii_lowercase().as_str() {
-        "vb_name" => return true,
-        "vb_creatable" => true,
-        "vb_globalnamespace" | "vb_predeclaredid" | "vb_exposed" => false,
-        _ => return false,
+/// What an attribute of a private class says.
+enum ClassAttribute {
+    Name,
+    Creatable(bool),
+    /// An attribute that says what the class is without it.
+    Private,
+}
+
+/// `None` for an attribute a private class cannot have.
+fn class_attribute(source: &ModuleSource, name: &str, values: &[NodeId]) -> Option<ClassAttribute> {
+    let name = name.to_ascii_lowercase();
+    if name == "vb_name" {
+        return Some(ClassAttribute::Name);
+    }
+    let [value] = values else { return None };
+    let value = attribute_flag(source.arena, *value)?;
+    match name.as_str() {
+        "vb_creatable" => Some(ClassAttribute::Creatable(value)),
+        "vb_globalnamespace" | "vb_predeclaredid" | "vb_exposed" if !value => {
+            Some(ClassAttribute::Private)
+        }
+        _ => None,
+    }
+}
+
+/// The value of a yes-or-no attribute: `True`, `False`, or a whole number that may have a
+/// minus sign, which is yes unless it is zero.
+fn attribute_flag(arena: &ExprArena, node: NodeId) -> Option<bool> {
+    let number = |node| match arena.get(node) {
+        ExprNode::Literal { lit: AstLit::Int(value) | AstLit::Long(value) } => Some(*value != 0),
+        _ => None,
     };
-    matches!(
-        values,
-        [value] if matches!(
-            source.arena.get(*value),
-            ExprNode::Literal { lit: AstLit::Bool(written) } if *written == expected
-        )
-    )
+    match arena.get(node) {
+        ExprNode::Literal { lit: AstLit::Bool(value) } => Some(*value),
+        ExprNode::UnOp { op: UnOpKind::Neg, operand } => number(*operand),
+        _ => number(node),
+    }
 }
 
 /// Compiles a project of standard modules into an object file.
@@ -241,12 +270,13 @@ pub fn compile_project_with_classes(
     file_name: &[u8],
     timestamp: u32,
 ) -> Result<Vec<u8>, CompileError> {
-    for class in classes {
-        check_class(&project.modules[class.module])?;
-    }
-    let identity = |index: usize| {
-        classes.iter().find(|class| class.module == index).map(|class| class.identity)
-    };
+    let checked = classes
+        .iter()
+        .map(|class| {
+            let creatable = check_class(&project.modules[class.module])?;
+            Ok((class.module, Class { identity: class.identity, creatable }))
+        })
+        .collect::<Result<HashMap<_, _>, CompileError>>()?;
     let code_page = project.code_page;
     let code_page_id = project.code_page_id;
     let locale = project.facts.second_lcid;
@@ -286,7 +316,7 @@ pub fn compile_project_with_classes(
     for (index, module) in project.modules.iter().enumerate() {
         let code = lower_module_in_project(&standard, index, module.arena, OWN_DATA_WORD)
             .map_err(|error| CompileError::Lower { module: module.name.to_owned(), error })?;
-        let class = identity(index);
+        let class = checked.get(&index).copied();
         let data_base = builder.reserve_uninitialized(match class {
             Some(_) => CLASS_STORAGE,
             None => MODULE_STORAGE,
@@ -406,7 +436,13 @@ struct Laid {
     /// data and comes before the next module's.
     statics: Option<u32>,
     /// Set for a class module.
-    class: Option<ClassIdentity>,
+    class: Option<Class>,
+}
+
+#[derive(Clone, Copy)]
+struct Class {
+    identity: ClassIdentity,
+    creatable: bool,
 }
 
 impl Laid {
@@ -472,9 +508,11 @@ fn compile_module(
         })
         .collect::<Result<Vec<_>, ProcedureError>>()?;
 
-    let class = own.class.map(|identity| {
+    let class = own.class.map(|class| {
         let (arenas, data) = (&mut shared.arenas, &mut shared.data);
-        ClassFacts::intern(arenas, data, names, &identity, place.name, own.data_base)
+        let facts =
+            ClassFacts::intern(arenas, data, names, &class.identity, place.name, own.data_base);
+        (facts, class.creatable)
     });
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
@@ -520,9 +558,10 @@ fn compile_module(
     }
     .object_info();
     let object_info = match (&class, private) {
-        (Some(class), Some(private)) => {
+        (Some((class, creatable)), Some(private)) => {
             let at = Ref { arena: private, record: 0, offset: 0 };
-            let body = Body::PrivateObject(Box::new(ClassFacts::private_object(info)));
+            let body =
+                Body::PrivateObject(Box::new(ClassFacts::private_object(info, *creatable)));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
             class.object_info(object_info, at)
         }

@@ -9,8 +9,6 @@ fn identity() -> ClassIdentity {
     ClassIdentity {
         build_id: [0xA1; 16],
         interface_id: [0xB2; 16],
-        build_word: 0x1122_3344,
-        source_build_word: 0x5566_7788,
     }
 }
 
@@ -66,12 +64,12 @@ fn the_object_information_of_an_empty_class() {
         (0x38, hex("01 00 00 00 | 00 00 00 00 | 00 00 00 00 | 00 00 00 00")),
         (0x48, hex("01 00 00 00 | 00 00 00 00 | 00 00 00 00 | 00 00 00 00")),
         (0x58, hex("01 00 00 00 | 00 00 00 00 | 00 00 00 00 | 0c 00 10 00")),
-        (0x68, hex("00 00 00 00 | 00 00 00 00 | 00 00 00 00 | 44 33 22 11")),
+        (0x68, hex("00 00 00 00 | 00 00 00 00 | 00 00 00 00 | 00 00 00 00")),
         // The coclass and interface lists.
         (0x78, vec![0; 8]),
-        // The event source: flags, two events, the second build word.
+        // The event source: flags and two events.
         (0x80, hex("40 00 02 00 | ff ff ff ff | 00 00 00 00 | ff ff ff ff")),
-        (0x90, hex("00 00 00 00 | 00 00 00 00 | 00 00 00 00 | 88 77 66 55")),
+        (0x90, hex("00 00 00 00 | 00 00 00 00 | 00 00 00 00 | 00 00 00 00")),
         (0xA0, hex("00 00 00 00 | ff ff ff ff")),
         // Its event sink: three standard handlers and the two events.
         (0xA8, vec![0; 0x20]),
@@ -151,7 +149,8 @@ fn the_private_object_of_an_empty_class() {
     let record = joined(&[
         (0x00, hex("00 00 00 00 | 00 00 00 00 | ff ff ff ff")),
         (0x0C, vec![0; 0x2C]),
-        (0x38, hex("3c 00 00 00 | 04 00 00 00")),
+        // An instance of 0x3C bytes, aligned to 4, of a creatable class.
+        (0x38, hex("3c 00 00 00 | 04 01 00 00")),
     ]);
     assert_eq!(&text[0x50C..], record.as_slice());
     // The member arrays are all empty.
@@ -200,6 +199,7 @@ fn a_project_may_hold_only_empty_classes() {
     assert_eq!(count(&hex("2a 3d fb fc fa a0 68 10")), 1);
     assert_eq!(count(&hex("21 3d fb fc fa a0 68 10")), 1);
     assert_eq!(count(b"Class\0"), 1);
+    // Neither of the two says it is creatable.
     assert_eq!(count(&hex("3c 00 00 00 04 00 00 00")), 2);
 }
 
@@ -233,13 +233,48 @@ fn a_class_that_declares_anything_is_refused() {
     }
 }
 
+/// The last eight bytes of the program's records: the end of the class's private object.
+fn instance_facts(class: &str) -> Vec<u8> {
+    let text = program(class).section(".text").data.clone();
+    text[0x544..].to_vec()
+}
+
 #[test]
-fn a_class_that_is_not_private_and_creatable_is_refused() {
+fn only_an_attribute_that_says_so_makes_a_class_creatable() {
+    let name = "Attribute VB_Name = \"Class1\"\n";
+    let creatable = hex("3c 00 00 00 04 01 00 00");
+    let not_creatable = hex("3c 00 00 00 04 00 00 00");
+    for (attributes, expected) in [
+        ("", &not_creatable),
+        ("Attribute VB_Creatable = False\n", &not_creatable),
+        ("Attribute VB_Creatable = True\n", &creatable),
+        ("Attribute VB_Creatable = 0\n", &not_creatable),
+        ("Attribute VB_Creatable = -1\n", &creatable),
+        ("Attribute VB_Creatable = 2\n", &creatable),
+        // The last one counts.
+        ("Attribute VB_Creatable = True\nAttribute VB_Creatable = False\n", &not_creatable),
+        ("Attribute VB_Creatable = False\nAttribute VB_Creatable = True\n", &creatable),
+    ] {
+        assert_eq!(&instance_facts(&format!("{name}{attributes}")), expected, "{attributes}");
+    }
+}
+
+#[test]
+fn an_attribute_that_is_left_out_says_the_same_as_false() {
+    // Every other attribute of a private class is False, so writing it changes nothing.
+    let bare = program("Attribute VB_Name = \"Class1\"\nAttribute VB_Creatable = True\nOption Explicit\n");
+    let full = program(CLASS);
+    assert_eq!(bare.section(".text").data, full.section(".text").data);
+}
+
+#[test]
+fn a_class_that_is_not_private_is_refused() {
     for (text, attribute) in [
         ("Attribute VB_PredeclaredId = True\n", "VB_PredeclaredId"),
         ("Attribute VB_Exposed = True\n", "VB_Exposed"),
         ("Attribute VB_GlobalNameSpace = True\n", "VB_GlobalNameSpace"),
-        ("Attribute VB_Creatable = False\n", "VB_Creatable"),
+        ("Attribute VB_Creatable = \"x\"\n", "VB_Creatable"),
+        ("Attribute VB_Exposed = -1\n", "VB_Exposed"),
         ("Attribute VB_Description = \"d\"\n", "VB_Description"),
     ] {
         let (module, attribute) = ("Class1".to_owned(), attribute.to_owned());

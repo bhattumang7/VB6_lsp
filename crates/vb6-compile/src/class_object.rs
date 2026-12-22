@@ -42,10 +42,6 @@ pub struct ClassIdentity {
     pub build_id: [u8; 16],
     /// The identifier of the class's default interface, made for this build.
     pub interface_id: [u8; 16],
-    /// Offset 0x74 of the object information: a word of the building process that the image keeps.
-    pub build_word: u32,
-    /// Offset 0x1C of the event source: another such word.
-    pub source_build_word: u32,
 }
 
 /// The class module at position `module` of the project.
@@ -72,10 +68,6 @@ pub struct ClassFacts {
     pub module_name: Vec<u8>,
     /// Where the module's uninitialised storage starts.
     pub storage: u32,
-    /// Offset 0x74.
-    pub build_word: u32,
-    /// Offset 0x1C of the event source.
-    pub source_build_word: u32,
 }
 
 impl ClassFacts {
@@ -101,8 +93,6 @@ impl ClassFacts {
             source_name,
             module_name: module_name.to_vec(),
             storage,
-            build_word: identity.build_word,
-            source_build_word: identity.source_build_word,
         }
     }
 
@@ -118,12 +108,14 @@ impl ClassFacts {
         record
     }
 
-    /// The private object of the class, whose object information is at `info`.
-    pub fn private_object(info: Ref) -> PrivateObject {
+    /// The private object of the class, whose object information is at `info`. `creatable` is
+    /// what the class's `VB_Creatable` attribute says, false without one.
+    pub fn private_object(info: Ref, creatable: bool) -> PrivateObject {
         let mut data = vec![0; 0x40];
         data[0x08..0x0C].copy_from_slice(&NONE.to_le_bytes());
         data[0x38..0x3C].copy_from_slice(&u32::from(INSTANCE_SIZE).to_le_bytes());
         data[0x3C] = INSTANCE_ALIGNMENT;
+        data[0x3D] = u8::from(creatable);
         PrivateObject {
             data,
             info,
@@ -151,8 +143,6 @@ impl ClassFacts {
         ] {
             data[at..at + 2].copy_from_slice(&value.to_le_bytes());
         }
-        data[0x74..0x78].copy_from_slice(&self.build_word.to_le_bytes());
-
         OptionalInfo {
             link_3c: Some(self.link),
             list_44: vec![Some(self.coclass)],
@@ -174,7 +164,6 @@ impl ClassFacts {
         for (at, value) in [
             (0x04, NONE),
             (0x0C, NONE),
-            (0x1C, self.source_build_word),
             (0x24, NONE),
         ] {
             data[at..at + 4].copy_from_slice(&value.to_le_bytes());

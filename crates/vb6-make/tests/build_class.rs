@@ -132,7 +132,7 @@ fn a_program_with_one_empty_class() {
     assert_eq!(image.at(at[2], 6), b"Class\0");
 
     let (object, at) = record(&image, private, 0x40, &[0x04]);
-    let expected = bytes(0x40, &[(0x08, &[0xFF; 4]), (0x38, &[0x3C]), (0x3C, &[4])]);
+    let expected = bytes(0x40, &[(0x08, &[0xFF; 4]), (0x38, &[0x3C]), (0x3C, &[4, 1])]);
     // The member arrays are empty but each has a place.
     let arrays = [0x18, 0x20, 0x24, 0x28];
     let mut object = object;
