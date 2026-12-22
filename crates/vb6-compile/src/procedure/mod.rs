@@ -9,7 +9,7 @@ use std::fmt;
 
 use vb6_image::{ProcDescriptor, Ref};
 
-use release::ReleaseTable;
+pub(crate) use release::ReleaseTable;
 pub use slot::{ArrayType, RecordType, Slot, SlotKind};
 
 const DESCRIPTOR_LEN: usize = 0x18;

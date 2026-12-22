@@ -30,7 +30,7 @@ type Table = (Vec<u8>, Vec<(usize, Ref)>);
 
 /// A table being filled: a 12-byte header (length, count of entries to initialise at 4, entry
 /// count at 6, flags at 0x0B) followed by the entries.
-pub(super) struct ReleaseTable {
+pub(crate) struct ReleaseTable {
     data: Vec<u8>,
     links: Vec<(usize, Ref)>,
     initialised: u16,
@@ -47,7 +47,7 @@ struct Traits {
 }
 
 impl ReleaseTable {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         ReleaseTable {
             data: vec![0; HEADER_LEN],
             links: Vec::new(),
@@ -72,11 +72,11 @@ impl ReleaseTable {
     }
 
     /// The entry for `slot`, if its type needs one.
-    pub(super) fn push(&mut self, slot: &Slot) -> Result<(), ProcedureError> {
+    pub(crate) fn push(&mut self, slot: &Slot) -> Result<(), ProcedureError> {
         self.push_slot(slot, false)
     }
 
-    pub(super) fn finish(mut self) -> Result<Table, ProcedureError> {
+    pub(crate) fn finish(mut self) -> Result<Table, ProcedureError> {
         let length = u16::try_from(self.data.len()).map_err(|_| ProcedureError::TooLarge)?;
         self.put(0, length);
         self.put(4, self.initialised);

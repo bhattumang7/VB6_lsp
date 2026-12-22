@@ -10,6 +10,7 @@ pub mod files;
 pub mod imports;
 pub mod locate;
 pub mod msft;
+pub mod name_hash;
 pub mod names;
 pub mod pe;
 pub mod write;
@@ -25,6 +26,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use vb6_engine::session::Library;
 
+pub use name_hash::{name_hash, name_hash_ansi};
 pub use stdole_table::stdole_type;
 
 /// A library a project references.

@@ -2,11 +2,21 @@
 
 mod constants;
 mod literals;
+mod local_order;
+mod module_data;
+mod names;
+mod object_info;
 mod procedure;
+mod stubs;
 
 pub use constants::ConstantTable;
 pub use literals::StringLiterals;
+pub use local_order::order_locals;
+pub use module_data::ModuleDataRecords;
+pub use names::NameRecords;
+pub use object_info::StandardModule;
 pub use procedure::{
     ArrayType, LineNumber, Procedure, ProcedureError, RecordType, Slot, SlotKind, EMPTY_FRAME_LOW,
     NO_PARAMETERS_END,
 };
+pub use stubs::{is_startup_procedure, procedure_stub, ProcedureKind};
