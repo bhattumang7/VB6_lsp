@@ -55,14 +55,96 @@ pub(super) fn lower_assign(
     }
     let site = AssignSite { ctx, target_id, value_id, resolution, field, expr_arena };
 
-    // Each special-case shape is tried in order; the first that recognizes the
-    // statement lowers it completely.
+    if converts_class_string(&site) {
+        ctx.released_strings.replace(Some(Vec::new()));
+        let lowered = run_assign_handlers(&site, out);
+        let temps = ctx.released_strings.take().unwrap_or_default();
+        lowered?;
+        emit_temp_release_list(&temps, out);
+        return Ok(());
+    }
+    run_assign_handlers(&site, out)
+}
+
+/// Each special-case shape is tried in order; the first that recognizes the
+/// statement lowers it completely.
+fn run_assign_handlers(site: &AssignSite, out: &mut Code) -> Result<(), LowerErrorKind> {
     for handler in ASSIGN_HANDLERS {
-        if handler(&site, out)? {
+        if handler(site, out)? {
             return Ok(());
         }
     }
-    lower_plain_assign(&site, out)
+    lower_plain_assign(site, out)
+}
+
+/// Whether the statement converts a class's `String` field or property to the
+/// number its target variable holds.
+fn converts_class_string(site: &AssignSite) -> bool {
+    let (ctx, expr_arena) = (site.ctx, site.expr_arena);
+    let is_number = |ty: &VbaType| {
+        matches!(
+            ty,
+            VbaType::Byte
+                | VbaType::Boolean
+                | VbaType::Integer
+                | VbaType::Long
+                | VbaType::Single
+                | VbaType::Double
+                | VbaType::Currency
+                | VbaType::Date
+        )
+    };
+    let Ok((_, target)) = site.variable() else {
+        return false;
+    };
+    let mut value = unparenthesized(site.value_id, expr_arena);
+    if let (Some(BuiltinCall::Convert(to)), ExprNode::Call { args, .. }) =
+        (ctx.module.builtins.get(&value.0), expr_arena.get(value))
+    {
+        let Some(arg) = single_index(*args, expr_arena) else {
+            return false;
+        };
+        if !is_number(to) {
+            return false;
+        }
+        value = unparenthesized(arg, expr_arena);
+    }
+    is_number(target) && class_string_read(ctx, value, expr_arena).is_some()
+}
+
+/// The object and member node of `id`, when it reads a `String` field or
+/// property of a class instance.
+pub(super) fn class_string_read(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Option<(NodeId, NodeId)> {
+    let id = unparenthesized(id, expr_arena);
+    let ExprNode::MemberAccess { base, bang: false, .. } = expr_arena.get(id) else {
+        return None;
+    };
+    let readable = member_access_base_is_class(ctx.module, *base)
+        && ctx.module.types.get(&id.0) == Some(&VbaType::String)
+        && ctx.module.class_member_slots.get(&id.0).is_some_and(|m| m.get_slot.is_some());
+    readable.then_some((*base, id))
+}
+
+/// Read a class's `String` field or property into a temporary and push it,
+/// returning the temporary for the statement to release.
+pub(super) fn emit_class_string_read(
+    ctx: &LowerCtx,
+    (base, access): (NodeId, NodeId),
+    out: &mut Code,
+) -> Result<i16, LowerErrorKind> {
+    let outer = ctx.released_strings.replace(Some(Vec::new()));
+    let mut arena = NodeArena::new();
+    let value = lower_class_field_get(ctx, base, access, false, &mut arena);
+    let temps = ctx.released_strings.replace(outer).unwrap_or_default();
+    let value = value?;
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(value, 2);
+    out.append(&emitter.into_code());
+    temps.first().copied().ok_or(LowerErrorKind::UnsupportedNode)
 }
 
 /// `t.X = v` for a `String` or `Variant` field. Unlike a plain variable, a field
@@ -783,30 +865,51 @@ pub(super) fn emit_concat_operands(
         });
     }
     let mut temps: Vec<i16> = Vec::new();
+    let reads: Vec<_> = ops.iter().map(|&op| class_string_read(ctx, op, expr_arena)).collect();
+    let mut read_temps = vec![None; ops.len()];
+    let take = |i: usize, read_temps: &mut Vec<Option<i16>>| {
+        if reads.get(i).is_some_and(Option::is_some) {
+            read_temps[i] = Some(ctx.take_temp(5, true));
+        }
+    };
     for (i, &op) in ops.iter().enumerate() {
-        // A returned string is a new one, kept like a converted number.
-        let fresh = match string_call(ctx, op, expr_arena) {
-            Some(call) => {
-                emit_string_call(ctx, call, expr_arena, out)?;
-                true
+        // A class's string is read into a temporary, which is taken before the
+        // temporaries of the join that uses it: the first two operands before
+        // any, a later one before the result it is joined to is kept.
+        if i == 0 {
+            take(0, &mut read_temps);
+            take(1, &mut read_temps);
+        }
+        if let (Some(read), Some(temp)) = (reads[i], read_temps[i]) {
+            ctx.queue_temp(5, temp);
+            temps.push(emit_class_string_read(ctx, read, out)?);
+        } else {
+            // A returned string is a new one, kept like a converted number.
+            let fresh = match string_call(ctx, op, expr_arena) {
+                Some(call) => {
+                    emit_string_call(ctx, call, expr_arena, out)?;
+                    true
+                }
+                None => {
+                    emit_concat_operand(ctx, op, expr_arena, out)?;
+                    concat_operand_is_fresh(ctx.module, ctx.proc, op)
+                }
+            };
+            if fresh {
+                temps.push(alloc_concat_temp(ctx, out));
             }
-            None => {
-                emit_concat_operand(ctx, op, expr_arena, out)?;
-                concat_operand_is_fresh(ctx.module, ctx.proc, op)
-            }
-        };
-        if fresh {
-            temps.push(alloc_concat_temp(ctx, out));
         }
         if i >= 1 {
             out.push(0x2a);
             if i < ops.len() - 1 {
+                take(i + 1, &mut read_temps);
                 temps.push(alloc_concat_temp(ctx, out));
             }
         }
     }
     Ok(temps)
 }
+
 
 /// The generic scalar assignment: the value is lowered coerced to the target's
 /// type and stored into the target's local, parameter or module-variable slot.
@@ -848,14 +951,15 @@ fn value_is_fresh_string(
     arena: &NodeArena,
     value_root: NodeRef,
 ) -> bool {
+    // Parentheses around a new string do not make a copy of it.
+    let value_id = unparenthesized(value_id, expr_arena);
     let value_is_class_get_string = matches!(
         expr_arena.get(value_id),
         ExprNode::MemberAccess { base, .. } if member_access_base_is_class(ctx.module, *base)
     ) && matches!(ctx.module.types.get(&value_id.0), Some(VbaType::String));
-    matches!(
-        expr_arena.get(value_id),
-        ExprNode::BinOp { op: BinOpKind::Cat, .. }
-    ) || matches!(arena.get(value_root).opcode(), 0x78 | 0x7c)
+    // A join is written with `&` or, between two strings, with `+`.
+    arena.get(value_root).opcode() == i32::from(join_opcode())
+        || matches!(arena.get(value_root).opcode(), 0x78 | 0x7c)
         || value_is_class_get_string
 }
 

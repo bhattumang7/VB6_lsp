@@ -41,6 +41,10 @@ impl ResultKind {
             VbaType::String => Self::String,
             VbaType::Object => Self::Object,
             VbaType::Array(_) => Self::Array,
+            // A record declared here hides a class of the same name.
+            VbaType::UserDefined(sym) if module.type_decls.iter().any(|d| d.sym_id == *sym) => {
+                return Err(LowerErrorKind::UnsupportedType)
+            }
             VbaType::UserDefined(sym) if module.enum_decls.iter().any(|d| d.sym_id == *sym) => {
                 Self::Long
             }

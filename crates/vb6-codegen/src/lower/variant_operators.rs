@@ -9,7 +9,9 @@ use vb6_sema::sema::operator_types;
 
 use super::assign::{emit_variant_move, variable_slot, AssignSite, Slot};
 use super::coerce::conversion_tag;
-use super::assign::{emit_concat_operands, emit_string_call, string_call};
+use super::assign::{
+    class_string_read, emit_class_string_read, emit_concat_operands, emit_string_call, string_call,
+};
 use super::decl::{alloc_concat_temp, flatten_concat};
 use super::stmt::lower_expr_to_bytes;
 use super::stmt::lower_converted;
@@ -707,6 +709,11 @@ pub(super) fn lower_string_element_value(
         releases.strings.push(alloc_concat_temp(ctx, out));
         return Ok(releases);
     }
+    // A class's string is read into a temporary and copied from there.
+    if let Some(read) = class_string_read(ctx, id, expr_arena) {
+        let temp = emit_class_string_read(ctx, read, out)?;
+        return Ok(only_strings(vec![temp]));
+    }
     // A returned string is computed: kept in a temporary and copied.
     if let Some(call) = string_call(ctx, id, expr_arena) {
         emit_string_call(ctx, call, expr_arena, out)?;
@@ -723,6 +730,7 @@ pub(super) fn lower_string_element_value(
         let joinable = operands.iter().all(|&part| {
             let part_type = ctx.module.types.get(&part.0);
             string_call(ctx, part, expr_arena).is_some()
+                || class_string_read(ctx, part, expr_arena).is_some()
                 || (part_type == Some(&VbaType::String) && simple(part))
                 || number(part)
         });

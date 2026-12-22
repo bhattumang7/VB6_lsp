@@ -74,14 +74,13 @@ fn a_concatenation_keeps_its_intermediate_string_for_one_statement() {
     assert_eq!(lists, [list(TemporaryKind::String, false, &[-144])]);
 }
 
+/// A join in a condition would have to be released ahead of the jump.
 #[test]
-fn a_loop_condition_takes_again_what_the_body_used() {
-    let (low, lists) = temporaries(
-        "Sub S()\nDim a As String\nDim b As String\nDo\na = a & b & a\n\
-         Loop While a & b & a = b\nEnd Sub\n",
-    );
-    assert_eq!(lists.len(), 1, "{lists:?} {low}");
-    assert_eq!(lists[0], list(TemporaryKind::String, false, &[low]));
+fn a_join_in_a_loop_condition_is_refused() {
+    let source = "Sub S()\nDim a As String\nDim b As String\nDo\na = a & b & a\n\
+                  Loop While a & b & a = b\nEnd Sub\n";
+    let lowered = common::lower(source);
+    assert_eq!(lowered.result.err(), Some(vb6_codegen::LowerErrorKind::UnsupportedNode));
 }
 
 #[test]

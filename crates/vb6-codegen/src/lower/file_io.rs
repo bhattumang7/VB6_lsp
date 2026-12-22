@@ -5,7 +5,7 @@ use crate::constants::{Code, Constant};
 use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
-use super::assign::{emit_concat_operands, string_call, variable_slot};
+use super::assign::{class_string_read, emit_concat_operands, string_call, variable_slot};
 use super::decl::*;
 use super::expr::*;
 use super::intrinsics::emit_temp_release_list;
@@ -185,7 +185,10 @@ fn lower_string(
         }
         // The temporaries of a file statement are counted before it is lowered,
         // which does not include those of returned strings.
-        if ops.iter().any(|&op| string_call(ctx, op, expr_arena).is_some()) {
+        if ops.iter().any(|&op| {
+            string_call(ctx, op, expr_arena).is_some()
+                || class_string_read(ctx, op, expr_arena).is_some()
+        }) {
             return Err(LowerErrorKind::UnsupportedNode);
         }
         temps.extend(emit_concat_operands(ctx, &ops, expr_arena, &mut out)?);

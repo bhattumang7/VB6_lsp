@@ -77,7 +77,11 @@ fn lower_expr_node(
         }
         ExprNode::BinOp { op, lhs, rhs } => {
             let (op, lhs_id, rhs_id) = (*op, *lhs, *rhs);
-            lower_binop(ctx, op, lhs_id, rhs_id, expr_arena, arena)
+            let value = lower_binop(ctx, op, lhs_id, rhs_id, expr_arena, arena)?;
+            if arena.get(value).opcode() == i32::from(join_opcode()) {
+                require_string_receiver(ctx, node_id, [lhs_id, rhs_id], expr_arena)?;
+            }
+            Ok(value)
         }
         ExprNode::UnOp { op, operand } => {
             let (op, operand_id) = (*op, *operand);
@@ -994,9 +998,12 @@ pub(super) fn lower_class_field_get(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let field = resolve_class_field(ctx, base, access_id)?;
-    // A `String` read that is not handed on to a `String` variable has to be
-    // released after the statement, which is not implemented.
-    if field.is_string && ctx.string_receiver.get() != Some(access_id) {
+    // A `String` read that is not handed on to a `String` variable stays in
+    // its temporary, which the statement releases when it is done. Only a
+    // statement that does so takes one.
+    let mut released = ctx.released_strings.borrow_mut();
+    let taken_over = ctx.string_receiver.get() == Some(access_id);
+    if field.is_string && !taken_over && released.is_none() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let get_slot = field.get_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
@@ -1005,7 +1012,9 @@ pub(super) fn lower_class_field_get(
     // no `RT_LOAD_BY_CTX` entry — each is a structurally distinct opcode from
     // the type's ordinary variable load (see `ClassFieldRef::is_string`/
     // `is_object`), not a missing table row.
-    let load_opcode = if field.is_string {
+    let load_opcode = if field.is_string && !taken_over {
+        0x6c
+    } else if field.is_string {
         0x3e
     } else if field.is_object {
         0x51
@@ -1019,6 +1028,9 @@ pub(super) fn lower_class_field_get(
     };
     let frame_ctx = field.frame_ctx.ok_or(LowerErrorKind::UnsupportedType)?;
     let temp_offset = ctx.take_temp(frame_ctx, true);
+    if let (true, false, Some(temps)) = (field.is_string, taken_over, released.as_mut()) {
+        temps.push(temp_offset);
+    }
 
     let mut bytes = Code::new();
     bytes.push(0x04);
@@ -1285,6 +1297,34 @@ fn fold_constants(
     // A comparison's result is a `Boolean`.
     let tag = if comparison { 6 } else { result_tag? };
     whole_literal(value, tag, arena)
+}
+
+/// The opcode of a node that joins two strings.
+pub(super) fn join_opcode() -> u16 {
+    binop_node_opcode(BinOpKind::Cat).expect("a join has a node")
+}
+
+/// A joined string is a new one. It is handed to the `String` variable being
+/// assigned; anywhere else it, and whatever was made for its operands, has to
+/// be kept in temporaries and released, which is not done here.
+fn require_string_receiver(
+    ctx: &LowerCtx,
+    join: NodeId,
+    operands: [NodeId; 2],
+    expr_arena: &ExprArena,
+) -> Result<(), LowerErrorKind> {
+    let plain = |id: NodeId| {
+        let id = unparenthesized(id, expr_arena);
+        ctx.module.types.get(&id.0) == Some(&VbaType::String)
+            && (matches!(expr_arena.get(id), ExprNode::Literal { .. })
+                || ctx.is_variable_name(expr_arena, id)
+                || ctx.module.resolutions.get(&id.0).is_some_and(|r| ctx.is_constant(r)))
+    };
+    if ctx.string_receiver.get() == Some(join) && operands.into_iter().all(plain) {
+        Ok(())
+    } else {
+        Err(LowerErrorKind::UnsupportedNode)
+    }
 }
 
 pub(super) fn lower_binop(

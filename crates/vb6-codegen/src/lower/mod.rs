@@ -460,6 +460,7 @@ fn lower_body<'m>(
         line_tracking: proc_needs_line_tracking(NodeId(proc.body), expr_arena),
         line_markers: RefCell::new(Vec::new()),
         string_receiver: Cell::new(None),
+        released_strings: RefCell::new(None),
         error_position: Cell::new(None),
         statement_position: Cell::new(None),
     };
@@ -823,6 +824,9 @@ struct LowerCtx<'m> {
     /// one place where a new string made by `CStr` is handed over. Anywhere
     /// else it has to be kept in a temporary and released.
     string_receiver: Cell<Option<NodeId>>,
+    /// Set while lowering a statement that releases the `String`s it reads
+    /// from class instances: the temporaries holding them, in the order read.
+    released_strings: RefCell<Option<Vec<i16>>>,
 }
 
 impl<'m> LowerCtx<'m> {
@@ -901,6 +905,12 @@ impl<'m> LowerCtx<'m> {
     /// A temporary for the current statement; see [`temps::TempPool::take`].
     pub(super) fn take_temp(&self, type_ctx: usize, owns: bool) -> i16 {
         self.temps.borrow_mut().take(type_ctx, owns)
+    }
+
+    /// Have the next request for a temporary of this type take `offset`,
+    /// taken earlier.
+    pub(super) fn queue_temp(&self, type_ctx: usize, offset: i16) {
+        self.temps.borrow_mut().queue(type_ctx, true, vec![offset]);
     }
 
     /// How many temporaries the current statement has taken.

@@ -36,7 +36,7 @@ fn a_boolean_and_a_byte_are_added_as_integers() {
 
 #[test]
 fn two_strings_added_are_concatenated() {
-    check("Dim a As String, b As String\na = a + b", "6c 78 ff 6c 74 ff 2a 43 78 ff 14");
+    check("Dim a As String, b As String\na = a + b", "6c 78 ff 6c 74 ff 2a 31 78 ff 14");
 }
 
 #[test]

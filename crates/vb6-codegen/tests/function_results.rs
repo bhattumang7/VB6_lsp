@@ -371,3 +371,11 @@ fn a_variant_result_that_would_be_released_elsewhere_is_refused() {
         assert_eq!(lowered.result, Err(LowerErrorKind::UnsupportedType), "{body}");
     }
 }
+
+/// A record result is not implemented, whether or not a class has its name.
+#[test]
+fn a_record_result_is_refused() {
+    let source = "Private Type Pair\na As Long\nEnd Type\nSub S()\nEnd Sub\n\
+                  Function F() As Pair\nEnd Function\n";
+    assert_eq!(lower(source).result.err(), Some(LowerErrorKind::UnsupportedType));
+}
