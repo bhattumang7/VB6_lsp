@@ -401,9 +401,21 @@ fn item_data_keeps_the_stored_bytes_of_each_value() {
     );
     assert_eq!(span, blob.len());
     assert_eq!(encode(&value, PropKind::ItemData), blob);
-    assert_eq!(itemdata_value(&[0x30]), 48);
-    assert_eq!(itemdata_value(&[0x01, 0x02]), 0x0201);
-    assert_eq!(itemdata_value(&[0xFF, 0xFF, 0xFF, 0xFF]), -1);
+}
+
+#[test]
+fn item_data_is_decimal_text() {
+    assert_eq!(itemdata_value(b"0"), 0);
+    assert_eq!(itemdata_value(b"1234"), 1234);
+    assert_eq!(itemdata_value(b"-1"), -1);
+    assert_eq!(itemdata_value(b"+7"), 7);
+    assert_eq!(itemdata_value(b"2147483647"), i32::MAX);
+    assert_eq!(itemdata_value(b"-2147483648"), i32::MIN);
+    assert_eq!(itemdata_value(b"2147483648"), i32::MIN);
+    assert_eq!(itemdata_value(b"12a3"), 12);
+    assert_eq!(itemdata_value(b"-"), 0);
+    assert_eq!(itemdata_value(b""), 0);
+    assert_eq!(itemdata_value(&[0xFF, 0x31]), 0);
 }
 
 #[test]

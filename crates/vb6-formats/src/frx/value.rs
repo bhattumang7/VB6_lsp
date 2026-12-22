@@ -74,8 +74,8 @@ pub enum FrxValue {
     /// `List` items for ListBox/ComboBox. `sig` is the 2-byte type signature that
     /// follows the count, retained so the blob re-encodes byte-for-byte.
     List { items: Vec<String>, sig: u16 },
-    /// `ItemData` values paralleling a list. Each item is the raw little-endian
-    /// bytes of the Long exactly as stored (1-4 bytes); use [`itemdata_value`] to
+    /// `ItemData` values paralleling a list. Each item is the decimal
+    /// text of the Long exactly as stored; use [`itemdata_value`] to
     /// read it as an `i32`. `sig` + raw bytes are retained for byte-exact re-encode.
     ItemData { items: Vec<Vec<u8>>, sig: u16 },
     /// `PropertyPages` page-name list.

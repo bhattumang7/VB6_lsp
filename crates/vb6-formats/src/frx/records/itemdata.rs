@@ -13,8 +13,8 @@ use crate::frx::{FrxError, FrxReader};
 /// count:  u16 LE                      — number of items (0 = empty, stops here)
 /// sig:    u16 LE                      — type signature (present only when count > 0)
 /// for each item:
-///   item_len: u16 LE                  — byte length of the raw value (1–4 bytes typical)
-///   value:    [u8; item_len]          — ItemData Long value, little-endian
+///   item_len: u16 LE                  — byte length of the text
+///   value:    [u8; item_len]          — the Long value as decimal digits, `-` in front when negative
 /// ```
 ///
 /// Use [`ItemDataRecord::item_value`] to decode a raw item as a signed 32-bit integer.
@@ -22,7 +22,7 @@ use crate::frx::{FrxError, FrxReader};
 pub struct ItemDataRecord {
     /// Signature field (retained for byte-exact round-trips). Zero when empty.
     pub sig: u16,
-    /// Raw item bytes (variable-length LE i32 representation per item).
+    /// The decimal text of each value, as stored.
     pub items: Vec<Vec<u8>>,
 }
 
@@ -36,12 +36,22 @@ impl ItemDataRecord {
         write_counted_items(self.sig, &self.items, out);
     }
 
-    /// Interpret a raw item (little-endian, 1–4 bytes) as a signed 32-bit integer.
+    /// The value of an item: an optional sign and decimal digits, up to the first other
+    /// character; 0 when there are none. Values beyond a Long wrap.
     pub fn item_value(raw: &[u8]) -> i32 {
-        let mut b = [0u8; 4];
-        for (i, &x) in raw.iter().take(4).enumerate() {
-            b[i] = x;
+        let (negative, digits) = match raw {
+            [b'-', rest @ ..] => (true, rest),
+            [b'+', rest @ ..] => (false, rest),
+            _ => (false, raw),
+        };
+        let value = digits
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .fold(0i32, |v, b| v.wrapping_mul(10).wrapping_add(i32::from(b - b'0')));
+        if negative {
+            value.wrapping_neg()
+        } else {
+            value
         }
-        i32::from_le_bytes(b)
     }
 }

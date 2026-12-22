@@ -481,17 +481,13 @@ fn itemdata_empty() {
 
 #[test]
 fn itemdata_round_trip() {
-    // Three i32 values: 100, 200, 300 — each stored as 4-byte LE
-    let v100 = 100i32.to_le_bytes();
-    let v200 = 200i32.to_le_bytes();
-    let v300 = 300i32.to_le_bytes();
-    let bytes = itemdata_bytes(0x000B, &[&v100, &v200, &v300]);
+    let bytes = itemdata_bytes(0x000B, &[b"0", b"200", b"-2147483648"]);
     let mut r = reader(&bytes);
     let d = ItemDataRecord::read(&mut r).unwrap();
     assert_eq!(d.items.len(), 3);
-    assert_eq!(ItemDataRecord::item_value(&d.items[0]), 100);
+    assert_eq!(ItemDataRecord::item_value(&d.items[0]), 0);
     assert_eq!(ItemDataRecord::item_value(&d.items[1]), 200);
-    assert_eq!(ItemDataRecord::item_value(&d.items[2]), 300);
+    assert_eq!(ItemDataRecord::item_value(&d.items[2]), i32::MIN);
     let mut out = Vec::new();
     d.write(&mut out);
     assert_eq!(out, bytes);
