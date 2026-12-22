@@ -6,9 +6,9 @@ use vb6_formats::frm::BeginBlock;
 use vb6_formats::frx::records::StdFontRecord;
 
 use super::class::Class;
-use super::tables::EXTERNAL;
 use super::record::{self, Context};
 use super::scale::{Environment, ExternalControl, Scale};
+use super::tables::EXTERNAL;
 use super::value::{self, Companions};
 use super::window;
 use super::FormError;
@@ -106,6 +106,19 @@ fn class_of(block: &BeginBlock) -> &'static Class {
     })
 }
 
+/// Whether controls written inside this one stay inside it.
+fn holds_controls(block: &BeginBlock, class: &Class, external: Option<&ExternalControl>) -> bool {
+    match external {
+        Some(control) => control.is_container(),
+        None => {
+            class.root_identifier().is_some()
+                || ["VB.Frame", "VB.PictureBox"]
+                    .iter()
+                    .any(|t| block.control_type.eq_ignore_ascii_case(t))
+        }
+    }
+}
+
 fn is_built_in(block: &BeginBlock) -> bool {
     block
         .control_type
@@ -162,10 +175,7 @@ fn tab_order(
     ) -> Result<(), FormError> {
         for child in &block.children {
             let external = external_of(child, environment, companions)?;
-            if external.map_or_else(
-                || class_of(child).knows("TabIndex"),
-                |e| e.has("TabIndex"),
-            ) {
+            if external.map_or_else(|| class_of(child).knows("TabIndex"), |e| e.has("TabIndex")) {
                 let index = match value::find(child, "TabIndex", companions) {
                     Some(v) => match v.short()? {
                         n if n < 0 => return Err(v.refused()),
@@ -251,10 +261,17 @@ impl Walk<'_> {
         if children.is_empty() {
             return Ok(());
         }
+        if !holds_controls(block, class, context.external) {
+            unimplemented!(
+                "move the controls nested in {}, which holds none, out to its container, \
+                 placed relative to it and behind them",
+                block.name
+            )
+        }
         let mut drawn = HashSet::new();
         for child in &children {
             let external = external_of(child, self.environment, self.companions)?;
-            if external.map_or_else(|| class_of(child).is_windowless(), |e| e.windowless) {
+            if external.map_or_else(|| class_of(child).is_windowless(), |e| !e.has_window()) {
                 drawn.insert(std::ptr::from_ref(*child));
             }
         }

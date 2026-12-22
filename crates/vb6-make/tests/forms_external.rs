@@ -18,6 +18,8 @@ const STREAM: Persistence = Persistence {
 };
 
 const BUTTON_AND_ALIGNABLE: u32 = 0x9000;
+const ACTIVE_WHEN_VISIBLE: u32 = 0x100;
+const SIMPLE_FRAME: u32 = 0x1_0000;
 const INVISIBLE: u32 = 0x400;
 
 /// A control with a placed rectangle and a place in the tab order.
@@ -26,11 +28,12 @@ fn placed(name: &str, state: &[u8]) -> ExternalControl {
         control: name.to_string(),
         index: None,
         class_name: VIEW.to_string(),
-        misc_status: BUTTON_AND_ALIGNABLE,
+        misc_status: BUTTON_AND_ALIGNABLE | ACTIVE_WHEN_VISIBLE,
         link_capable: false,
         default_bound: true,
         bindable: true,
-        windowless: false,
+        activates_windowless: false,
+        locks_in_place_active: false,
         persistence: STREAM,
         state: state.to_vec(),
     }
@@ -303,21 +306,57 @@ fn the_container_refuses_its_own_bad_values() {
     }
 }
 
-#[test]
-fn a_windowless_control_follows_those_with_windows() {
+/// The records of two controls of one form, A loaded before B, the first as given.
+fn a_then_b(first: ExternalControl) -> Vec<u8> {
     let lines = format!("{}\n {}", view("A", ""), view("B", ""));
-    let windowless = ExternalControl {
-        windowless: true,
-        ..placed("A", &[1])
-    };
+    body(&lines, vec![first, placed("B", &[2])])
+}
+
+fn ordered(a_is_last: bool) -> Vec<u8> {
     let of = |id: u8, name: &str, tab: u8, byte: u8| {
         let properties = [position(), vec![15, tab, 0], state(1, &[byte])].concat();
         external_record(id, None, name, VIEW, &properties)
     };
-    assert_eq!(
-        body(&lines, vec![windowless, placed("B", &[2])]),
+    let (a, b) = (of(1, "A", 0, 1), of(2, "B", 1, 2));
+    if a_is_last {
+        // Control numbers go by name, so they stay with their controls.
         body_with(&[of(2, "B", 1, 2), of(1, "A", 0, 1)])
-    );
+    } else {
+        body_with(&[a, b])
+    }
+}
+
+#[test]
+fn a_control_without_a_window_follows_those_with_one() {
+    let base = placed("A", &[1]);
+    // Status, whether it asks to do without a window, whether it locks itself
+    // active, and whether it then comes last.
+    let cases = [
+        // Active when visible, with a window of its own.
+        (base.misc_status, false, false, false),
+        // Active when visible, but asking to do without a window.
+        (base.misc_status, true, false, true),
+        // Not activated as the form loads, whatever it would ask for.
+        (BUTTON_AND_ALIGNABLE, false, false, true),
+        (BUTTON_AND_ALIGNABLE, true, false, true),
+        // Locking itself active activates it, with or without a window.
+        (BUTTON_AND_ALIGNABLE, false, true, false),
+        (BUTTON_AND_ALIGNABLE, true, true, true),
+        // A simple frame is activated and always has a window.
+        (BUTTON_AND_ALIGNABLE | SIMPLE_FRAME, false, false, false),
+        (BUTTON_AND_ALIGNABLE | SIMPLE_FRAME, true, false, false),
+        (base.misc_status | SIMPLE_FRAME, true, false, false),
+    ];
+    for (misc_status, activates_windowless, locks_in_place_active, last) in cases {
+        let first = ExternalControl {
+            misc_status,
+            activates_windowless,
+            locks_in_place_active,
+            ..base.clone()
+        };
+        assert_eq!(first.has_window(), !last, "{misc_status:#x}");
+        assert_eq!(a_then_b(first), ordered(last), "{misc_status:#x}");
+    }
 }
 
 #[test]
@@ -471,4 +510,19 @@ fn every_container_property_is_stored_in_table_order() {
         lines,
         body_with(&[external_record(1, None, "L", VIEW, &properties)])
     );
+}
+
+#[test]
+#[should_panic(expected = "move the controls nested in L, which holds none")]
+fn controls_nested_in_an_external_control_that_holds_none_are_not_moved_yet() {
+    let inner = "Begin VB.Label M\n Width = 0\n Height = 0\n End";
+    let _ = try_with(&form(&view("L", inner)), vec![placed("L", &[])]);
+}
+
+#[test]
+#[should_panic(expected = "move the controls nested in C, which holds none")]
+fn controls_nested_in_a_built_in_control_that_holds_none_are_not_moved_yet() {
+    let inner = "Begin VB.CommandButton C\n Width = 0\n Height = 0\n \
+                 Begin VB.Label M\n Width = 0\n Height = 0\n End\n End";
+    let _ = try_with(&form(inner), Vec::new());
 }

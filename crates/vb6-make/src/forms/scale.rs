@@ -58,18 +58,23 @@ pub struct ExternalControl {
     /// bindable or default bound one (a bindable font does not count), or a data
     /// source.
     pub bindable: bool,
-    /// Whether it has no window of its own.
-    pub windowless: bool,
+    /// Whether it asks to be activated without a window of its own.
+    pub activates_windowless: bool,
+    /// Whether it locks itself active through its control site while it is loaded,
+    /// which activates it whether or not it asks to be active when visible.
+    pub locks_in_place_active: bool,
     pub persistence: Persistence,
     /// What the control writes through the best of those interfaces.
     pub state: Vec<u8>,
 }
 
+const ACTIVATE_WHEN_VISIBLE: u32 = 0x100;
 const INVISIBLE_AT_RUNTIME: u32 = 0x400;
 const ACTS_LIKE_BUTTON: u32 = 0x1000;
 const ACTS_LIKE_LABEL: u32 = 0x2000;
 const NO_UI_ACTIVATE: u32 = 0x4000;
 const ALIGNABLE: u32 = 0x8000;
+const SIMPLE_FRAME: u32 = 0x1_0000;
 
 impl ExternalControl {
     /// The status bits as the container takes them: a control that is invisible at
@@ -86,6 +91,20 @@ impl ExternalControl {
             status |= NO_UI_ACTIVATE;
         }
         status
+    }
+
+    /// Whether it is a simple frame, which other controls can be placed in.
+    pub fn is_container(&self) -> bool {
+        self.misc_status & SIMPLE_FRAME != 0
+    }
+
+    /// Whether the control has a window of its own on the form. Only a control that
+    /// is active when visible, that locks itself active, or a simple frame, is
+    /// activated as its form loads, and a simple frame may not do without a window.
+    pub fn has_window(&self) -> bool {
+        self.misc_status & SIMPLE_FRAME != 0
+            || (self.misc_status & ACTIVATE_WHEN_VISIBLE != 0 || self.locks_in_place_active)
+                && !self.activates_windowless
     }
 
     /// Whether the container gives the control this property. `Left` stands for the
