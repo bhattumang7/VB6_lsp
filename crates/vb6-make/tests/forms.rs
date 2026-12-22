@@ -1066,6 +1066,15 @@ fn faces_are_those_the_screen_lists() {
     assert_eq!(system_face_charset(b"No such face here"), None);
 }
 
+fn try_encode(source: &str) -> Result<Vec<u8>, FormError> {
+    encode_form(
+        &parse_frm(source).unwrap(),
+        &identity(),
+        &environment(),
+        &|_: &str| None,
+    )
+}
+
 /// A data control whose `Connect` string is in a companion file of any name.
 fn connected(file: &str, offset: &str) -> Result<Vec<u8>, FormError> {
     let lines = format!(
@@ -1092,8 +1101,82 @@ fn a_long_companion_name_leaves_out_the_end_of_the_offset() {
     assert_eq!(connected(&name(259), "03").unwrap(), first);
 }
 
+/// A companion file name of `length` bytes.
+fn long_name(length: usize) -> String {
+    format!("{}.frx", "n".repeat(length - 4))
+}
+
+fn refused(property: &str, value: &str) -> FormError {
+    FormError::Refused {
+        control: "D".to_string(),
+        property: property.to_string(),
+        value: value.to_string(),
+    }
+}
+
 #[test]
-#[should_panic(expected = "read a reference to a companion file with a name of 260 bytes")]
-fn a_companion_name_of_260_bytes_is_not_handled() {
-    let _ = connected(&format!("{}.frx", "n".repeat(256)), "0000");
+fn a_companion_as_long_as_the_longest_path_is_not_opened() {
+    for length in [260, 263] {
+        let name = long_name(length);
+        assert_eq!(connected(&name, "0000"), Err(refused("Connect", &name)));
+    }
+}
+
+#[test]
+fn a_long_companion_name_after_a_dollar_is_not_opened_either() {
+    let name = long_name(260);
+    let lines = format!("Begin VB.Data D\n Connect = $\"{name}\":0000\n End");
+    assert_eq!(try_encode(&form(&lines)), Err(refused("Connect", &name)));
+}
+
+#[test]
+fn a_number_is_not_read_from_a_long_companion_name() {
+    let name = format!("{}1.frx", "0".repeat(258));
+    let lines = format!("Begin VB.Data D\n Left = \"{name}\":0000\n End");
+    assert_eq!(try_encode(&form(&lines)), Err(refused("Left", &name)));
+}
+
+#[test]
+fn a_picture_is_not_read_from_a_long_companion_name() {
+    let name = long_name(261);
+    let lines = format!(" Icon = \"{name}\":0000");
+    assert_eq!(
+        try_encode(&form(&lines)),
+        Err(FormError::Refused {
+            control: "F".to_string(),
+            property: "Icon".to_string(),
+            value: name,
+        })
+    );
+}
+
+#[test]
+fn a_companion_name_that_cannot_be_read_is_refused() {
+    for length in [264, 400] {
+        assert_eq!(
+            connected(&long_name(length), "0000"),
+            Err(FormError::CompanionNameTooLong(length))
+        );
+    }
+}
+
+#[test]
+fn a_block_member_with_a_long_companion_name_is_refused() {
+    for length in [260, 263] {
+        let name = long_name(length);
+        let lines = format!(
+            "Begin VB.Data D\n BeginProperty DataFormat\n Format = \"{name}\":0000\n \
+             EndProperty\n End"
+        );
+        assert_eq!(
+            try_encode(&form(&lines)),
+            Err(FormError::CompanionNameTooLong(length))
+        );
+    }
+}
+
+#[test]
+#[should_panic(expected = "read the companion file named by the text before the last `:`")]
+fn a_long_companion_name_with_a_drive_is_not_handled() {
+    let _ = connected(&format!("C:\\{}", long_name(260)), "0000");
 }

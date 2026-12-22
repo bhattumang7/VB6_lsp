@@ -129,6 +129,8 @@ pub enum FormError {
     /// A font name of more than 32 bytes in the named control's `Font` block. VB6
     /// stores it with whatever bytes happen to follow, so there are no right bytes.
     FaceNameTooLong(String),
+    /// A companion file name of this many bytes.
+    CompanionNameTooLong(usize),
 }
 
 impl fmt::Display for FormError {
@@ -189,6 +191,9 @@ impl fmt::Display for FormError {
             FormError::TooLong => write!(f, "value too long"),
             FormError::FaceNameTooLong(control) => {
                 write!(f, "the font name of {control} is longer than 32 bytes")
+            }
+            FormError::CompanionNameTooLong(length) => {
+                write!(f, "a companion file name of {length} bytes cannot be read")
             }
         }
     }
@@ -290,22 +295,40 @@ fn read_value(text: &str, code_page: u16) -> Result<Vec<u8>, FormError> {
 /// without its quotes. A long name leaves out the last digits of the offset.
 const LONGEST_REFERENCE: usize = 261;
 
+/// A companion file name this long overwrites what the load is keeping, so what
+/// becomes of the form cannot be told from its text.
+const UNREADABLE_NAME: usize = 264;
+
 /// Cut a reference into a companion file to what is read of it.
-fn shorten_reference(text: &mut String, code_page: u16) -> Result<(), FormError> {
+///
+/// A file whose name is as long as the longest path is never opened: what is left is
+/// text for the property, and the length of the name is returned.
+fn shorten_reference(text: &mut String, code_page: u16) -> Result<Option<usize>, FormError> {
     let Some(reference) = frx::parse_frx_reference(text) else {
-        return Ok(());
+        return Ok(None);
     };
-    let name = value::ansi(&reference.file, code_page)?.len();
-    if name >= LONGEST_PATH {
-        unimplemented!("read a reference to a companion file with a name of {name} bytes");
+    let name = value::ansi(&reference.file, code_page)?;
+    let length = name.len();
+    if length >= UNREADABLE_NAME {
+        return Err(FormError::CompanionNameTooLong(length));
+    }
+    if length >= LONGEST_PATH {
+        if name.contains(&b':') {
+            unimplemented!(
+                "read the companion file named by the text before the last `:` of {}",
+                reference.file
+            );
+        }
+        *text = reference.file;
+        return Ok(Some(length));
     }
     let tail = text.rfind('"').expect("the name is quoted") + 1;
-    let mut end = text.len().min(tail + LONGEST_REFERENCE - name);
+    let mut end = text.len().min(tail + LONGEST_REFERENCE - length);
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     text.truncate(end);
-    Ok(())
+    Ok(None)
 }
 
 fn quoted(text: &str) -> bool {
@@ -327,7 +350,12 @@ fn shorten_members(
                     let bytes = read_value(text, code_page)?;
                     *text = codepage::read(&bytes, code_page)?;
                 }
-                PropValue::Scalar(text) => shorten_reference(text, code_page)?,
+                PropValue::Scalar(text) => {
+                    // A member can take nothing from what is left of such a reference.
+                    if let Some(length) = shorten_reference(text, code_page)? {
+                        return Err(FormError::CompanionNameTooLong(length));
+                    }
+                }
                 PropValue::Bag(inner) => members(inner, code_page)?,
             }
         }
@@ -356,8 +384,8 @@ fn normalized(block: &mut BeginBlock, environment: &Environment) -> Result<(), F
             continue;
         };
         let syntax = class.and_then(|c| c.syntax(&property.name));
-        shorten_reference(text, environment.code_page)?;
-        if syntax == Some(Syntax::Text) || quoted(text) {
+        let cut_to_text = shorten_reference(text, environment.code_page)?.is_some();
+        if cut_to_text || syntax == Some(Syntax::Text) || quoted(text) {
             continue;
         }
         let code_page = environment.code_page;
