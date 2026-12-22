@@ -1375,6 +1375,7 @@ name = "vb6-make"
 version = "0.1.0"
 dependencies = [
  "vb6-formats",
+ "vb6-object",
 ]
 
 [[package]]
