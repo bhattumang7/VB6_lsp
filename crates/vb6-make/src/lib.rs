@@ -7,6 +7,7 @@
 //! * [`icon`] — icon resources.
 //! * [`user_resources`] — the resources of the project's compiled resource file.
 
+pub mod forms;
 pub mod icon;
 pub mod options;
 pub mod program;

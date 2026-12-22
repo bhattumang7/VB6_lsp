@@ -1,0 +1,210 @@
+//! Control numbers, the order of the records and the markers between them.
+
+use std::collections::HashMap;
+
+use vb6_formats::frm::BeginBlock;
+use vb6_formats::frx::records::StdFontRecord;
+
+use super::class::Class;
+use super::record::{self, Context};
+use super::scale::{Environment, Scale};
+use super::value::{self, Companions};
+use super::FormError;
+
+/// The first child of the record just written follows.
+const FIRST_CHILD: u8 = 1;
+/// The last child has been written.
+const END_OF_CHILDREN: u8 = 2;
+/// Another child of the same parent follows.
+const NEXT_CHILD: u8 = 3;
+/// The stream of records is complete.
+const END_OF_FORM: u8 = 4;
+/// The menus follow.
+const MENUS: u8 = 5;
+/// In the menus: the next record follows, a submenu's first or the next item.
+const NEXT_MENU: u8 = 2;
+/// In the menus: a level is complete.
+const END_OF_MENU_LEVEL: u8 = 3;
+
+pub struct Tree {
+    pub highest_id: u8,
+    pub body: Vec<u8>,
+}
+
+struct Walk<'a> {
+    environment: &'a Environment,
+    companions: &'a Companions<'a>,
+    form_font: StdFontRecord,
+    ids: HashMap<String, u8>,
+    out: Vec<u8>,
+}
+
+pub fn build<'a>(
+    root: &BeginBlock,
+    environment: &'a Environment,
+    companions: &'a Companions<'a>,
+) -> Result<Tree, FormError> {
+    let class = class_of(root);
+    if !class.is_form() {
+        return Err(FormError::NotAForm);
+    }
+    // The object itself is number zero; a control array shares one number.
+    let mut ids = HashMap::new();
+    let mut highest_id = 0;
+    number(root, &mut ids, &mut highest_id)?;
+
+    let form_font =
+        record::own_font(root, companions)?.unwrap_or_else(|| environment.default_font.clone());
+    let mut walk = Walk {
+        environment,
+        companions,
+        form_font,
+        ids,
+        out: Vec::new(),
+    };
+
+    walk.control(root, Scale::TWIPS, false)?;
+    let menus: Vec<&BeginBlock> = root.children.iter().filter(|c| is_menu(c)).collect();
+    if !menus.is_empty() {
+        walk.out.push(MENUS);
+        walk.menus(&menus)?;
+    }
+    walk.out.push(END_OF_FORM);
+    Ok(Tree {
+        highest_id,
+        body: walk.out,
+    })
+}
+
+fn class_of(block: &BeginBlock) -> &'static Class {
+    Class::by_designer_type(&block.control_type).unwrap_or_else(|| {
+        unimplemented!(
+            "store {} of type {}: a control of another library or of the project, \
+             with its class name and saved state",
+            block.name,
+            block.control_type
+        )
+    })
+}
+
+fn is_menu(block: &BeginBlock) -> bool {
+    block.control_type.eq_ignore_ascii_case("VB.Menu")
+}
+
+/// Number the names in the order the designer section introduces them.
+fn number(
+    block: &BeginBlock,
+    ids: &mut HashMap<String, u8>,
+    highest: &mut u8,
+) -> Result<(), FormError> {
+    let key = block.name.to_ascii_lowercase();
+    if !ids.contains_key(&key) {
+        let id = ids.len();
+        // 255 means no number.
+        *highest = u8::try_from(id)
+            .ok()
+            .filter(|&i| i < 0xFF)
+            .ok_or(FormError::TooManyControls)?;
+        ids.insert(key, *highest);
+    }
+    block
+        .children
+        .iter()
+        .try_for_each(|child| number(child, ids, highest))
+}
+
+impl Walk<'_> {
+    fn id(&self, block: &BeginBlock) -> u8 {
+        self.ids[&block.name.to_ascii_lowercase()]
+    }
+
+    /// The record of a control and those of the controls inside it.
+    fn control(
+        &mut self,
+        block: &BeginBlock,
+        container: Scale,
+        inherits_other_font: bool,
+    ) -> Result<(), FormError> {
+        let class = class_of(block);
+        let id = self.id(block);
+        let context = Context {
+            environment: self.environment,
+            companions: self.companions,
+            form_font: &self.form_font,
+            inherits_other_font,
+            container,
+            has_submenu: false,
+        };
+        record::write(&mut self.out, class, id, block, &context)?;
+
+        // Controls with a window of their own come before those drawn by their container.
+        let mut children: Vec<&BeginBlock> =
+            block.children.iter().filter(|c| !is_menu(c)).collect();
+        if children.is_empty() {
+            return Ok(());
+        }
+        children.sort_by_key(|c| class_of(c).is_windowless());
+
+        let inner = if class.own_scale {
+            self.scale_of(block)?
+        } else {
+            Scale::TWIPS
+        };
+        let other_font = inherits_other_font
+            || record::own_font(block, self.companions)?
+                .is_some_and(|f| f != self.environment.default_font);
+        self.out.push(FIRST_CHILD);
+        for (position, child) in children.into_iter().enumerate() {
+            if position > 0 {
+                self.out.push(NEXT_CHILD);
+            }
+            if let Some(menu) = child.children.iter().find(|c| is_menu(c)) {
+                return Err(FormError::MisplacedMenu(menu.name.clone()));
+            }
+            self.control(child, inner, other_font)?;
+        }
+        self.out.push(END_OF_CHILDREN);
+        Ok(())
+    }
+
+    fn scale_of(&self, block: &BeginBlock) -> Result<Scale, FormError> {
+        let Some(line) = value::find(block, "ScaleMode", self.companions) else {
+            return Ok(Scale::TWIPS);
+        };
+        let mode = line.integer()?;
+        if mode == 0 {
+            unimplemented!("place controls in the user-defined scale of {}", block.name);
+        }
+        Scale::of_mode(mode, self.environment).ok_or_else(|| line.bad())
+    }
+
+    /// One level of menus, with the levels below.
+    fn menus(&mut self, menus: &[&BeginBlock]) -> Result<(), FormError> {
+        for (position, menu) in menus.iter().enumerate() {
+            if let Some(control) = menu.children.iter().find(|c| !is_menu(c)) {
+                return Err(FormError::MisplacedMenu(control.name.clone()));
+            }
+            let below: Vec<&BeginBlock> = menu.children.iter().collect();
+            let context = Context {
+                environment: self.environment,
+                companions: self.companions,
+                form_font: &self.form_font,
+                inherits_other_font: false,
+                container: Scale::TWIPS,
+                has_submenu: !below.is_empty(),
+            };
+            let id = self.id(menu);
+            record::write(&mut self.out, class_of(menu), id, menu, &context)?;
+            if !below.is_empty() {
+                self.out.push(NEXT_MENU);
+                self.menus(&below)?;
+            }
+            self.out.push(if position + 1 < menus.len() {
+                NEXT_MENU
+            } else {
+                END_OF_MENU_LEVEL
+            });
+        }
+        Ok(())
+    }
+}

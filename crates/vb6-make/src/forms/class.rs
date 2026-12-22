@@ -1,0 +1,107 @@
+//! What a built-in class saves into the compiled form data.
+
+/// A built-in class.
+#[derive(Debug)]
+pub struct Class {
+    /// Name after the `VB.` of the designer type.
+    pub name: &'static str,
+    /// The type byte of its control record.
+    pub type_code: u8,
+    /// Whether it has its own coordinate system for the controls placed on it.
+    pub own_scale: bool,
+    /// The saved properties, in the order they are stored.
+    pub properties: &'static [Property],
+    /// Every property name the class knows, saved or not.
+    pub names: &'static [&'static str],
+}
+
+impl Class {
+    /// The class a designer type such as `VB.TextBox` names.
+    pub fn by_designer_type(designer_type: &str) -> Option<&'static Class> {
+        let (library, name) = designer_type.split_once('.')?;
+        if !library.eq_ignore_ascii_case("VB") {
+            return None;
+        }
+        super::tables::CLASSES
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Whether the class has a property of this name.
+    pub fn knows(&self, property: &str) -> bool {
+        self.names.iter().any(|n| n.eq_ignore_ascii_case(property))
+    }
+
+    /// Whether controls of this class have no window of their own.
+    pub fn is_windowless(&self) -> bool {
+        matches!(self.name, "Label" | "Shape" | "Line" | "Image")
+    }
+
+    /// Whether the class is a designer's root object.
+    pub fn is_form(&self) -> bool {
+        matches!(
+            self.name,
+            "Form" | "MDIForm" | "UserControl" | "PropertyPage" | "UserDocument"
+        )
+    }
+}
+
+/// One saved property.
+#[derive(Debug)]
+pub struct Property {
+    /// The byte that introduces the value.
+    pub code: u8,
+    pub name: &'static str,
+    pub kind: Kind,
+    /// The value that is not stored; `None` when the property is always stored.
+    pub default: Option<DefaultValue>,
+}
+
+/// How a value is stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// Length, bytes, NUL.
+    Str,
+    /// Character count, UTF-16.
+    Wide,
+    Int,
+    Long,
+    Bool,
+    Byte,
+    Single,
+    /// A horizontal position in the container's units, stored in twips.
+    X,
+    Y,
+    Width,
+    Height,
+    Picture,
+    /// Left, top, width and height together.
+    Position,
+    /// The client area of a form.
+    ClientRect,
+    /// The window text: a caption or an edit text.
+    Text,
+    /// The edit text of a combo box, which a drop-down list does not have.
+    ComboText,
+    Font,
+    /// Nothing is stored, not even the code.
+    Omitted,
+    /// The scale mode with the drawing state that travels with it.
+    ScaleMode,
+    List,
+    ItemData,
+    PropertyPages,
+    /// A kind of value that cannot be written yet.
+    Unported(&'static str),
+}
+
+/// A default value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefaultValue {
+    Number(i32),
+    Bool(bool),
+    /// The bit pattern of a single-precision number.
+    Bits(u32),
+    Str(&'static str),
+    NoPicture,
+}

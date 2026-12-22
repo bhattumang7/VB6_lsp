@@ -1,0 +1,127 @@
+//! The binary form data of a compiled program.
+//!
+//! [`encode_form`] turns the designer section of a form, MDI form, user control, property page
+//! or user document, with its companion file, into the bytes the program stores for it:
+//!
+//! * a header with the object's identifiers and the length of what follows;
+//! * the record of the object and, between markers, those of its controls, then its menus.
+//!
+//! Controls of other libraries, user controls of the project and a few property values are not
+//! written yet; asking for one panics with what is missing.
+
+pub mod class;
+mod record;
+pub mod scale;
+pub mod tables;
+mod tree;
+pub mod value;
+
+use std::fmt;
+
+use vb6_formats::frm::FrmFile;
+use vb6_formats::frx::FrxError;
+
+pub use scale::{Environment, Scale};
+pub use value::Companions;
+
+/// What the project contributes to the header of a form's data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FormIdentity {
+    /// The two identifiers of the form's class, then the one of the project.
+    pub identifiers: [[u8; 16]; 3],
+    /// The 32-bit project value stored after them.
+    pub project_value: u32,
+}
+
+/// Why a designer section cannot be stored.
+#[derive(Debug, PartialEq)]
+pub enum FormError {
+    /// The file has no designer block, or its root is not a form-like object.
+    NotAForm,
+    UnknownProperty {
+        control: String,
+        property: String,
+    },
+    MissingProperty {
+        control: String,
+        property: String,
+    },
+    BadValue {
+        control: String,
+        property: String,
+        value: String,
+    },
+    MissingCompanion(String),
+    Companion(FrxError),
+    /// Text with a character the code page does not have.
+    Unmappable(String),
+    /// A menu inside something other than the root object or a menu.
+    MisplacedMenu(String),
+    TooManyControls,
+    /// A string or list too long for its count.
+    TooLong,
+}
+
+impl fmt::Display for FormError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FormError::NotAForm => write!(f, "not a form"),
+            FormError::UnknownProperty { control, property } => {
+                write!(f, "{control} has no property {property}")
+            }
+            FormError::MissingProperty { control, property } => {
+                write!(f, "{control} does not set {property}")
+            }
+            FormError::BadValue {
+                control,
+                property,
+                value,
+            } => {
+                write!(f, "bad value for {property} of {control}: {value}")
+            }
+            FormError::MissingCompanion(file) => write!(f, "companion file {file} is missing"),
+            FormError::Companion(e) => write!(f, "companion file: {e}"),
+            FormError::Unmappable(text) => write!(f, "not representable in the code page: {text}"),
+            FormError::MisplacedMenu(name) => write!(f, "menu {name} is inside a control"),
+            FormError::TooManyControls => write!(f, "too many controls"),
+            FormError::TooLong => write!(f, "value too long"),
+        }
+    }
+}
+
+impl std::error::Error for FormError {}
+
+/// The compiled data of the form described by `form`.
+pub fn encode_form(
+    form: &FrmFile,
+    identity: &FormIdentity,
+    environment: &Environment,
+    companions: &Companions<'_>,
+) -> Result<Vec<u8>, FormError> {
+    let root = form.root.as_ref().ok_or(FormError::NotAForm)?;
+    let tree = tree::build(root, environment, companions)?;
+
+    let mdi_child = value::find(root, "MDIChild", companions)
+        .map(|v| v.boolean())
+        .transpose()?
+        .unwrap_or(false);
+    let mut out = vec![
+        0xFF,
+        0xCC,
+        0x31,
+        if mdi_child { 0x80 } else { 0 },
+        tree.highest_id,
+    ];
+    for identifier in identity.identifiers {
+        out.extend_from_slice(&identifier);
+    }
+    out.extend_from_slice(&[0; 32]);
+    out.extend_from_slice(&identity.project_value.to_le_bytes());
+
+    let start = out.len();
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&tree.body);
+    let length = u32::try_from(out.len() - start).map_err(|_| FormError::TooLong)?;
+    out[start..start + 4].copy_from_slice(&length.to_le_bytes());
+    Ok(out)
+}

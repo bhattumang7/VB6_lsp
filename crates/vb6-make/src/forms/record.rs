@@ -1,0 +1,447 @@
+//! The record of one control: header, name, type and properties.
+
+use vb6_formats::frm::{BeginBlock, PropKind, PropValue};
+use vb6_formats::frx::records::StdFontRecord;
+
+use super::class::{Class, DefaultValue, Kind, Property};
+use super::scale::{Environment, Scale};
+use super::value::{self, Companions, Value};
+use super::FormError;
+
+/// The byte that ends the properties of a record.
+const END_OF_PROPERTIES: u8 = 0xFF;
+
+/// Where a control sits and what it inherits.
+pub struct Context<'a> {
+    pub environment: &'a Environment,
+    pub companions: &'a Companions<'a>,
+    /// The font of the root object.
+    pub form_font: &'a StdFontRecord,
+    /// Whether some object around the control has a font other than the default one.
+    pub inherits_other_font: bool,
+    /// The coordinate system of the container.
+    pub container: Scale,
+    /// Whether the control is a menu with menus below it.
+    pub has_submenu: bool,
+}
+
+/// Append the record of `block`.
+pub fn write(
+    out: &mut Vec<u8>,
+    class: &Class,
+    id: u8,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    check_properties(class, block)?;
+    let index = match value::find(block, "Index", context.companions) {
+        Some(v) if !class.is_form() => Some(v.short()?).filter(|&i| i != -1),
+        _ => None,
+    };
+
+    let start = out.len();
+    out.extend_from_slice(&[0; 4]);
+    out.push(id);
+    if let Some(index) = index {
+        out.extend_from_slice(&index.to_le_bytes());
+    }
+    string(out, &value::ansi(&block.name)?)?;
+    out.push(class.type_code);
+    for property in class.properties {
+        write_property(out, class, property, block, context)?;
+    }
+    out.push(END_OF_PROPERTIES);
+
+    let mut length = (out.len() - start) as u32;
+    if index.is_some() {
+        length |= 0x8000_0000;
+    }
+    out[start..start + 4].copy_from_slice(&length.to_le_bytes());
+    Ok(())
+}
+
+/// Reject lines that cannot be stored.
+fn check_properties(class: &Class, block: &BeginBlock) -> Result<(), FormError> {
+    for property in &block.properties {
+        if property.name.starts_with("Attribute.") {
+            continue;
+        }
+        if let PropKind::BeginProperty { .. } = property.kind {
+            if !property.name.eq_ignore_ascii_case("Font") {
+                unimplemented!("store the object-valued property block {}", property.name);
+            }
+        }
+        if !class.knows(&property.name) {
+            return Err(FormError::UnknownProperty {
+                control: block.name.clone(),
+                property: property.name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// A counted, NUL-terminated string.
+fn string(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), FormError> {
+    let length = u16::try_from(bytes.len()).map_err(|_| FormError::TooLong)?;
+    out.extend_from_slice(&length.to_le_bytes());
+    out.extend_from_slice(bytes);
+    out.push(0);
+    Ok(())
+}
+
+fn write_property(
+    out: &mut Vec<u8>,
+    class: &Class,
+    property: &Property,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    let companions = context.companions;
+    let code = property.code;
+    let line = value::find(block, property.name, companions);
+    let missing = || -> ! {
+        unimplemented!(
+            "the value a new {} has for {} when {} does not set it",
+            class.name,
+            property.name,
+            block.name
+        )
+    };
+
+    match property.kind {
+        Kind::Omitted => {}
+        Kind::Font => write_font(out, code, block, context)?,
+        Kind::ScaleMode => write_scale_mode(out, code, block, context)?,
+        Kind::Position => write_position(out, code, block, context)?,
+        Kind::ClientRect => {
+            out.push(code);
+            for name in ["ClientLeft", "ClientTop", "ClientWidth", "ClientHeight"] {
+                let Some(v) = value::find(block, name, companions) else {
+                    missing()
+                };
+                let number = v.single()?;
+                let twips = if name.ends_with("Left") || name.ends_with("Width") {
+                    context.container.x(number)
+                } else {
+                    context.container.y(number)
+                };
+                out.extend_from_slice(&twips.to_le_bytes());
+            }
+        }
+        Kind::List | Kind::ItemData => write_items(out, property, block, context)?,
+        Kind::PropertyPages => {
+            if let Some(v) = line {
+                let pages = v.property_pages()?;
+                out.push(code);
+                out.extend_from_slice(&(pages.len() as u32).to_le_bytes());
+                for page in pages {
+                    let length = u16::try_from(page.len() + 1).map_err(|_| FormError::TooLong)?;
+                    out.extend_from_slice(&length.to_le_bytes());
+                    out.extend_from_slice(&page);
+                    out.push(0);
+                }
+            }
+        }
+        Kind::Str | Kind::Text => match (line, property.default) {
+            (Some(v), default) => {
+                let bytes = v.string()?;
+                if !matches!(default, Some(DefaultValue::Str(d)) if d.as_bytes() == bytes) {
+                    out.push(code);
+                    string(out, &bytes)?;
+                }
+            }
+            (None, Some(_)) => {}
+            // A menu that is given no caption has an empty one.
+            (None, None) if class.name == "Menu" => {
+                out.push(code);
+                string(out, b"")?;
+            }
+            (None, None) => missing(),
+        },
+        Kind::ComboText => {
+            if let Some(v) = line {
+                let bytes = v.string()?;
+                if !bytes.is_empty() {
+                    out.push(code);
+                    let style = value::find(block, "Style", companions);
+                    let drop_down_list = style.map(|s| s.integer()).transpose()? == Some(2);
+                    if !drop_down_list {
+                        string(out, &bytes)?;
+                    }
+                }
+            }
+        }
+        Kind::Wide => match line {
+            Some(v) => {
+                let units: Vec<u16> = v.characters()?.encode_utf16().collect();
+                let is_default = matches!(property.default, Some(DefaultValue::Str(d)) if d.encode_utf16().eq(units.iter().copied()));
+                if !is_default {
+                    out.push(code);
+                    let count = u16::try_from(units.len()).map_err(|_| FormError::TooLong)?;
+                    out.extend_from_slice(&count.to_le_bytes());
+                    out.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+                }
+            }
+            None if property.default.is_some() => {}
+            None => missing(),
+        },
+        Kind::Picture => {
+            if let Some(record) = line.map(|v| v.picture()).transpose()?.flatten() {
+                out.push(code);
+                out.extend_from_slice(&record);
+            }
+        }
+        Kind::Bool if property.name == "_submenu" => {
+            if context.has_submenu {
+                out.extend_from_slice(&[code, 0xFF]);
+            }
+        }
+        // Set by the menu editor only, never by a designer line.
+        Kind::Bool if property.name == "_separator" => {}
+        // Objects are bound through a property block, which is rejected before this.
+        Kind::Unported(_) if matches!(property.name, "DataFormat" | "DataSource") => {}
+        Kind::Unported(what) => unimplemented!("store {what} of {}", block.name),
+        Kind::Int
+        | Kind::Long
+        | Kind::Bool
+        | Kind::Byte
+        | Kind::Single
+        | Kind::X
+        | Kind::Y
+        | Kind::Width
+        | Kind::Height => match line {
+            Some(v) => write_number(out, property, v, context.container)?,
+            None if property.default.is_some() => {}
+            None => missing(),
+        },
+    }
+    Ok(())
+}
+
+fn write_number(
+    out: &mut Vec<u8>,
+    property: &Property,
+    v: Value<'_>,
+    container: Scale,
+) -> Result<(), FormError> {
+    if property.name == "Shortcut" {
+        unimplemented!("the number of a menu shortcut key from its designer spelling");
+    }
+    let mut bytes = Vec::with_capacity(4);
+    let number = match property.kind {
+        Kind::Int => {
+            let n = v.short()?;
+            bytes.extend_from_slice(&n.to_le_bytes());
+            DefaultValue::Number(n.into())
+        }
+        Kind::Long => {
+            let n = v.integer()?;
+            bytes.extend_from_slice(&n.to_le_bytes());
+            DefaultValue::Number(n)
+        }
+        Kind::Bool => {
+            let b = v.boolean()?;
+            bytes.push(if b { 0xFF } else { 0 });
+            DefaultValue::Bool(b)
+        }
+        Kind::Byte => {
+            let n = v.integer()?;
+            bytes.push(u8::try_from(n).map_err(|_| v.bad())?);
+            DefaultValue::Number(n)
+        }
+        Kind::Single => {
+            let n = v.single()?;
+            bytes.extend_from_slice(&n.to_le_bytes());
+            DefaultValue::Bits(n.to_bits())
+        }
+        _ => {
+            let n = v.single()?;
+            let twips = match property.kind {
+                Kind::X | Kind::Width => container.x(n),
+                _ => container.y(n),
+            };
+            bytes.extend_from_slice(&twips.to_le_bytes());
+            DefaultValue::Number(twips)
+        }
+    };
+    if property.default != Some(number) {
+        out.push(property.code);
+        out.extend_from_slice(&bytes);
+    }
+    Ok(())
+}
+
+fn write_position(
+    out: &mut Vec<u8>,
+    code: u8,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    let scale = context.container;
+    let mut twips = [0i32; 4];
+    for (slot, name) in twips.iter_mut().zip(["Left", "Top", "Width", "Height"]) {
+        let Some(v) = value::find(block, name, context.companions) else {
+            unimplemented!(
+                "the {name} a new control has when {} does not set it",
+                block.name
+            );
+        };
+        let number = v.single()?;
+        *slot = match name {
+            "Left" | "Width" => scale.x(number),
+            _ => scale.y(number),
+        };
+    }
+    out.push(code);
+    if twips.iter().all(|&t| -0x8000 < t && t < 0x8000) {
+        out.extend(twips.iter().flat_map(|&t| (t as i16).to_le_bytes()));
+    } else {
+        // The marker says four longs follow.
+        out.extend_from_slice(&i16::MIN.to_le_bytes());
+        out.extend(twips.iter().flat_map(|t| t.to_le_bytes()));
+    }
+    Ok(())
+}
+
+/// The font a block sets for itself.
+pub fn own_font(
+    block: &BeginBlock,
+    companions: &Companions<'_>,
+) -> Result<Option<StdFontRecord>, FormError> {
+    for property in &block.properties {
+        if let PropValue::Bag(members) = &property.value {
+            if property.name.eq_ignore_ascii_case("Font") {
+                return value::font(&block.name, members, companions).map(Some);
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn write_font(
+    out: &mut Vec<u8>,
+    code: u8,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    for old in [
+        "FontName",
+        "FontSize",
+        "FontBold",
+        "FontItalic",
+        "FontUnderline",
+        "FontStrikethru",
+    ] {
+        if value::find(block, old, context.companions).is_some() {
+            unimplemented!("make a font from the separate {old} line of {}", block.name);
+        }
+    }
+    let is_root = Class::by_designer_type(&block.control_type).is_some_and(Class::is_form);
+    let font = match own_font(block, context.companions)? {
+        Some(font) => font,
+        None if !is_root && context.inherits_other_font => {
+            unimplemented!(
+                "the font of {}, which names none inside an object with its own font",
+                block.name
+            )
+        }
+        None => context.environment.default_font.clone(),
+    };
+    // Stored only when it differs: a form's from the default, a control's from its form's.
+    let reference = if is_root {
+        &context.environment.default_font
+    } else {
+        context.form_font
+    };
+    if font != *reference {
+        out.push(code);
+        font.write(out);
+    }
+    Ok(())
+}
+
+fn write_scale_mode(
+    out: &mut Vec<u8>,
+    code: u8,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    let line = |name| value::find(block, name, context.companions);
+    let mode = match line("ScaleMode") {
+        Some(v) => {
+            let mode = v.short()?;
+            if mode == 0 {
+                unimplemented!(
+                    "the origin and factors of the user-defined scale of {}",
+                    block.name
+                );
+            }
+            if Scale::of_mode(mode.into(), context.environment).is_none() {
+                return Err(v.bad());
+            }
+            mode
+        }
+        None => 1,
+    };
+    if line("AutoRedraw").map(|v| v.boolean()).transpose()? == Some(true) {
+        unimplemented!("the drawing state of {} with AutoRedraw on", block.name);
+    }
+    let transparent = line("FontTransparent")
+        .map(|v| v.boolean())
+        .transpose()?
+        .unwrap_or(true);
+    // Bit 0: the unit is a fractional factor (pixels). Bit 1: text is drawn transparently.
+    let state = u16::from(mode == 3) | u16::from(transparent) << 1;
+    out.push(code);
+    out.extend_from_slice(&mode.to_le_bytes());
+    out.extend_from_slice(&state.to_le_bytes());
+    Ok(())
+}
+
+/// The list of a list or combo box, or the numbers that go with it.
+fn write_items(
+    out: &mut Vec<u8>,
+    property: &Property,
+    block: &BeginBlock,
+    context: &Context<'_>,
+) -> Result<(), FormError> {
+    let line = |name| value::find(block, name, context.companions);
+    let list = line("List")
+        .map(|v| v.list())
+        .transpose()?
+        .unwrap_or_default();
+    // A box without entries stores neither.
+    if list.is_empty() {
+        return Ok(());
+    }
+    let items = if property.kind == Kind::List {
+        list
+    } else {
+        match line("ItemData") {
+            Some(v) => {
+                let data = v.item_data()?;
+                if data.len() != list.len() {
+                    unimplemented!(
+                        "the item data of {}, which does not pair with its list",
+                        block.name
+                    );
+                }
+                data
+            }
+            // An entry without item data has the number zero.
+            None => vec![b"0".to_vec(); list.len()],
+        }
+    };
+    let count = u16::try_from(items.len()).map_err(|_| FormError::TooLong)?;
+    let longest = items.iter().map(Vec::len).max().unwrap_or(0).max(3);
+    let longest = u16::try_from(longest).map_err(|_| FormError::TooLong)?;
+    out.push(property.code);
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&longest.to_le_bytes());
+    for item in items {
+        out.extend_from_slice(&(item.len() as u16).to_le_bytes());
+        out.extend_from_slice(&item);
+    }
+    Ok(())
+}
