@@ -699,7 +699,7 @@ pub(super) fn lower_set_plain_object_local(
             // <type-idx>` (the typed-value coercion opcode — pops the 0,
             // reads the class's type-descriptor const-table entry, pushes a
             // typed-Nothing value) then the AddRef-store.
-            let idx = ctx.intern_class_const(ClassConstKind::TypeDesc, target_class);
+            let idx = ctx.intern_interface(target_class);
             out.push(0xfc);
             out.push(0x63);
             out.push(0x3d);
@@ -772,21 +772,8 @@ fn class_object_method_call(
 /// AddRef-store (`0x19`) and a release (`0x1a`) — the same four-opcode tail
 /// already grounded for slice #15's ByRef-argument write-back.
 ///
-/// **RESOLVED this session** (previously flagged as an open question): the
-/// `0x3d` operand is `intern_member_type_const(dest's OWN declared class)`,
-/// NOT the callee's class — a fresh two-DISTINCT-class capture
-/// (`oracle_bank/c16_two_class_set_coercion`, `o As Class1` calling a method
-/// that returns a `Class2` instance, `x As Class2`) shows the coercion
-/// operand is a FRESH index, DIFFERENT from the call's own member-type
-/// operand (which is keyed by `Class1`, the callee) — proving the two are
-/// independently keyed, by DIFFERENT classes, not aliased. Every prior
-/// single-class capture (this function's own `c11`/`c13`, and slice #15's
-/// write-back) is STILL consistent with this corrected rule, since the
-/// target/destination and the callee were the SAME class in all of them —
-/// they just never had a second, DIFFERENT class to reveal the distinction.
-/// `Set o = Nothing`'s own `ClassConstKind::TypeDesc(target_class)` (a
-/// genuinely separate mechanism, no vtable call in that context at all)
-/// remains unaffected and uncontradicted by this finding.
+/// The `0x3d` operand names the interface of `dest`'s own class, which need
+/// not be the class of the object the member was called on.
 fn lower_set_class_get_to_specific_class_target(
     ctx: &LowerCtx,
     target_class: u32,
@@ -806,7 +793,7 @@ fn lower_set_class_get_to_specific_class_target(
             lower_class_method_call(ctx, base, func, args, ClassCallMode::VALUE_RAW_LOAD, expr_arena, out)?;
         let temp_off = result_temp.expect("is_value implies a result temp");
         out.push(0x3d);
-        out.extend_from_slice(&ctx.intern_member_type_const(target_class).to_le_bytes());
+        out.extend_from_slice(&ctx.intern_interface(target_class).to_le_bytes());
         out.push(0x19);
         out.extend_from_slice(&(dest_off as u16).to_le_bytes());
         out.push(0x1a);
@@ -836,11 +823,11 @@ fn lower_set_class_get_to_specific_class_target(
     out.extend_from_slice(&ctx.intern_class_const(ClassConstKind::Create, field.class_sym).to_le_bytes());
     out.push(0x0d);
     out.extend_from_slice(&get_slot.to_le_bytes());
-    out.extend_from_slice(&ctx.intern_member_type_const(field.class_sym).to_le_bytes());
+    out.extend_from_slice(&ctx.intern_interface(field.class_sym).to_le_bytes());
     out.push(0x6c);
     out.extend_from_slice(&temp_off.to_le_bytes());
     out.push(0x3d);
-    out.extend_from_slice(&ctx.intern_member_type_const(target_class).to_le_bytes());
+    out.extend_from_slice(&ctx.intern_interface(target_class).to_le_bytes());
     out.push(0x19);
     out.extend_from_slice(&(dest_off as u16).to_le_bytes());
     out.push(0x1a);

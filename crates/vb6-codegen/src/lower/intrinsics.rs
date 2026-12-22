@@ -815,13 +815,8 @@ fn emit_class_vtable_call(ctx: &LowerCtx, plan: &ClassCallPlan, out: &mut Vec<u8
     );
     out.push(0x0d);
     out.extend_from_slice(&plan.method_slot.to_le_bytes());
-    // The vtable-call operand's own member-type-descriptor const-pool entry
-    // (`ModuleConstEntry::MemberType`) — keyed by the CALLEE'S CLASS (see its
-    // own doc comment for the full derivation), extended here to method calls
-    // (`Sub` and `Function` alike, regardless of return type or argument
-    // shape). It must be interned, not hardcoded: `c4_sub_2arg_mixed_call`'s
-    // oracle capture shows index 2, not 1.
-    out.extend_from_slice(&ctx.intern_member_type_const(plan.class_sym).to_le_bytes());
+    // The second operand names the callee's interface.
+    out.extend_from_slice(&ctx.intern_interface(plan.class_sym).to_le_bytes());
 }
 
 /// A ByRef Object argument sourced from a specific-class-typed `As New`
@@ -850,13 +845,8 @@ fn emit_object_byref_writebacks(
     let (temp_off, class_sym, dest_off) = writebacks[0];
     out.push(0x6c);
     out.extend_from_slice(&temp_off.to_le_bytes());
-    // Reuses the SAME `MemberType`-const mechanism as the call's own
-    // operand (`intern_member_type_const`, class-keyed — see its doc
-    // comment), keyed by the ARGUMENT's own class, not a fresh
-    // `ClassConstKind::TypeDesc` entry. When the argument's class equals the
-    // callee's own class this dedups to the SAME index as the call's own
-    // operand. Oracle-confirmed: `oracle_bank/c8_obj_byref_param`.
-    let type_idx = ctx.intern_member_type_const(class_sym);
+    // The cast names the argument's class, not the callee's.
+    let type_idx = ctx.intern_interface(class_sym);
     out.push(0x3d);
     out.extend_from_slice(&type_idx.to_le_bytes());
     out.push(0x19);

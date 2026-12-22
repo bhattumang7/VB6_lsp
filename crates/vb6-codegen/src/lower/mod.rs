@@ -33,6 +33,7 @@ mod decl;
 mod expr;
 mod file_io;
 mod intrinsics;
+mod objects;
 mod stmt;
 
 use decl::*;
@@ -505,6 +506,11 @@ fn layout_user_locals(
     };
     for v in &proc.locals {
         let (slot, udt, class) = if v.is_static {
+            // The static block has no layout for records, objects of a class
+            // or arrays yet.
+            if matches!(v.vba_type, VbaType::UserDefined(_) | VbaType::Array(_)) {
+                return Err(LowerError::UnsupportedType);
+            }
             layout.static_offsets.push(layout.static_cursor);
             layout.static_cursor += static_var_size(&v.vba_type);
             // No frame slot: a placeholder keeps local_idx aligned.
@@ -701,7 +707,7 @@ struct LowerCtx<'m> {
     member_symbol: RefCell<Option<crate::emit::SymbolContext>>,
 }
 
-/// A class-constant-table entry kind — see `ModuleConstEntry::Class`.
+/// A class-object table entry kind — see `ModuleConstEntry::Class`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ClassConstKind {
     /// The `New ClassName` / lazy-`As New`-fetch create-descriptor entry
@@ -709,8 +715,6 @@ pub(super) enum ClassConstKind {
     /// consumes for its own lazy-New fallback, oracle-confirmed sharing this
     /// same slot (`c2_let_string`).
     Create,
-    /// The typed-`Nothing` coercion entry (opcode `fc 63`).
-    TypeDesc,
 }
 
 /// One entry in the module-wide constant/global-pointer table — see
@@ -719,40 +723,12 @@ pub(super) enum ClassConstKind {
 pub(super) enum ModuleConstEntry {
     Str(String),
     Class(ClassConstKind, u32),
-    /// A vtable-call's own second operand (the 2-byte field right after the
-    /// Get/Let/Set/method slot) — read only on the runtime's error path (a
-    /// type-mismatch message), per the `0x0d` handler's disassembly
-    /// (`6610a43b`: the operand is unused on the success path, only pushed
-    /// as a const-table lookup when the vtable call itself faults) — but its
-    /// INDEX still consumes a real pool slot unconditionally, so it must be
-    /// interned like every other entry, not hardcoded.
-    ///
-    /// NOT keyed by the callee member's TYPE — an earlier pass of this port
-    /// assumed it was (deduped by `vba_type_to_node_tag`), which happened to
-    /// match every fixture shipped at the time because none of them mixed
-    /// TWO DIFFERENT member types in one proc against the SAME class. A
-    /// dedicated fresh capture (`Get`-ing a `Double` property THEN calling a
-    /// `Sub` with no return value, against ONE class instance, in one proc)
-    /// disproved the type-keyed hypothesis directly: both vtable calls land
-    /// on the SAME operand index despite one having a `Double` return and
-    /// the other none at all.
-    ///
-    /// IS KEYED BY THE CALLEE'S CLASS, though — a later pass (also assumed
-    /// module-global-shared, since every fixture up to that point only ever
-    /// involved ONE class) was disproved by a fresh two-class capture: `Sub
-    /// Main` creating a `Class1` instance and a `Class2` instance, each
-    /// calling its own `DoIt(x As Long)`, shows the FIRST call's operand at
-    /// index 1 and the SECOND call's operand at index 3 (not both at
-    /// index 1) — genuinely different indices for genuinely different classes.
-    /// Every prior "shared index" finding (the Double/Sub-call pair, the
-    /// Long-Get/String-Get pair, `c2_let_string`'s index-2 landing,
-    /// `e2e_class_multi_field_and_property`'s six same-typed accesses
-    /// landing on index 1) is STILL consistent with this corrected rule —
-    /// every one of those captures only ever involved ONE class instance,
-    /// so they never had a second, DIFFERENT class's vtable call in the same
-    /// proc to reveal the class-dependence. Deduped by `(kind, class_sym)`
-    /// like `Class`, not a bare unit value.
-    MemberType(u32),
+    /// A class's interface, by the class name's symbol: the operand of the
+    /// cast (`3d`) and type-test (`fe 8d`, `fc 6f`) opcodes and the second
+    /// operand of a vtable call. One entry per interface.
+    Interface(u32),
+    /// The interface of `As Object` (IDispatch).
+    ObjectInterface,
     /// The item list of a `Print #`, `Write #` or `Input #` statement: a count
     /// and one code byte per item.
     ItemList(Vec<u8>),
@@ -786,22 +762,22 @@ impl LowerCtx<'_> {
         (pool.len() - 1) as u16
     }
 
-    /// Intern a vtable-call's member-type-descriptor entry (the call
-    /// opcode's own second operand) for the given callee class — deduped by
-    /// `(MemberType, class_sym)`, so every vtable call against the SAME
-    /// class shares one index (Get/Let/Set/method, any type, all share it),
-    /// but a DIFFERENT class gets its own. Allocated lazily the first time
-    /// any vtable call against that class needs it. Shares the index space
-    /// with `Str`/`Class` entries. See `ModuleConstEntry::MemberType`.
-    pub(super) fn intern_member_type_const(&self, class_sym: u32) -> u16 {
+    /// Intern a class's interface entry, returning its 16-bit operand index.
+    pub(super) fn intern_interface(&self, class_sym: u32) -> u16 {
+        self.intern_entry(ModuleConstEntry::Interface(class_sym))
+    }
+
+    /// Intern the interface entry of `As Object`.
+    pub(super) fn intern_object_interface(&self) -> u16 {
+        self.intern_entry(ModuleConstEntry::ObjectInterface)
+    }
+
+    fn intern_entry(&self, entry: ModuleConstEntry) -> u16 {
         let mut pool = self.const_pool.borrow_mut();
-        if let Some(i) = pool
-            .iter()
-            .position(|p| matches!(p, ModuleConstEntry::MemberType(s) if *s == class_sym))
-        {
+        if let Some(i) = pool.iter().position(|p| *p == entry) {
             return i as u16;
         }
-        pool.push(ModuleConstEntry::MemberType(class_sym));
+        pool.push(entry);
         (pool.len() - 1) as u16
     }
 }

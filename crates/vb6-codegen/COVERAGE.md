@@ -123,8 +123,8 @@ status is presently **unaudited GAP**, not confirmed `n/a`:
 - User-defined types (`Type...End Type`): field access/assignment, arrays of
   UDTs, UDTs as parameters.
 - Property Get/Let/Set declarations.
-- Objects: `Is`/`IsNot`, `TypeOf...Is`, `With`, `For Each`, member access
-  (`.`/`!`), `Me`, `AddressOf`. (`Set`/`New`/`Nothing` for a plain object
+- Objects: `With`, `For Each`, late-bound member access (`.`/`!`), `Me`,
+  `AddressOf`. (`Is` and `TypeOf...Is` are described under "Object operators".) (`Set`/`New`/`Nothing` for a plain object
   local are now covered for the grounded shapes — see "`Set` assignment to a
   plain object local" below.)
 - `WithEvents`, `RaiseEvent`, event declarations.
@@ -157,6 +157,26 @@ scalar assignment, and full control flow (`If`/`While`/`Do`/`For`/
 `Select Case`/`GoTo`/labels/`Exit For`/`Exit Do`/`On Error GoTo`) — backed by a
 grammar-derived exact-byte regression corpus in
 `crates/vb6-codegen/tests/pipeline_e2e.rs`.
+
+## Object operators
+
+- `a Is b`: both references, then `fb d2`; the result is a Boolean.
+- `TypeOf x Is T`: the reference, then `fe 8d <idx>`, where `idx` is the
+  constant-table entry of `T`'s interface (a class, or `Object`). A Variant
+  `x` is passed by address and uses `fc 6f <idx>`.
+- A class has one interface entry, shared by the type test, the cast `3d` and
+  the second operand of a vtable call.
+
+Operands lowered: `Nothing`; `Object` locals and `ByVal`/`ByRef` parameters
+and module variables; class-typed locals (`As New` creates the instance
+first); Variant locals (`Is` converts them with `fc 71`).
+
+Rejected, not lowered yet: function, method and property results and `New`
+(owned references needing a temporary and its release); array elements and
+record or class members; parenthesised operands; `Me` (class modules are not
+lowered); Variant parameters, module variables and static locals; class-typed
+static locals, parameters and module variables (no frame layout); a
+module-qualified type name.
 
 ## Class-member vtable dispatch slot numbering
 
@@ -252,40 +272,10 @@ value-staging), the call then receives the temp's ADDRESS (`0x04`) rather
 than a staged value, and the temp is explicitly released (`0x2f`) after the
 call returns (`ClassFieldRef::is_string` in `lower_class_field_store`).
 
-**Two vtable-dispatch operands previously hardcoded were discovered to be
-WRONG in general** while grounding this slice (both still happened to be
-correct for every single-class, no-preceding-string-literal fixture shipped
-before this slice, which is why they passed undetected):
-- The object-resolve opcode's own operand (`0x24 <idx>`) is NOT a fixed `0`
-  — it's a `ClassConstKind::Create` const-pool entry like `New`'s, and the
-  pool is genuinely module-wide and SHARED with the string-literal pool (one
-  flat sequential index space, confirmed by `c2_let_string`: the string
-  literal claims index 0, pushing the class-create entry to index 1).
-- The vtable-call opcode's own second operand (`0x0d <slot> <idx>`) is NOT a
-  fixed `1` either — it's a NEW pool-entry kind, `ModuleConstEntry::
-  MemberType`. Read only on the vtable call's error path (a type-mismatch
-  message), per the `0x0d` handler's own disassembly, but its index is
-  consumed unconditionally.
-
-Both are now real pool interns (`intern_class_const`/
-`intern_member_type_const`, `lower/mod.rs`). The object-resolve fix
-(`0x24 <idx>`) was applied everywhere it appears, including
-`lower_class_method_call` (`intrinsics.rs`) — it's the SAME opcode/mechanism
-regardless of what kind of vtable call follows, so leaving it hardcoded
-there would have been an equally-wrong latent bug.
-
-**`MemberType` was originally modeled as deduped by the accessed member's own
-type** (`e2e_class_multi_field_and_property`'s six same-typed `Long`
-accesses all landing on one shared entry seemed to confirm this) — and
-`lower_class_method_call`'s own hardcoded `01 00` was left unfixed pending a
-later slice. Slice #7/#9 (2026-07-20) DISPROVED the type-keyed model with two
-fresh real-compiler captures: a `Double` Get followed by a no-return `Sub`
-call, and a `Long` Get followed by a `String` Get, EACH in one proc — both
-pairs land on the SAME operand index despite differing types. `MemberType`
-is actually a SINGLE per-module shared descriptor, lazily allocated once and
-reused by every Get/Let/Set/Sub/Function vtable call regardless of type —
-now a unit-payload `ModuleConstEntry::MemberType`, and `lower_class_method_
-call`'s hardcode is fixed too.
+**Vtable-dispatch operands.** The object-resolve operand (`0x24 <idx>`) is
+the class's create entry, and the call's second operand (`0x0d <slot> <idx>`)
+is the callee class's interface entry. Both live in the module-wide constant
+table, which string literals share.
 
 **The class-member scratch temp area is likewise NOT one shared slot for the
 whole proc** — the same two captures show the `Double` Get's temp and the
@@ -382,32 +372,8 @@ staged value) is pushed as the argument, and — because the callee can
 reassign through a ByRef parameter — the temp's FINAL value is written BACK
 into the source local after the call (`6c` load, `3d <idx>` coerce, `19`
 AddRef-store) before the temp is released (`1a`, after the write-back here,
-not immediately after the call like the ByVal case). A flagged, UNRESOLVED
-open question from this capture: the write-back's `3d` coercion operand is
-IDENTICAL to the call's own shared member-type-descriptor operand
-(`intern_member_type_const`), not a fresh class-specific `TypeDesc` entry —
-whether the two concepts are genuinely the same pool entry or this is a
-coincidental single-class-fixture collision is undetermined with one data
-point; do not extend the "member-type is class-independent" conclusion
-further, and do not resolve this quietly, until a two-distinct-class
-fixture exists to actually distinguish the hypotheses.
-
-**CORRECTION: the vtable-call's shared member-type-descriptor const-pool
-entry (`ModuleConstEntry::MemberType`) is keyed by the CALLEE'S CLASS, not
-module-global-shared as the #7/#9 slice concluded.** That conclusion was
-only ever tested against single-class fixtures; a fresh two-class capture
-(`oracle_bank/c9_two_classes_membertype_const`, `e2e_class_method_two_
-classes_membertype_const`) — one proc calling a method on a `Class1`
-instance then a `Class2` instance — shows the two calls land on DIFFERENT
-operand indices, not the same one. Fixed: `MemberType` now carries a
-`class_sym` payload, deduped by `(MemberType, class_sym)` like `Class`
-entries; every call site updated to pass the relevant class. This is a
-strict generalization — every existing single-class fixture's bytes are
-unchanged (confirmed by a full-workspace regression run before landing).
-Retroactively resolves slice #15's flagged "is this a coincidence" question:
-its write-back's coercion operand matched the call's own operand because
-the argument's class and the callee's class were the same class in that
-fixture, not because of an accidental index collision.
+not immediately after the call like the ByVal case). The `3d` operand names the
+argument class's interface.
 
 **A bare 0-argument `Sub` statement call is now grounded** — `o.Ping` (no
 parens, no arguments, no `Call` keyword) was a pure front-end DISPATCH gap,
@@ -442,23 +408,8 @@ up with its own `0x3d` coercion) and changing its return type to also hand
 back the result temp's own offset, so the caller can emit the matching
 `0x1a` release after that tail.
 
-**CORRECTED: the `0x3d` coercion after a `Set`-to-specific-class-target
-vtable call is keyed by the TARGET/DESTINATION's own class, not the
-callee's** — both prior data points (the two paragraphs above, and slice
-#15's ByRef write-back) had target class == callee class, unable to
-distinguish. A fresh two-DISTINCT-class capture (`oracle_bank/
-c16_two_class_set_coercion`: `o As Class1` calling a method returning a
-`New Class2`, `Set x = o.GetOther()` where `x As Class2`) shows the
-coercion operand is a FRESH index, different from the call's own
-Class1-keyed member-type operand — proving it's keyed by `Class2` (the
-target), not `Class1` (the callee). Fixed: `lower_set_class_get_to_
-specific_class_target` now takes `target_class` explicitly and uses it for
-both its `0x3d` sites (previously passed the callee's class instead —
-invisible in every single-class fixture, wrong in general). Confirmed a
-strict correctness fix by full-workspace regression (every existing
-fixture's bytes are unchanged). Slice #15's write-back needed no change —
-it already used the destination's own class by construction. `Set o =
-Nothing`'s independent `ClassConstKind::TypeDesc` mechanism is unaffected.
+The `0x3d` operand after a vtable call names the interface of the target's
+own class, which need not be the callee's.
 
 **Object-typed field Get/Set outside an explicit Property is now grounded.**
 `Set y = o.Fld` (`Fld` a plain `Public Fld As Object` field) was ALREADY
@@ -515,12 +466,9 @@ from one `Sub Main` exercising all three against a single class in sequence:
 - `Set o = Nothing` — `fc 63` (push literal 0) then `3d <type-idx>` (coerce to
   the target's declared class) then `19 <dest>` (AddRef-store; safe on null).
 
-Each source form's class-constant-table operand (`<create-idx>`/`<type-idx>`)
-is a per-procedure table, entries in first-use order, deduped by `(kind,
-class symbol)` — confirmed a SINGLE shared sequence across the `Create`/
-`TypeDesc` kinds by the oracle capture itself (the `New`-expr and the `As
-New` lazy-fetch of the same class dedupe to index 0; the `Nothing` coercion
-of that same class is a different kind and gets index 1, not a fresh 0).
+Each source form's operand (`<create-idx>`/`<type-idx>`) indexes the constant
+table in first-use order: a class has one create entry and one interface
+entry.
 
 Gated (no oracle capture distinguishes these from the shapes above, so they
 return an error rather than guess): `New` of a class other than the target's
