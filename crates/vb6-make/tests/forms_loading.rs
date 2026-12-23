@@ -212,17 +212,54 @@ fn a_menu_in_frames_follows_the_controls_written_before_it() {
     );
 }
 
-#[test]
-#[should_panic(expected = "store the menu inside P")]
-fn a_menu_in_a_picture_box_is_not_handled() {
-    let _ = encoded(&[control("PictureBox", "P", &menu("M", ""))]);
+/// The error for a menu inside the control `name` of the built-in type `class`.
+fn menu_in(name: &str, class: &str) -> Result<Vec<u8>, FormError> {
+    Err(FormError::MenuInControl {
+        control: name.into(),
+        class: format!("VB.{class}"),
+    })
 }
 
 #[test]
-#[should_panic(expected = "store the menu inside P")]
-fn a_menu_in_a_frame_in_a_picture_box_is_not_handled() {
+fn a_menu_in_a_control_other_than_a_frame_is_refused() {
+    for (class, name) in [
+        ("PictureBox", "P"),
+        ("Label", "L"),
+        ("ComboBox", "C"),
+        ("DriveListBox", "D"),
+        ("DirListBox", "R"),
+    ] {
+        let holding = control(class, name, &menu("M", ""));
+        for blocks in [
+            vec![holding.clone()],
+            vec![holding.clone(), menu("N", "")],
+            vec![nested(1, &holding)],
+        ] {
+            assert_eq!(refused_load(&blocks), menu_in(name, class), "{blocks:?}");
+        }
+    }
+}
+
+#[test]
+fn a_label_is_refused_however_it_is_sized() {
+    for lines in ["AutoSize = 0", "AutoSize = -1"] {
+        let label = control("Label", "L", &format!("{lines}\n {}", menu("M", "")));
+        assert_eq!(refused_load(&[label]), menu_in("L", "Label"));
+    }
+}
+
+#[test]
+fn the_control_refused_is_the_nearest_one_around_the_menus_that_is_no_frame() {
     let frame = nested(1, &menu("M", ""));
-    let _ = encoded(&[control("PictureBox", "P", &frame)]);
+    assert_eq!(
+        refused_load(&[control("PictureBox", "P", &frame)]),
+        menu_in("P", "PictureBox")
+    );
+    let label = control("Label", "L", &menu("M", ""));
+    assert_eq!(
+        refused_load(&[control("PictureBox", "P", &label)]),
+        menu_in("L", "Label")
+    );
 }
 
 #[test]
@@ -719,4 +756,17 @@ fn a_control_without_a_window_written_again_later_is_not_handled() {
         plain("CommandButton", "B"),
         plain("Label", "C"),
     ]);
+}
+
+#[test]
+#[should_panic(expected = "load c, which repeats the index of an array element")]
+fn two_elements_of_an_array_with_one_index_are_not_handled() {
+    let _ = encoded(&[element("C", 0), element("c", 0)]);
+}
+
+#[test]
+fn arrays_of_different_names_may_use_the_same_index() {
+    let records = [button(1, "C", Some(0), 0), button(2, "D", Some(0), 1)];
+    let blocks = [element("C", 0), element("D", 0)];
+    assert_eq!(encoded(&blocks), program_data(2, &body_with(&records)));
 }

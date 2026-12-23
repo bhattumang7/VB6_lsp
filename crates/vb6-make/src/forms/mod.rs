@@ -153,6 +153,12 @@ pub enum FormError {
     /// element, after another control with a window: which controls VB6 stores
     /// then depends on the values of the window handles.
     HandleDependent(String),
+    /// A menu inside a control other than a Frame. What is then stored of that
+    /// control is not known.
+    MenuInControl {
+        control: String,
+        class: String,
+    },
 }
 
 impl fmt::Display for FormError {
@@ -230,6 +236,9 @@ impl fmt::Display for FormError {
             }
             FormError::LoadNeverEnds(name) => {
                 write!(f, "loading never ends: the last control, {name}, is written twice")
+            }
+            FormError::MenuInControl { control, class } => {
+                write!(f, "a menu inside {control}, a {class}, is not supported")
             }
         }
     }

@@ -1,6 +1,8 @@
 //! Which blocks of a designer section become controls, what class each has, and how
 //! their names are numbered.
 
+use std::collections::HashSet;
+
 use vb6_formats::frm::BeginBlock;
 
 use super::class::Class;
@@ -38,6 +40,7 @@ pub(super) fn load(
         last: None,
         first_window: None,
         unending: None,
+        elements: HashSet::new(),
     };
     let mut form = without_children(root);
     form.children = loader.blocks(&root.children, 1, false)?;
@@ -195,6 +198,8 @@ struct Loader<'a> {
     last: Option<String>,
     /// The name of the first control loaded that has a window.
     first_window: Option<String>,
+    /// The array elements loaded: the number of the name and the index.
+    elements: HashSet<(u8, i16)>,
     /// The control loaded last has been written again: unless another control is
     /// loaded after it, the load of the form does not end.
     unending: Option<Repeat>,
@@ -351,6 +356,15 @@ impl Loader<'_> {
                         "store the controls after {}, which is written twice",
                         repeat.name
                     ),
+                }
+            }
+            if let Some(index) = index {
+                let (number, _) = self.names.find(&block.name, self.environment)?;
+                if !self.elements.insert((number, index)) {
+                    unimplemented!(
+                        "load {}, which repeats the index of an array element",
+                        block.name
+                    );
                 }
             }
             if menu && !self.menus {

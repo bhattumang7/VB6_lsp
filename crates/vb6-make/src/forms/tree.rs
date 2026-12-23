@@ -114,7 +114,7 @@ pub fn build<'a>(
     walk.aligned = walk.align(&form)?;
 
     walk.control(&form, Scale::TWIPS)?;
-    if let Some(holder) = holder_of_first_menu(root) {
+    if let Some(holder) = holder_of_first_menu(root)? {
         let menus: Vec<&BeginBlock> = holder.children.iter().filter(|c| is_menu(c)).collect();
         walk.out.push(MENUS);
         walk.menus(&menus)?;
@@ -142,23 +142,25 @@ fn stored<'a>(
     Ok(stored)
 }
 
-/// The form or control that holds the first menu. Its menus are the ones the form
+/// The form or Frame that holds the first menu. Its menus are the ones the form
 /// stores: in a Frame, the list ends with the Frame's, and the menus written after
-/// the Frame are left out of it.
-fn holder_of_first_menu(block: &BeginBlock) -> Option<&BeginBlock> {
-    block.children.iter().find_map(|child| {
+/// the Frame are left out of it. A menu inside any other control is refused.
+fn holder_of_first_menu(block: &BeginBlock) -> Result<Option<&BeginBlock>, FormError> {
+    for child in &block.children {
         if is_menu(child) {
-            return Some(block);
+            return Ok(Some(block));
         }
-        let holder = holder_of_first_menu(child)?;
-        if !child.control_type.eq_ignore_ascii_case("VB.Frame") {
-            unimplemented!(
-                "store the menu inside {}: linking it changes that control's own data",
-                child.name
-            );
+        if let Some(holder) = holder_of_first_menu(child)? {
+            if !child.control_type.eq_ignore_ascii_case("VB.Frame") {
+                return Err(FormError::MenuInControl {
+                    control: child.name.clone(),
+                    class: child.control_type.clone(),
+                });
+            }
+            return Ok(Some(holder));
         }
-        Some(holder)
-    })
+    }
+    Ok(None)
 }
 
 fn class_of(block: &BeginBlock) -> &'static Class {
