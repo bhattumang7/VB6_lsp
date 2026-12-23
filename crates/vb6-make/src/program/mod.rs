@@ -9,6 +9,7 @@ mod components;
 mod entry;
 mod header;
 mod objects;
+mod plain_class;
 mod plain_form;
 mod record;
 mod registration;

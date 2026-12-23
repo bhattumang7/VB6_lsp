@@ -11,6 +11,8 @@ const GUID_LEN: usize = 16;
 pub mod class_flags {
     /// The class is listed but cannot be used from outside.
     pub const NOT_PUBLIC: u16 = 0x0001;
+    /// Registered with a programmatic identifier and the type library.
+    pub const PROGRAMMABLE: u16 = 0x1000;
     pub const CONTROL: u16 = 0x2000;
     pub const DOCUMENT_OBJECT: u16 = 0x8000;
 }
