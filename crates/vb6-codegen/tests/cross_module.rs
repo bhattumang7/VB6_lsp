@@ -1093,3 +1093,17 @@ fn another_modules_dynamic_array_is_erased_through_its_address() {
     assert_eq!(module.constants, [variable(0)]);
     assert_eq!(module.procs, [proc(&common::bytes("05 00 00 5a 14"), &[(1, 0)])]);
 }
+
+#[test]
+fn another_modules_array_is_bounded_from_the_loaded_array_or_its_address() {
+    for (declaration, code) in [
+        ("Public values() As Long\n", "76 00 00 f4 01 fc cb 71 78 ff 14"),
+        ("Public values(3) As Long\n", "05 00 00 f4 01 fc cb 71 78 ff 14"),
+        ("Public values As Variant\n", "05 00 00 fc 35 49 f4 01 fc cb 71 78 ff 14"),
+    ] {
+        let module = lower("Sub S()\nDim n As Long\nn = UBound(values)\nEnd Sub\n", declaration)
+            .expect(declaration);
+        assert_eq!(module.constants, [variable(0)], "{declaration}");
+        assert_eq!(module.procs, [proc(&common::bytes(code), &[(1, 0)])], "{declaration}");
+    }
+}

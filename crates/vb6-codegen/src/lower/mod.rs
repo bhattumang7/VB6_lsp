@@ -29,6 +29,7 @@ use crate::node::{NodeArena, NodeRef};
 
 mod arguments;
 mod assign;
+mod bounds;
 mod class;
 mod coerce;
 mod condition;

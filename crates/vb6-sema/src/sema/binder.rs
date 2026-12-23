@@ -2406,6 +2406,9 @@ impl<'a> Binder<'a> {
             name.pop();
         }
         let arg_count = self.call_arg_nodes(id).map_or(0, |a| a.len());
+        if name == "lbound" || name == "ubound" {
+            return VbaType::Long;
+        }
         if let Some(t) = conversion_intrinsic_type(&name) {
             self.builtins.insert(id.0, BuiltinCall::Convert(t.clone()));
             return t;

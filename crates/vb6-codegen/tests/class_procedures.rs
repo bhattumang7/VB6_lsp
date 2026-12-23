@@ -565,3 +565,15 @@ fn an_own_procedure_takes_what_a_call_leaves_out() {
         assert_eq!(codes(&source)[1], expected, "{call}");
     }
 }
+
+#[test]
+fn the_bounds_of_a_variable_of_the_class_are_not_taken() {
+    for (declaration, kind) in [
+        ("Private a() As Long", LowerErrorKind::UnsupportedType),
+        ("Private a(3) As Long", LowerErrorKind::UnsupportedType),
+        ("Private a As Variant", LowerErrorKind::UnsupportedNode),
+    ] {
+        let source = format!("{declaration}\nSub S()\nDim x As Long\nx = UBound(a)\nEnd Sub\n");
+        assert_eq!(lower_with(&source, &spread, None).expect_err(declaration), kind, "{declaration}");
+    }
+}

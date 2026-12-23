@@ -675,8 +675,14 @@ fn is_value_expression(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bo
                 || ctx.module.builtins.contains_key(&id.0)
                 || is_computed_string(ctx, id, expr_arena)
                 || names_procedure_call(ctx, id, expr_arena)
+                || is_bound_call(ctx, id, expr_arena)
         }
     }
+}
+
+fn is_bound_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    matches!(expr_arena.get(id), ExprNode::Call { func, .. }
+        if super::bounds::bound_function(ctx, *func, expr_arena).is_some())
 }
 
 fn names_procedure_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {

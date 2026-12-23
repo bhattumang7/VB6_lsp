@@ -9,6 +9,7 @@ use vb6_sema::sema::ExternalDecl;
 use super::*;
 use super::coerce::{self, conversion_tag, convert};
 use super::decl::*;
+use super::bounds::{bound_function, lower_bound};
 use super::intrinsics::*;
 use super::stmt::*;
 
@@ -176,6 +177,9 @@ fn lower_call_expr(
     }
     if let Some(BuiltinCall::Instr { three_arg }) = ctx.module.builtins.get(&node_id.0) {
         return lower_instr_operand(ctx, *three_arg, args_id, expr_arena, arena);
+    }
+    if let Some(bound) = bound_function(ctx, func, expr_arena) {
+        return lower_bound(ctx, bound, node_id, args_id, expr_arena, arena);
     }
     if !ctx.module.builtins.contains_key(&node_id.0) {
         let element = super::element::lower_array_element(ctx, func, args_id, expr_arena, arena)?;

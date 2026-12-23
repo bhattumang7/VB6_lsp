@@ -713,7 +713,10 @@ fn is_number_value(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
             !member_access_base_is_class(ctx.module, *base)
         }
         ExprNode::Call { func, args } => match ctx.module.builtins.get(&id.0) {
-            None => names_procedure(ctx.module.resolutions.get(&func.0)),
+            None => {
+                names_procedure(ctx.module.resolutions.get(&func.0))
+                    || super::bounds::bound_function(ctx, *func, expr_arena).is_some()
+            }
             Some(BuiltinCall::Convert(_)) => single_index(*args, expr_arena).is_some_and(part),
             // `Len`, `Abs` and the like of a constant are not implemented.
             Some(BuiltinCall::Unary(_)) => single_index(*args, expr_arena)
