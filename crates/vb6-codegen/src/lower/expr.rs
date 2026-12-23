@@ -741,6 +741,14 @@ pub(super) fn is_project_level(res: &NameResolution) -> bool {
     }
 }
 
+/// The variable whose record a field access names.
+enum RecordHolder {
+    Local(usize),
+    Param(usize),
+    /// A variable of this module, by its place in the module's data.
+    Module(u16),
+}
+
 /// A resolved `t.X` field reference: everything both the read path
 /// ([`lower_udt_field_access`]) and the assignment-LHS store path
 /// (`lower_udt_field_store` in `lower::assign`) need to build the `0x60`
@@ -751,7 +759,8 @@ pub(super) struct UdtFieldRef {
     /// would be — see `crate::decl::build_property_slot_scalar`).
     pub sym: crate::emit::SymbolContext,
     /// Where the field is stored: in the frame for a local record, behind the
-    /// parameter's pointer for a record parameter.
+    /// parameter's pointer for a record parameter, in the module's data for a
+    /// module-level record.
     pub slot: Slot,
     /// The field's frame size — feeds the `0x60` node's size descriptor,
     /// which only drives `init_expr_descriptor`'s kind selection.
@@ -762,25 +771,32 @@ pub(super) struct UdtFieldRef {
     pub vba_type: VbaType,
 }
 
-/// Resolve `base.member` to its combined frame offset and a `SymbolContext`
-/// classifying it, for a plain local `Type...End Type`-typed `base`.
+/// Resolve `base.member` to where the field is and a `SymbolContext`
+/// classifying it, for a record variable `base`: a local, a parameter or a
+/// variable of this module.
 ///
-/// Only a directly-resolved local UDT base is supported (module-level /
-/// nested / object-typed bases are out of scope for this milestone); anything
-/// else is `LowerErrorKind::UnsupportedNode`.
+/// A field of another module's variable, of a record inside a record and of
+/// anything else is not implemented.
 pub(super) fn resolve_udt_field(
     ctx: &LowerCtx,
     access_id: NodeId,
     base: NodeId,
     member: u32,
 ) -> Result<UdtFieldRef, LowerErrorKind> {
-    let (local, base_type) = match ctx.module.resolutions.get(&base.0) {
-        Some(NameResolution::Local { local_idx, .. }) => {
-            (Some(*local_idx), ctx.local_type(*local_idx))
+    let resolution = ctx.module.resolutions.get(&base.0).ok_or(LowerErrorKind::Unresolved)?;
+    let (holder, base_type) = match resolution {
+        NameResolution::Local { local_idx, .. } => {
+            (RecordHolder::Local(*local_idx), ctx.local_type(*local_idx))
         }
-        Some(NameResolution::Param { param_idx, .. }) => (None, ctx.param_type(*param_idx)),
-        Some(_) => return Err(LowerErrorKind::UnsupportedNode),
-        None => return Err(LowerErrorKind::Unresolved),
+        NameResolution::Param { param_idx, .. } => {
+            (RecordHolder::Param(*param_idx), ctx.param_type(*param_idx))
+        }
+        other => match ctx.module_variable(other) {
+            Some((var, Home::Own(idx))) if !var.is_const => {
+                (RecordHolder::Module(ctx.global_offset(idx)?), &var.vba_type)
+            }
+            _ => return Err(LowerErrorKind::UnsupportedNode),
+        },
     };
     let VbaType::UserDefined(type_sym) = base_type else {
         return Err(LowerErrorKind::UnsupportedNode);
@@ -815,22 +831,22 @@ pub(super) fn resolve_udt_field(
     let type_tag = vba_type_to_node_tag(&decl.members[field_index].vba_type)
         .ok_or(LowerErrorKind::UnsupportedType)?;
 
-    let (slot, field_size, pointer) = match local {
-        Some(local_idx) => {
+    let (slot, field_size, pointer) = match holder {
+        RecordHolder::Local(local_idx) => {
             let udt = ctx.local_udt(local_idx).ok_or(LowerErrorKind::UnsupportedNode)?;
             let offset = udt.field_offset(field_index);
             (Slot::Frame(offset), udt.field_size(field_index), None)
         }
-        None => {
-            let Some(NameResolution::Param { param_idx, .. }) =
-                ctx.module.resolutions.get(&base.0)
-            else {
-                return Err(LowerErrorKind::UnsupportedNode);
-            };
-            let record = ctx.param_slots[*param_idx].frame_offset;
+        RecordHolder::Param(param_idx) => {
+            let record = ctx.param_slots[param_idx].frame_offset;
             let layout = record_layout(ctx.module, ctx.project, *type_sym)?;
             let (offset, size) = layout.fields[field_index];
             (Slot::Member { record, offset }, size, Some(record as u16))
+        }
+        RecordHolder::Module(start) => {
+            let layout = record_layout(ctx.module, ctx.project, *type_sym)?;
+            let (offset, size) = layout.fields[field_index];
+            (Slot::Module(start + offset), size, Some(ctx.module_desc))
         }
     };
 
@@ -881,10 +897,11 @@ pub(super) fn lower_udt_field_access(
     }
     let field = resolve_udt_field(ctx, access_id, base, member)?;
     let size_desc = arena.alloc(NodeArena::node(4, 0, field.field_size as u32, 0, 0, 0));
-    // The offset is from the frame, or from the record the pointer names.
+    // The offset is from the frame, from the record the pointer names, or from
+    // the start of the module's data.
     let offset = match field.slot {
         Slot::Frame(offset) => offset as u32,
-        Slot::Member { offset, .. } => u32::from(offset),
+        Slot::Member { offset, .. } | Slot::Module(offset) => u32::from(offset),
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let mut n = NodeArena::node(0x60, field.type_tag, 0, 0, 0, offset);

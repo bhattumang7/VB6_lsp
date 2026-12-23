@@ -726,3 +726,27 @@ fn an_unqualified_name_two_modules_declare_is_ambiguous() {
         [0xf5, 1, 0, 0, 0, 0x71, 0x78, 0xff, 0x14]
     );
 }
+
+#[test]
+fn a_field_of_another_modules_record_variable_is_refused() {
+    let other = format!("{RECORD}Public Shared_ As Rec\n");
+    for body in ["n = Shared_.Total", "Shared_.Total = n", "n = Other.Shared_.Total"] {
+        let main = format!("Sub S()\nDim n As Long\n{body}\nEnd Sub\n");
+        assert_eq!(
+            lower(&main, &other).err(),
+            Some(LowerErrorKind::UnsupportedNode),
+            "{body}"
+        );
+    }
+}
+
+/// A record named through its own module is not bound yet; it is refused
+/// rather than read as something else.
+#[test]
+fn a_field_of_a_record_named_through_its_own_module_is_refused() {
+    let declared = format!("{RECORD}Dim m As Rec\nSub S()\nDim n As Long\n");
+    for body in ["n = Main.m.Total", "Main.m.Total = n"] {
+        let source = format!("{declared}{body}\nEnd Sub\n");
+        assert_eq!(lower(&source, "").err(), Some(LowerErrorKind::Unresolved), "{body}");
+    }
+}
