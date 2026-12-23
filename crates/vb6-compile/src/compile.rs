@@ -418,7 +418,19 @@ pub fn compile_project_with_classes(
         let arena = ArenaId(next_arena);
         // A class has a second arena, for its private object.
         next_arena += if class.is_some() { 2 } else { 1 };
-        lowered.push(Laid { arena, data_base, storage, statics, code, class });
+        // The object information is the first record; the stubs follow it.
+        let mut made = 0;
+        let stubs = bound[index]
+            .procs
+            .iter()
+            .map(|proc| {
+                (proc.body != u32::MAX).then(|| {
+                    made += 1;
+                    made
+                })
+            })
+            .collect();
+        lowered.push(Laid { arena, data_base, storage, statics, code, class, stubs });
     }
 
     let mut entries = Vec::new();
@@ -545,6 +557,8 @@ struct Laid {
     statics: Option<u32>,
     /// Set for a class module.
     class: Option<Class>,
+    /// The record of each procedure's stub. A `Declare` has no code, so it has none.
+    stubs: Vec<Option<usize>>,
 }
 
 #[derive(Clone, Copy)]
@@ -555,7 +569,8 @@ struct Class {
 
 impl Laid {
     fn stub(&self, procedure: usize) -> Ref {
-        Ref { arena: self.arena, record: 1 + procedure, offset: 0 }
+        let record = self.stubs[procedure].expect("only a procedure with code is called");
+        Ref { arena: self.arena, record, offset: 0 }
     }
 }
 

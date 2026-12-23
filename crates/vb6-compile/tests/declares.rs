@@ -164,3 +164,53 @@ fn a_call_of_a_declared_function_is_refused_by_the_code_generator() {
     .err();
     assert!(matches!(error, Some(CompileError::Lower { .. })), "{error:?}");
 }
+
+/// Where the stubs of the procedures with code are, in the order their records are made.
+fn procedure_stubs(object: &Object) -> Vec<u32> {
+    let data = &object.section(".text").data;
+    let start = hex("ba 00 00 00 00 b9");
+    data.windows(start.len())
+        .enumerate()
+        .filter_map(|(at, part)| (part == start).then_some(at as u32))
+        .collect()
+}
+
+/// The places that hold the address of `target` in the code section.
+fn pointers_to(object: &Object, target: u32) -> usize {
+    let target = format!(".text+{target:#x}");
+    relocations(object.section(".text")).iter().filter(|(_, name)| *name == target).count()
+}
+
+#[test]
+fn a_call_after_a_declare_reaches_the_procedure_it_names() {
+    let object = compiled(&[(
+        "Module1",
+        "Declare Sub Beep Lib \"kernel32\" ()\n\
+         Declare Sub Sleep Lib \"kernel32\" (ByVal ms As Long)\n\
+         Sub Main()\nHelper\nEnd Sub\n\
+         Sub Helper()\nEnd Sub\n\
+         Sub Last()\nEnd Sub\n",
+    )])
+    .unwrap();
+    let stubs = procedure_stubs(&object);
+    assert_eq!(stubs.len(), 3);
+    let reached: Vec<usize> = stubs.iter().map(|&stub| pointers_to(&object, stub)).collect();
+    assert_eq!(reached, [0, 1, 0]);
+}
+
+#[test]
+fn a_call_into_a_module_with_a_declare_reaches_the_procedure_it_names() {
+    let object = compiled(&[
+        ("Module1", "Sub Main()\nHelper\nEnd Sub\n"),
+        (
+            "Module2",
+            "Private Declare Sub Beep Lib \"kernel32\" ()\nSub Helper()\nEnd Sub\nSub Last()\nEnd Sub\n",
+        ),
+    ])
+    .unwrap();
+    // In order: Main of Module1, then Helper and Last of Module2.
+    let stubs = procedure_stubs(&object);
+    assert_eq!(stubs.len(), 3);
+    let reached: Vec<usize> = stubs.iter().map(|&stub| pointers_to(&object, stub)).collect();
+    assert_eq!(reached, [0, 1, 0]);
+}
