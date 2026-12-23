@@ -66,8 +66,6 @@ pub enum Unsupported {
     ServerLicenseKey,
     /// A resource of the project's resource file where the type library goes.
     ServerTypeLibraryResource,
-    /// A project setting that goes into the type library.
-    LibrarySetting,
 }
 
 #[derive(Debug)]

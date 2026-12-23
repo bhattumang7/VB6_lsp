@@ -233,17 +233,24 @@ fn declarations_name_a_later_module(
     false
 }
 
-/// The value of a yes-or-no attribute: `True`, `False`, or a whole number that may have a
-/// minus sign, which is yes unless it is zero.
-pub fn attribute_flag(arena: &ExprArena, node: NodeId) -> Option<bool> {
+/// The number a module attribute gives: an integer literal, possibly negated.
+pub fn attribute_number(arena: &ExprArena, node: NodeId) -> Option<i32> {
     let number = |node| match arena.get(node) {
-        ExprNode::Literal { lit: AstLit::Int(value) | AstLit::Long(value) } => Some(*value != 0),
+        ExprNode::Literal { lit: AstLit::Int(value) | AstLit::Long(value) } => Some(*value),
         _ => None,
     };
     match arena.get(node) {
-        ExprNode::Literal { lit: AstLit::Bool(value) } => Some(*value),
-        ExprNode::UnOp { op: UnOpKind::Neg, operand } => number(*operand),
+        ExprNode::UnOp { op: UnOpKind::Neg, operand } => number(*operand).map(i32::wrapping_neg),
         _ => number(node),
+    }
+}
+
+/// The value of a yes-or-no attribute: `True`, `False`, or a whole number that may have a
+/// minus sign, which is yes unless it is zero.
+pub fn attribute_flag(arena: &ExprArena, node: NodeId) -> Option<bool> {
+    match arena.get(node) {
+        ExprNode::Literal { lit: AstLit::Bool(value) } => Some(*value),
+        _ => attribute_number(arena, node).map(|value| value != 0),
     }
 }
 

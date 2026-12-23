@@ -7,10 +7,8 @@ use vb6_formats::res::{ResourceEntry, ResourceId, ResourceType};
 use vb6_typelib::write::Guid;
 
 use super::project::{Module, Project};
-use super::public_items::{is_creatable_class, is_public_class};
-use super::type_library::{
-    plain_class_library, LibraryClass, LibraryProject, PlainLibrary, PlainLibraryError,
-};
+use super::public_items::{class_help, is_creatable_class, is_public_class};
+use super::type_library::{plain_class_library, LibraryClass, LibraryProject, PlainLibrary};
 use super::{BuildError, BuildInput, Unsupported};
 use crate::settings::{leading_number, ProjectSettings};
 
@@ -23,6 +21,8 @@ pub(super) struct Server {
     pub interface_id: [u8; 16],
     /// The class's position among the project's modules.
     pub module_index: u16,
+    /// The class's `VB_Description`, which its registration also holds.
+    pub description: Option<String>,
 }
 
 /// Whether a class module is one other programs can create.
@@ -107,6 +107,7 @@ pub(super) fn server(
     let library_id = input.library_id.ok_or(BuildError::NoIdentifier)?;
     let class_id = new_identifier()?;
     let mut failed = false;
+    let help = class_help(&class.context, &class.arena, &class.top);
     let library = plain_class_library(
         &LibraryProject {
             name: &project.file.name,
@@ -115,7 +116,12 @@ pub(super) fn server(
             help_file: text("HelpFile"),
             help_context: text("HelpContextID").map_or(0, |value| leading_number(value) as u32),
         },
-        &[LibraryClass { name: &class.name, class_id }],
+        &[LibraryClass {
+            name: &class.name,
+            class_id,
+            description: help.description.as_deref(),
+            help_context: help.help_context,
+        }],
         input.code_page,
         &mut || {
             Guid((input.new_identifier)().unwrap_or_else(|| {
@@ -128,13 +134,7 @@ pub(super) fn server(
     if failed {
         return Err(BuildError::NoIdentifier);
     }
-    let library = library.map_err(|error| match error {
-        PlainLibraryError::Setting(setting) => BuildError::Unsupported {
-            part: Unsupported::LibrarySetting,
-            name: setting.into(),
-        },
-        other => BuildError::TypeLibrary(other),
-    })?;
+    let library = library.map_err(BuildError::TypeLibrary)?;
     let [record] = &library.records[..] else {
         unreachable!("one record for the one class");
     };
@@ -147,6 +147,7 @@ pub(super) fn server(
         interface_id,
         // There is one module.
         module_index: 0,
+        description: help.description,
         library,
     })
 }

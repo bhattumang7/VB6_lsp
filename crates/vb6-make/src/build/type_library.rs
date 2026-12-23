@@ -29,6 +29,10 @@ pub struct LibraryProject<'a> {
 pub struct LibraryClass<'a> {
     pub name: &'a str,
     pub class_id: [u8; 16],
+    /// Its `VB_Description`, `None` when absent or empty.
+    pub description: Option<&'a str>,
+    /// Its `VB_HelpID`, zero when absent.
+    pub help_context: u32,
 }
 
 /// The library file and what each class records of its identifiers.
@@ -43,8 +47,6 @@ pub struct PlainLibrary {
 pub enum PlainLibraryError {
     /// There is no class to publish.
     NoClass,
-    /// How this project setting enters the library is not implemented.
-    Setting(&'static str),
     Library(LibraryError),
     Write(MsftError),
 }
@@ -57,17 +59,6 @@ pub fn plain_class_library(
     code_page: &'static Encoding,
     new_guid: &mut dyn FnMut() -> Guid,
 ) -> Result<PlainLibrary, PlainLibraryError> {
-    let setting = [
-        ("Description", project.description.is_some()),
-        ("HelpFile", project.help_file.is_some()),
-        ("HelpContextID", project.help_context != 0),
-    ]
-    .into_iter()
-    .find_map(|(name, present)| present.then_some(name));
-    if let Some(name) = setting {
-        return Err(PlainLibraryError::Setting(name));
-    }
-
     let classes: Vec<Class> = classes
         .iter()
         .map(|class| plain_class(class, new_guid()))
@@ -81,9 +72,9 @@ pub fn plain_class_library(
         .collect();
     let project = Project {
         name: project.name.to_owned(),
-        doc_string: None,
-        help_context: 0,
-        help_file: None,
+        doc_string: project.description.map(str::to_owned),
+        help_context: project.help_context,
+        help_file: project.help_file.map(str::to_owned),
         version: (1, 0),
         library_id: Guid(project.library_id),
         library_flags: 0,
@@ -112,8 +103,8 @@ fn plain_class(class: &LibraryClass, interface_id: Guid) -> Class {
             data_source: false,
             transaction: None,
         }),
-        doc_string: None,
-        help_context: 0,
+        doc_string: class.description.map(str::to_owned),
+        help_context: class.help_context,
         version: (1, 0),
         class_id: Guid(class.class_id),
         interface_id,

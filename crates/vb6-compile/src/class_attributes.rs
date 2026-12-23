@@ -1,8 +1,10 @@
 //! What the attributes of a class module say, and what a class may declare.
 
-use vb6_sema::frontend::ast::{ExprNode, NodeId};
+use vb6_sema::frontend::ast::{AstLit, ExprNode, NodeId};
 
-use crate::compile::{attribute_flag, CompileError, ModuleSource, Unsupported};
+use crate::compile::{
+    attribute_flag, attribute_number, CompileError, ModuleSource, Unsupported,
+};
 
 /// What a class's attributes say of it. Without an attribute the answer is no.
 #[derive(Debug, Clone, Copy, Default)]
@@ -11,11 +13,14 @@ pub(crate) struct ClassAttributes {
     pub creatable: bool,
     /// The last `VB_Exposed`: the class is public.
     pub public: bool,
+    /// The first attribute that documents the class, which only a public one may have.
+    documentation: Option<&'static str>,
 }
 
 /// Refuses a class module that has an attribute or a declaration that is not implemented for
 /// it. A private class may declare variables. A public one, which only an in-process server
-/// (`in_process`) may hold, declares nothing.
+/// (`in_process`) may hold, declares nothing and may be documented by `VB_Description` and
+/// `VB_HelpID`.
 pub(crate) fn check_class(
     source: &ModuleSource,
     in_process: bool,
@@ -45,6 +50,12 @@ pub(crate) fn check_class(
     if attributes.public && declares {
         return Err(Unsupported::ClassMember { module: module() }.into());
     }
+    if !attributes.public {
+        if let Some(attribute) = attributes.documentation {
+            let attribute = attribute.to_owned();
+            return Err(Unsupported::ClassAttribute { module: module(), attribute }.into());
+        }
+    }
     Ok(attributes)
 }
 
@@ -62,6 +73,18 @@ fn read_attribute(
         return true;
     }
     let [value] = values else { return false };
+    let documents = match name.as_str() {
+        "vb_description" => {
+            let text = matches!(source.arena.get(*value), ExprNode::Literal { lit: AstLit::Str(_) });
+            text.then_some("VB_Description")
+        }
+        "vb_helpid" => attribute_number(source.arena, *value).map(|_| "VB_HelpID"),
+        _ => None,
+    };
+    if let Some(attribute) = documents {
+        attributes.documentation.get_or_insert(attribute);
+        return true;
+    }
     let Some(value) = attribute_flag(source.arena, *value) else { return false };
     match name.as_str() {
         "vb_creatable" => attributes.creatable = value,

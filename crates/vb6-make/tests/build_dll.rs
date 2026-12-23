@@ -100,7 +100,12 @@ fn a_dll_of_one_class_is_built() {
             help_file: None,
             help_context: 0,
         },
-        &[LibraryClass { name: "Class1", class_id: [0xA1; 16] }],
+        &[LibraryClass {
+            name: "Class1",
+            class_id: [0xA1; 16],
+            description: None,
+            help_context: 0,
+        }],
         encoding_rs::WINDOWS_1252,
         &mut || {
             made += 1;
@@ -132,6 +137,74 @@ fn a_dll_of_one_class_is_built() {
 
     let version: Vec<_> = resources.iter().filter(|(kind, _, _)| *kind == 16).collect();
     assert_eq!(occurrences(&version[0].2, &utf16("OLESelfRegister")), 1);
+}
+
+#[test]
+fn what_describes_a_dll_is_in_its_library_and_registration() {
+    let project = format!(
+        "{PROJECT}Description=\"About the project\"\r\nHelpFile=\"help\\a.chm\"\r\n\
+         HelpContextID=\"5\"\r\n"
+    );
+    let text = class("Class1", "True", "True")
+        + "Attribute VB_Description = \"The class\"\r\nAttribute VB_HelpID = 9\r\n";
+    let folder = folder("dll_described", &project, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+
+    let mut made = 0xA1u8;
+    let library = plain_class_library(
+        &LibraryProject {
+            name: "Project1",
+            library_id: [0x5A; 16],
+            description: Some("About the project"),
+            help_file: Some("help\\a.chm"),
+            help_context: 5,
+        },
+        &[LibraryClass {
+            name: "Class1",
+            class_id: [0xA1; 16],
+            description: Some("The class"),
+            help_context: 9,
+        }],
+        encoding_rs::WINDOWS_1252,
+        &mut || {
+            made += 1;
+            Guid([made; 16])
+        },
+    )
+    .unwrap();
+    let resources = Image::read(&file).resources();
+    let libraries = resources.iter().filter(|(_, _, data)| *data == library.file).count();
+    assert_eq!(libraries, 1);
+
+    let mut data = vec![0; 0xCA];
+    for (at, value) in [
+        // The class's record; the name, help directory and description of the project.
+        (0x00, 0x60u32),
+        (0x04, 0x30),
+        (0x08, 0x58),
+        (0x0C, 0x40),
+        // The class: its name, description, creation and position among the modules.
+        (0x64, 0xA8),
+        (0x68, 0xC0),
+        (0x6C, 2),
+        (0x70, 0),
+        // One interface, no source interface.
+        (0x84, 1),
+        (0x88, 0xB0),
+    ] {
+        data[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    data[0x10..0x20].fill(0x5A);
+    data[0x26] = 1;
+    data[0x30..0x38].copy_from_slice(b"Project1");
+    data[0x40..0x51].copy_from_slice(b"About the project");
+    data[0x58..0x5C].copy_from_slice(b"help");
+    data[0x74..0x84].fill(0xA1);
+    data[0x98..0x9A].copy_from_slice(&0x1000u16.to_le_bytes());
+    data[0xA8..0xAE].copy_from_slice(b"Class1");
+    data[0xB0..0xC0].fill(0xA2);
+    data[0xC0..0xC9].copy_from_slice(b"The class");
+    assert_eq!(occurrences(&file, &data), 1);
 }
 
 #[test]
@@ -187,9 +260,6 @@ fn settings_a_dll_is_not_made_with_are_refused() {
     for (test, setting, part, name) in [
         ("dll_support", "ServerSupportFiles=1", Unsupported::ServerSupportFiles, ""),
         ("dll_licence", "RequireLicenseKey=\"-1\"", Unsupported::ServerLicenseKey, ""),
-        ("dll_description", "Description=\"About\"", Unsupported::LibrarySetting, "Description"),
-        ("dll_help_file", "HelpFile=\"a.hlp\"", Unsupported::LibrarySetting, "HelpFile"),
-        ("dll_help_context", "HelpContextID=\"3\"", Unsupported::LibrarySetting, "HelpContextID"),
     ] {
         let project = format!("{PROJECT}{setting}\r\n");
         let found = refused(test, &project, &[("Class1.cls", &class)]);

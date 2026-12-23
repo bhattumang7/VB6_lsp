@@ -16,6 +16,20 @@ const PROJECT: LibraryProject = LibraryProject {
     help_context: 0,
 };
 
+const TOOL_DATA: Guid = Guid([
+    0, 0x7b, 0x86, 0x50, 0x69, 0xbb, 0xd0, 0x11, 0xa8, 0xff, 0x00, 0xa0, 0xc9, 0x11, 0x00, 0x59,
+]);
+
+/// A class with nothing to say of itself.
+fn thing() -> LibraryClass<'static> {
+    LibraryClass {
+        name: "Thing",
+        class_id: [0x22; 16],
+        description: None,
+        help_context: 0,
+    }
+}
+
 fn build(
     project: &LibraryProject,
     classes: &[LibraryClass],
@@ -60,10 +74,14 @@ fn each_plain_class_is_published_under_its_own_identifiers() {
         LibraryClass {
             name: "Thing",
             class_id: [0x22; 16],
+            description: None,
+            help_context: 0,
         },
         LibraryClass {
             name: "Other",
             class_id: [0x33; 16],
+            description: None,
+            help_context: 0,
         },
     ];
     let library = build(&PROJECT, &classes).unwrap();
@@ -99,23 +117,10 @@ fn each_plain_class_is_published_under_its_own_identifiers() {
 
 #[test]
 fn the_file_of_a_class_has_a_dual_interface_and_a_creatable_class() {
-    let library = build(
-        &PROJECT,
-        &[LibraryClass {
-            name: "Thing",
-            class_id: [0x22; 16],
-        }],
-    )
-    .unwrap();
+    let library = build(&PROJECT, &[thing()]).unwrap();
     let on = |index, call| LibraryCall::Type { index, call };
     let calls = vec![
-        LibraryCall::SetCustomData(
-            Guid([
-                0, 0x7b, 0x86, 0x50, 0x69, 0xbb, 0xd0, 0x11, 0xa8, 0xff, 0x00, 0xa0, 0xc9, 0x11,
-                0x00, 0x59,
-            ]),
-            9782,
-        ),
+        LibraryCall::SetCustomData(TOOL_DATA, 9782),
         LibraryCall::SetLocale(0),
         LibraryCall::SetName("Lib".to_owned()),
         LibraryCall::SetHelpContext(0),
@@ -173,40 +178,90 @@ fn a_project_without_classes_has_no_library() {
 }
 
 #[test]
-fn settings_that_describe_the_library_are_refused_by_name() {
+fn what_describes_the_project_and_a_class_is_published() {
+    let project = LibraryProject {
+        description: Some("About the project"),
+        help_file: Some("help\\a.chm"),
+        help_context: 5,
+        ..PROJECT
+    };
     let classes = [LibraryClass {
-        name: "Thing",
-        class_id: [0x22; 16],
+        description: Some("About the class"),
+        help_context: 9,
+        ..thing()
     }];
-    let refusals = [
-        (
-            LibraryProject {
-                description: Some("d"),
-                ..PROJECT
+    let library = build(&project, &classes).unwrap();
+    let mut described = class("Thing", 0x22, 1);
+    described.doc_string = Some("About the class".to_owned());
+    described.help_context = 9;
+    assert_eq!(
+        library.project,
+        Project {
+            name: "Lib".to_owned(),
+            doc_string: Some("About the project".to_owned()),
+            help_context: 5,
+            help_file: Some("help\\a.chm".to_owned()),
+            version: (1, 0),
+            library_id: Guid([0x11; 16]),
+            library_flags: 0,
+            control_project: false,
+            single_position_per_class: false,
+            classes: vec![described],
+        }
+    );
+    let on = |index, call| LibraryCall::Type { index, call };
+    let text = || TypeCall::SetDocString("About the class".to_owned());
+    let calls = vec![
+        LibraryCall::SetCustomData(TOOL_DATA, 9782),
+        LibraryCall::SetLocale(0),
+        LibraryCall::SetName("Lib".to_owned()),
+        LibraryCall::SetDocString("About the project".to_owned()),
+        LibraryCall::SetHelpContext(5),
+        LibraryCall::SetHelpFile("help\\a.chm".to_owned()),
+        LibraryCall::SetVersion(1, 0),
+        LibraryCall::SetGuid(Guid([0x11; 16])),
+        LibraryCall::SetLibraryFlags(0),
+        LibraryCall::CreateType {
+            name: "_Thing".to_owned(),
+            kind: Kind::Interface,
+        },
+        LibraryCall::CreateType {
+            name: "Thing".to_owned(),
+            kind: Kind::CoClass,
+        },
+        on(1, TypeCall::SetGuid(Guid([0x22; 16]))),
+        on(1, TypeCall::SetVersion(1, 0)),
+        on(1, TypeCall::SetTypeFlags(2)),
+        on(1, text()),
+        on(1, TypeCall::SetHelpContext(9)),
+        on(0, TypeCall::SetTypeFlags(0x1d0)),
+        on(0, TypeCall::SetGuid(Guid::from_u128(1))),
+        on(0, text()),
+        on(0, TypeCall::SetHelpContext(9)),
+        on(0, TypeCall::SetVersion(1, 0)),
+        on(
+            0,
+            TypeCall::AddImplementedType {
+                index: 0,
+                ty: TypeRef::Dispatch,
             },
-            "Description",
         ),
-        (
-            LibraryProject {
-                help_file: Some("a.hlp"),
-                ..PROJECT
+        on(0, TypeCall::LayOut),
+        on(
+            1,
+            TypeCall::AddImplementedType {
+                index: 0,
+                ty: TypeRef::Local(0),
             },
-            "HelpFile",
         ),
-        (
-            LibraryProject {
-                help_context: 1,
-                ..PROJECT
-            },
-            "HelpContextID",
-        ),
+        on(1, TypeCall::SetImplementedTypeFlags { index: 0, flags: 1 }),
+        on(1, TypeCall::LayOut),
+        LibraryCall::Save,
     ];
-    for (project, setting) in refusals {
-        assert_eq!(
-            build(&project, &classes).unwrap_err(),
-            PlainLibraryError::Setting(setting)
-        );
-    }
+    assert_eq!(
+        library.file,
+        write_msft(&calls, encoding_rs::WINDOWS_1252).unwrap()
+    );
 }
 
 #[test]

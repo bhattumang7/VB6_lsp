@@ -121,10 +121,11 @@ pub(super) fn make(
     let registration = match &server {
         Some(server) => {
             let name = encode(&server.class_name)?;
+            let class_description = server.description.as_deref().map(encode).transpose()?;
             let interfaces = [server.interface_id];
             let class = ClassRegistration::plain_multi_use(
                 &name,
-                None,
+                class_description.as_deref(),
                 server.class_id,
                 &interfaces,
                 &[],
