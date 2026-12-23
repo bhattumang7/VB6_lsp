@@ -163,6 +163,14 @@ impl<'a> Emitter<'a> {
         self.emit_reference(&base, RECORD_BASE, 0, 0);
     }
 
+    /// Push the address of the procedure's static block, ahead of a reference
+    /// to one of its variables.
+    pub(crate) fn emit_static_base(&mut self, module_desc: u16) {
+        // The module's word holding the block's handle.
+        let handle = Storage::Module { module_desc, offset: 4 }.descriptor();
+        self.emit_reference(&handle, RECORD_BASE, 0, 0);
+    }
+
     /// Push a `Variant` variable's value, as a `ByVal` argument.
     pub(crate) fn emit_variant_argument(&mut self, storage: Storage) {
         self.emit_variable(storage, VARIANT_CODE, ARGUMENT, 0);

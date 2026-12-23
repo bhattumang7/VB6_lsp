@@ -6,7 +6,7 @@
 //! is released by the statement.
 
 use super::*;
-use super::condition::release;
+use super::condition::{release, variant_variable_string};
 use super::assign::{variable_slot, Slot};
 use super::project::{named_type, NamedType};
 use super::decl::*;
@@ -485,6 +485,13 @@ fn string_value(
         let temp = emit_class_string_read(ctx, read, &mut code)?;
         release(ctx, vec![temp]);
         return Ok((code, false));
+    }
+    // The string made of a `Variant` variable or field is a new one.
+    let inner = unparenthesized(id, expr_arena);
+    if ctx.module.types.get(&inner.0) == Some(&VbaType::Variant)
+        && (is_variable(ctx, inner, expr_arena) || variant_field(ctx, inner, expr_arena).is_some())
+    {
+        return Ok((variant_variable_string(ctx, inner, expr_arena)?, true));
     }
     if converted_number(ctx, id, expr_arena) {
         let (value, _) = lower_converted(ctx, id, expr_arena, conversion_tag(&VbaType::String), 2)?;

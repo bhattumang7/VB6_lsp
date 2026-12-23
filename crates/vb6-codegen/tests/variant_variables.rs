@@ -180,21 +180,3 @@ fn a_whole_array_of_variants_is_not_a_value() {
     let source = "Sub S()\nDim v(3) As Variant\nDim n As Long\nn = CLng(v)\nEnd Sub\n";
     assert_eq!(compile(source), Err(LowerErrorKind::UnsupportedType));
 }
-
-/// A `Static` string is stored by copying, so only a string that something
-/// else holds can be assigned to it.
-#[test]
-fn a_static_string_takes_held_strings_only() {
-    let source = |value: &str| {
-        format!("Sub S()\nDim s As String\nDim n As Long\nDim w As Variant\nStatic x As String\nx = {value}\nEnd Sub\n")
-    };
-    check(&source("s"), "6c 78 ff 5f 08 00 04 00 fd 91 00 00 14");
-    check(&source("CStr(s)"), "6c 78 ff 5f 08 00 04 00 fd 91 00 00 14");
-    for value in ["n", "w", "CStr(n)", "s & \"a\""] {
-        assert_eq!(
-            compile(&source(value)),
-            Err(LowerErrorKind::UnsupportedNode),
-            "{value}"
-        );
-    }
-}

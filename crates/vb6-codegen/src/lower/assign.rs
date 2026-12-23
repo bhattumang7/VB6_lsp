@@ -8,7 +8,6 @@ use super::coerce::{conversion_tag, convert};
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
-    is_computed_string,
     is_string_comparison, lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
     Transfer,
 };
@@ -283,11 +282,27 @@ impl AssignSite<'_> {
         }
     }
 
+    /// Whether local `idx` is a `Static` `String` variable.
+    fn is_static_string(&self, idx: usize) -> bool {
+        let local = &self.ctx.proc.locals[idx];
+        local.is_static
+            && !local.is_const
+            && local.array_dims.is_none()
+            && *self.ctx.local_type(idx) == VbaType::String
+    }
+
     /// The variable the assignment names: where it lives and its type.
     pub(super) fn variable(&self) -> Result<(Slot, &VbaType), LowerErrorKind> {
         match &self.field {
             Some((slot, ty)) => Ok((*slot, ty)),
-            None => variable_slot(self.ctx, self.resolution.ok_or(LowerErrorKind::Unresolved)?),
+            None => {
+                // A `Static` `String` takes every form of value a local does.
+                if let Some(idx) = self.local_idx().filter(|&idx| self.is_static_string(idx)) {
+                    let slot = Slot::Static(self.ctx.static_offsets[idx]);
+                    return Ok((slot, self.ctx.local_type(idx)));
+                }
+                variable_slot(self.ctx, self.resolution.ok_or(LowerErrorKind::Unresolved)?)
+            }
         }
     }
 }
@@ -304,6 +319,9 @@ pub(super) enum Slot {
     Member { record: i16, offset: u16 },
     /// A field of a record that is a variable of another standard module.
     ImportedMember { module: usize, var: usize, offset: u16 },
+    /// An offset in the procedure's static block. Only assignment targets name
+    /// one.
+    Static(u16),
 }
 
 impl Slot {
@@ -322,6 +340,10 @@ impl Slot {
                 em.emit_global_load(type_ctx, record as u16, offset)
             }
             Slot::ImportedMember { .. } => em.emit_value_of(self.storage(ctx), type_ctx),
+            Slot::Static(_) => {
+                em.emit_static_base(ctx.module_desc);
+                em.emit_value_of(self.storage(ctx), type_ctx);
+            }
         }
         out.append(&em.into_code());
     }
@@ -338,6 +360,10 @@ impl Slot {
     /// Store as `emit_store` does; `on_fpu` tells whether a floating-point
     /// value was left on the floating-point stack.
     pub(super) fn store_with(self, ctx: &LowerCtx, store_ctx: usize, on_fpu: bool, em: &mut Emitter) {
+        // The value is on the stack; the static block goes over it.
+        if matches!(self, Slot::Static(_)) {
+            em.emit_static_base(ctx.module_desc);
+        }
         em.emit_store_value(self.storage(ctx), store_ctx, on_fpu);
     }
 
@@ -357,6 +383,7 @@ impl Slot {
                 record: Constant::ModuleVariable { module, var_idx: var },
                 offset,
             },
+            Slot::Static(offset) => Storage::Static(offset),
         }
     }
 
@@ -402,6 +429,7 @@ impl Slot {
                 em.emit_address_of(self.storage(ctx));
                 out.append(&em.into_code());
             }
+            Slot::Static(offset) => emit_static_access(ctx, out, &[0x06], offset),
         }
     }
 }
@@ -522,15 +550,9 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
         return Ok(false);
     }
     let ty = ctx.local_type(local_idx).clone();
-    // The store copies a string. One made by the statement would have to be
-    // moved in or released, which is not implemented.
-    let value = unwrap_parens(site.value_id, site.expr_arena);
-    if ty == VbaType::String
-        && (ctx.module.types.get(&value.0) != Some(&VbaType::String)
-            || is_computed_string(ctx, value, site.expr_arena)
-            || class_string_read(ctx, value, site.expr_arena).is_some())
-    {
-        return Err(LowerErrorKind::UnsupportedNode);
+    // A `String` is assigned as to any variable.
+    if site.is_static_string(local_idx) {
+        return Ok(false);
     }
     let off = ctx.static_offsets[local_idx];
     let coerce_tag = conversion_tag(&ty).ok_or(LowerErrorKind::UnsupportedType)?;

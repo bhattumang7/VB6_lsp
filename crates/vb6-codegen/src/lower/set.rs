@@ -101,7 +101,7 @@ impl ObjectVariable {
                         OBJECT,
                         Constant::ModuleVariable { module, var_idx: var },
                     ),
-                    Slot::Member { .. } | Slot::ImportedMember { .. } => {
+                    Slot::Member { .. } | Slot::ImportedMember { .. } | Slot::Static(_) => {
                         unreachable!("an object variable is not a field")
                     }
                 }
@@ -136,7 +136,8 @@ impl ObjectVariable {
                 out.extend_from_slice(&[0xfd, if owned { 0xbf } else { 0xb8 }]);
                 out.push_constant(Constant::ModuleVariable { module, var_idx: var });
             }
-            Place::Slot(Slot::Member { .. } | Slot::ImportedMember { .. }) => {
+            // A `Static` object is `Place::Static`.
+            Place::Slot(Slot::Member { .. } | Slot::ImportedMember { .. } | Slot::Static(_)) => {
                 unreachable!("an object variable is not a field")
             }
         }

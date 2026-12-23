@@ -193,7 +193,7 @@ fn is_variant_storage(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> boo
 
 /// The new string made of the `Variant` variable `id`, which is read by its
 /// address.
-fn variant_variable_string(
+pub(super) fn variant_variable_string(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,

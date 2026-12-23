@@ -249,3 +249,11 @@ fn a_selected_string_is_moved_into_the_subject() {
         format!("{subject} 6c 48 ff {} 6c 4c ff fb 30 2f 4c ff 1c 30 00 14", get("4c ff")),
     );
 }
+
+#[test]
+fn a_static_string_variable_takes_the_string_over() {
+    check(
+        "Static x As String\nx = o.F",
+        format!("{} 3e 4c ff 5f 08 00 04 00 fd 87 00 00 14", get("4c ff")),
+    );
+}
