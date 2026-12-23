@@ -2,14 +2,15 @@
 //! the resource that carries it.
 //!
 //! A plain class is public, `MultiUse`, without persistence or data behaviour.
-//! Its members are the variables it declares.
+//! Its members are the variables and procedures it declares.
 
 use encoding_rs::Encoding;
 use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags};
 use vb6_typelib::write::{
     build_project_library, write_msft, Class, ClassDeclarations, ClassSettings, CompatibilityInput,
     CompatibleFile, DataBinding, Guid, ImportedLibraries, Instancing, InterfaceRecord,
-    LibraryReference, ModuleKind, MsftError, Project, ProjectLibraryError, VariableDeclaration,
+    LibraryReference, ModuleKind, MsftError, ProcedureDeclaration, Project, ProjectLibraryError,
+    VariableDeclaration,
 };
 
 /// What the project file says of the library.
@@ -36,6 +37,8 @@ pub struct LibraryClass<'a> {
     pub help_context: u32,
     /// All its module variables, private ones included, in declaration order.
     pub variables: &'a [VariableDeclaration],
+    /// All its procedures, private ones included, in declaration order.
+    pub procedures: &'a [ProcedureDeclaration],
 }
 
 /// The library file and what each class records of its identifiers.
@@ -86,6 +89,7 @@ pub(super) fn class_library(
         .iter()
         .map(|class| ClassDeclarations {
             variables: class.variables.to_vec(),
+            procedures: class.procedures.to_vec(),
             ..ClassDeclarations::default()
         })
         .collect();

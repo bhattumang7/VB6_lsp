@@ -23,7 +23,7 @@ mod scope;
 mod stubs;
 mod variable;
 
-pub use class_declarations::class_variable_declarations;
+pub use class_declarations::{class_member_declarations, class_variable_declarations};
 pub use class_layout::{instance_layout, InstanceLayout};
 pub use class_method::{
     method_description, method_places, method_stub, sink_entry, table_entry, ClassEvent, ClassProcedure,

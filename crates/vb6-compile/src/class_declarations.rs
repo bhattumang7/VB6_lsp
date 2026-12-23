@@ -3,8 +3,11 @@
 use vb6_sema::frontend::ast::{ExprNode, NodeId};
 use vb6_sema::sema::{bind, BoundModule, BoundVar, VbaType};
 use vb6_typelib::write::{
-    Attributes, NamedType, TypeDesc, VariableDeclaration, Visibility,
+    Attributes, ClassDeclarations, NamedType, TypeDesc, VariableDeclaration, Visibility,
 };
+
+use crate::class_method::procedure_declaration;
+use crate::class_procedures::ClassMethods;
 
 use crate::compile::{CompileError, ModuleSource, Unsupported};
 use crate::public_variable::public_type;
@@ -19,13 +22,32 @@ const BSTR: u16 = 8;
 pub fn class_variable_declarations(
     source: &ModuleSource,
 ) -> Result<Vec<VariableDeclaration>, CompileError> {
+    declarations(source, &bound_module(source)?)
+}
+
+/// The variables, as [`class_variable_declarations`] lists them, and the procedures a public
+/// class declares, private ones included, each in declaration order. `qualified` says that a
+/// procedure is written `Friend` or `Static`, which is refused, as is any procedure that is
+/// not implemented in a class.
+pub fn class_member_declarations(
+    source: &ModuleSource,
+    qualified: bool,
+) -> Result<ClassDeclarations, CompileError> {
+    let bound = bound_module(source)?;
+    let variables = declarations(source, &bound)?;
+    let methods = ClassMethods::of(source, &bound, qualified)?;
+    let procedures = methods.subs.iter().map(procedure_declaration).collect();
+    Ok(ClassDeclarations { variables, procedures, events: Vec::new() })
+}
+
+fn bound_module(source: &ModuleSource) -> Result<BoundModule, CompileError> {
     let bound =
         bind(source.context, source.arena, source.top, source.spans, source.visibility);
     if !bound.diagnostics.is_empty() {
         let diagnostics = bound.diagnostics.items().to_vec();
         return Err(CompileError::Binding { module: source.name.to_owned(), diagnostics });
     }
-    declarations(source, &bound)
+    Ok(bound)
 }
 
 /// As [`class_variable_declarations`], for a module that is bound.

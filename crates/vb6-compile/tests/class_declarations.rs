@@ -4,7 +4,10 @@ mod common;
 
 use common::*;
 use vb6_compile::*;
-use vb6_typelib::write::{Attributes, TypeDesc, VariableDeclaration, Visibility};
+use vb6_typelib::write::{
+    Attributes, ClassDeclarations, Parameter, Passing, ProcedureDeclaration, ProcedureKind,
+    TypeDesc, VariableDeclaration, Visibility,
+};
 
 fn declarations(body: &str) -> Result<Vec<VariableDeclaration>, CompileError> {
     let class = parse("Class1", &format!("Attribute VB_Name = \"Class1\"\n{body}"));
@@ -157,4 +160,104 @@ fn a_def_type_statement_beside_variables_is_refused() {
         assert_eq!(refused(body), Unsupported::PublicClassDefType { module }, "{body}");
     }
     assert_eq!(declarations("DefInt A-Z\n").unwrap(), []);
+}
+
+fn members(body: &str, qualified: bool) -> Result<ClassDeclarations, CompileError> {
+    let class = parse("Class1", &format!("Attribute VB_Name = \"Class1\"\n{body}"));
+    class_member_declarations(&class.module(), qualified)
+}
+
+fn procedure(
+    name: &str,
+    kind: ProcedureKind,
+    visibility: Visibility,
+    params: Vec<Parameter>,
+) -> ProcedureDeclaration {
+    ProcedureDeclaration {
+        name: name.to_owned(),
+        kind,
+        visibility,
+        params,
+        attributes: Attributes::default(),
+    }
+}
+
+fn parameter(name: &str, automation: u16, passing: Passing) -> Parameter {
+    Parameter {
+        name: name.to_owned(),
+        ty: TypeDesc::Simple(automation),
+        passing,
+        optional: false,
+        default: None,
+        param_array: false,
+    }
+}
+
+#[test]
+fn procedures_are_listed_in_declaration_order_with_their_signatures() {
+    let body = "Private hidden As Long\n\
+                Public Sub Plain()\nEnd Sub\n\
+                Private Sub Take(ByVal a As Integer, s As String, ByRef c As Variant)\nEnd Sub\n\
+                Function Twice(ByVal a As Long) As Double\nEnd Function\n\
+                Public Property Get Owner() As Object\nEnd Property\n\
+                Public Property Let Size(ByVal value As Byte)\nEnd Property\n\
+                Public Property Set Owner(value As Object)\nEnd Property\n\
+                Private Sub Class_Initialize()\nEnd Sub\n";
+    let long = TypeDesc::Simple;
+    assert_eq!(
+        members(body, false).unwrap(),
+        ClassDeclarations {
+            variables: vec![variable("hidden", Visibility::Private, 3)],
+            procedures: vec![
+                procedure("Plain", ProcedureKind::Sub, Visibility::Public, vec![]),
+                procedure(
+                    "Take",
+                    ProcedureKind::Sub,
+                    Visibility::Private,
+                    vec![
+                        parameter("a", 2, Passing::ByVal),
+                        parameter("s", 8, Passing::ByRef),
+                        parameter("c", 12, Passing::ByRef),
+                    ],
+                ),
+                procedure(
+                    "Twice",
+                    ProcedureKind::Function(long(5)),
+                    Visibility::Public,
+                    vec![parameter("a", 3, Passing::ByVal)],
+                ),
+                procedure("Owner", ProcedureKind::PropertyGet(long(9)), Visibility::Public, vec![]),
+                procedure(
+                    "Size",
+                    ProcedureKind::PropertyLet,
+                    Visibility::Public,
+                    vec![parameter("value", 17, Passing::ByVal)],
+                ),
+                procedure(
+                    "Owner",
+                    ProcedureKind::PropertySet,
+                    Visibility::Public,
+                    vec![parameter("value", 9, Passing::ByRef)],
+                ),
+                procedure("Class_Initialize", ProcedureKind::Sub, Visibility::Private, vec![]),
+            ],
+            events: vec![],
+        }
+    );
+}
+
+#[test]
+fn a_procedure_that_is_not_implemented_is_not_listed_but_refused() {
+    let module = "Class1".to_owned();
+    for (body, qualified) in [
+        ("Public Sub Go()\nEnd Sub\n", true),
+        ("Public Sub Go(Optional a As Long)\nEnd Sub\n", false),
+    ] {
+        match members(body, qualified) {
+            Err(CompileError::Unsupported(part)) => {
+                assert_eq!(part, Unsupported::ClassMember { module: module.clone() }, "{body}");
+            }
+            other => panic!("{body}: {other:?}"),
+        }
+    }
 }

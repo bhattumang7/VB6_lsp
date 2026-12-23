@@ -365,10 +365,7 @@ pub fn compile_project_with_classes(
     for (index, module) in project.modules.iter().enumerate() {
         let class = checked.get(&index).copied();
         let methods = match class {
-            Some(class) => {
-                let public = class.attributes.public;
-                ClassMethods::of(module, &bound[index], public, class.qualified)?
-            }
+            Some(class) => ClassMethods::of(module, &bound[index], class.qualified)?,
             None => ClassMethods::default(),
         };
         let code = if methods.subs.is_empty() {

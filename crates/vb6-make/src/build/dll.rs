@@ -1,10 +1,10 @@
-//! An ActiveX DLL. One is made of a single public `MultiUse` class without code: its type
-//! library, and what registering it needs.
+//! An ActiveX DLL. One is made of a single public `MultiUse` class: its type library, and
+//! what registering it needs.
 
 use std::cell::Cell;
 use std::fs;
 
-use vb6_compile::{class_variable_declarations, CompileError, ModuleSource};
+use vb6_compile::{class_member_declarations, CompileError, ModuleSource};
 use vb6_formats::res::{ResourceEntry, ResourceId, ResourceType};
 use vb6_formats::vbp::CompatibilityMode;
 use vb6_typelib::write::{
@@ -142,7 +142,7 @@ pub(super) fn server(
     let class_id = new_identifier()?;
     let mut failed = false;
     let help = class_help(&class.context, &class.arena, &class.top);
-    let variables = class_variable_declarations(&ModuleSource {
+    let module = ModuleSource {
         name: &class.name,
         context: &class.context,
         arena: &class.arena,
@@ -150,7 +150,9 @@ pub(super) fn server(
         spans: &class.spans,
         visibility: &class.visibility,
         method_count: class.method_count,
-    })
+    };
+    let qualified = class.friend_procedures || class.static_procedures;
+    let members = class_member_declarations(&module, qualified)
     .map_err(|error| match error {
         CompileError::Binding { module, diagnostics } => {
             BuildError::Source { module, errors: diagnostics }
@@ -158,12 +160,25 @@ pub(super) fn server(
         other => BuildError::Compile(other),
     })?;
     let text_of_class = input.code_page.decode_without_bom_handling(&source).0;
-    let respelled = variables.iter().find(|variable| {
-        variable.visibility == Visibility::Public
-            && !name_spelling::written_only_as(&text_of_class, &variable.name)
-    });
-    if let Some(variable) = respelled {
-        return refuse(Unsupported::ServerNameSpelling, &variable.name);
+    // The names other programs see: those of the `Public` members and of their parameters.
+    let variables = members
+        .variables
+        .iter()
+        .filter(|variable| variable.visibility == Visibility::Public)
+        .map(|variable| &variable.name);
+    let procedures = members
+        .procedures
+        .iter()
+        .filter(|procedure| procedure.visibility == Visibility::Public)
+        .flat_map(|procedure| {
+            let parameters = procedure.params.iter().map(|parameter| &parameter.name);
+            std::iter::once(&procedure.name).chain(parameters)
+        });
+    let respelled = variables
+        .chain(procedures)
+        .find(|name| !name_spelling::written_only_as(&text_of_class, name));
+    if let Some(name) = respelled {
+        return refuse(Unsupported::ServerNameSpelling, name);
     }
     // Read before anything is written: the output may be that very file.
     let earlier = compatible
@@ -199,7 +214,8 @@ pub(super) fn server(
             class_id,
             description: help.description.as_deref(),
             help_context: help.help_context,
-            variables: &variables,
+            variables: &members.variables,
+            procedures: &members.procedures,
         }],
         input.code_page,
         compatible_file,

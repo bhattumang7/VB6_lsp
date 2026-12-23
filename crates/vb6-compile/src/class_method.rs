@@ -109,16 +109,7 @@ pub(crate) fn places_after(
             attributes: Attributes::default(),
         })
         .collect();
-    let procedures: Vec<ProcedureDeclaration> = subs
-        .iter()
-        .map(|sub| ProcedureDeclaration {
-            name: sub.name.clone(),
-            kind: declared_kind(sub),
-            visibility: visibility(sub.public),
-            params: sub.parameters.iter().map(declared).collect(),
-            attributes: Attributes::default(),
-        })
-        .collect();
+    let procedures: Vec<ProcedureDeclaration> = subs.iter().map(procedure_declaration).collect();
     let signatures = member_signatures(&variables, &procedures, &[])?;
     let variable_slots: u16 = variables
         .iter()
@@ -142,6 +133,17 @@ pub(crate) fn places_after(
             MethodPlace { id: signature.member.id, slot }
         })
         .collect())
+}
+
+/// `sub` as the class's type library declares it.
+pub(crate) fn procedure_declaration(sub: &ClassProcedure) -> ProcedureDeclaration {
+    ProcedureDeclaration {
+        name: sub.name.clone(),
+        kind: declared_kind(sub),
+        visibility: visibility(sub.public),
+        params: sub.parameters.iter().map(declared).collect(),
+        attributes: Attributes::default(),
+    }
 }
 
 fn declared_kind(sub: &ClassProcedure) -> DeclaredKind {

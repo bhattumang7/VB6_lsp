@@ -173,3 +173,57 @@ fn documentation_in_another_form_is_refused() {
     let text = "Attribute VB_Description = \"About\"\n".to_owned() + &class_text("True", "True", "");
     assert!(compiled(&text, true).is_ok());
 }
+
+/// Every kind of procedure a class can hold, beside a `Public` variable.
+const PROCEDURES: &str = "Public Total As Long\n\
+    Public Sub Plain()\nEnd Sub\n\
+    Private Sub Hidden(a As Long)\nEnd Sub\n\
+    Public Sub Take(ByVal a As Integer, b As String, ByVal c As Object, d As Variant)\nEnd Sub\n\
+    Public Function Twice(ByVal a As Long) As Long\n    Twice = a + a\nEnd Function\n\
+    Public Property Get Size() As Long\n    Size = Total\nEnd Property\n\
+    Public Property Let Size(ByVal value As Long)\n    Total = value\nEnd Property\n\
+    Public Property Set Owner(value As Object)\nEnd Property\n\
+    Private Sub Class_Initialize()\n    Total = 1\nEnd Sub\n\
+    Private Sub Class_Terminate()\nEnd Sub\n";
+
+#[test]
+fn the_procedures_of_a_public_class_are_compiled_as_those_of_a_private_one() {
+    for body in ["Public Sub Plain()\nEnd Sub\n", PROCEDURES] {
+        let private = compiled(&class_text("True", "False", body), true).unwrap();
+        let public = compiled(&class_text("True", "True", body), true).unwrap();
+        let changed = differences(&private, &public);
+        assert_eq!(changed.len(), 1, "{body}: {changed:?}");
+        assert_eq!((changed[0].1, changed[0].2), (0x80, 0x88), "{body}");
+        assert_eq!(private.sections.len(), public.sections.len(), "{body}");
+        for (left, right) in private.sections.iter().zip(&public.sections) {
+            assert_eq!(left.name, right.name, "{body}");
+            // The resources of the two differ: only a public class lists its interface there.
+            if left.name.starts_with(".rsrc") {
+                continue;
+            }
+            if left.name != ".text" {
+                assert_eq!(left.data, right.data, "{body}: {}", left.name);
+            }
+            assert_eq!(left.relocations, right.relocations, "{body}: {}", left.name);
+        }
+    }
+}
+
+#[test]
+fn what_a_private_class_refuses_of_a_procedure_a_public_one_refuses_too() {
+    for body in [
+        "Public Sub Go(Optional ByVal a As Long)\nEnd Sub\n",
+        "Public Sub Go(ParamArray a() As Variant)\nEnd Sub\n",
+        "Public Sub Go(a() As Long)\nEnd Sub\n",
+        "Public Function Go() As Class1\nEnd Function\n",
+        "Public Sub Class_Initialize()\nEnd Sub\n",
+        "Public Sub Go()\nAttribute Go.VB_UserMemId = 0\nEnd Sub\n",
+    ] {
+        let module = "Class1".to_owned();
+        assert_eq!(
+            refusal(&class_text("True", "True", body), true),
+            Unsupported::ClassMember { module },
+            "{body}"
+        );
+    }
+}

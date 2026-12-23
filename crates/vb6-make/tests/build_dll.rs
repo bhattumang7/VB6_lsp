@@ -11,7 +11,8 @@ use vb6_make::build::{
 };
 use vb6_make::options::Rejection;
 use vb6_typelib::write::{
-    Attributes, Guid, ProjectLibraryError, ProjectType, TypeDesc, VariableDeclaration, Visibility,
+    Attributes, Guid, Parameter, Passing, ProcedureDeclaration, ProcedureKind, ProjectLibraryError,
+    ProjectType, TypeDesc, VariableDeclaration, Visibility,
 };
 
 const PROJECT: &str = "Type=OleDll\r\nClass=Class1; Class1.cls\r\nStartup=\"(None)\"\r\n\
@@ -109,6 +110,7 @@ fn a_dll_of_one_class_is_built() {
             description: None,
             help_context: 0,
             variables: &[],
+            procedures: &[],
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -169,6 +171,7 @@ fn what_describes_a_dll_is_in_its_library_and_registration() {
             description: Some("The class"),
             help_context: 9,
             variables: &[],
+            procedures: &[],
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -237,6 +240,14 @@ fn variable(name: &str, visibility: Visibility, ty: ProjectType) -> VariableDecl
 
 /// The library of the one class with `variables`, with the identifiers a test build gives out.
 fn library_of(variables: &[VariableDeclaration]) -> Vec<u8> {
+    library_with(variables, &[])
+}
+
+/// [`library_of`] for a class that also has `procedures`.
+fn library_with(
+    variables: &[VariableDeclaration],
+    procedures: &[ProcedureDeclaration],
+) -> Vec<u8> {
     let mut made = 0xA1u8;
     plain_class_library(
         &LibraryProject {
@@ -252,6 +263,7 @@ fn library_of(variables: &[VariableDeclaration]) -> Vec<u8> {
             description: None,
             help_context: 0,
             variables,
+            procedures,
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -570,6 +582,170 @@ fn other_kinds_of_project_still_hold_no_public_class() {
         };
         assert!(
             matches!(&error, BuildError::Compile(CompileError::Unsupported(part)) if *part == expected),
+            "{test}: {error:?}"
+        );
+    }
+}
+
+fn procedure(
+    name: &str,
+    kind: ProcedureKind,
+    visibility: Visibility,
+    params: Vec<Parameter>,
+) -> ProcedureDeclaration {
+    ProcedureDeclaration {
+        name: name.to_owned(),
+        kind,
+        visibility,
+        params,
+        attributes: Attributes::default(),
+    }
+}
+
+fn parameter(name: &str, automation: u16, passing: Passing) -> Parameter {
+    Parameter {
+        name: name.to_owned(),
+        ty: TypeDesc::Simple(automation),
+        passing,
+        optional: false,
+        default: None,
+        param_array: false,
+    }
+}
+
+/// Builds the DLL of one public class holding `body` and finds its library, registration and
+/// the names of its members in it.
+fn assert_built(test: &str, body: &str, library: &[u8], names: &[&str]) {
+    let text = class("Class1", "True", "True") + body;
+    let folder = folder(test, PROJECT, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+    let image = Image::read(&file);
+    let resources = image.resources();
+    let libraries = resources.iter().filter(|(_, _, data)| data == library).count();
+    assert_eq!(libraries, 1, "{test}");
+    assert_eq!(occurrences(&file, &registration()), 1, "{test}");
+    let code = image.sections.iter().find(|section| section.name == ".text").unwrap();
+    for name in names {
+        let mut held = name.as_bytes().to_vec();
+        held.push(0);
+        assert!(occurrences(&code.data, &held) >= 1, "{test}: {name}");
+    }
+}
+
+#[test]
+fn a_public_sub_is_in_the_library_of_a_public_class() {
+    let library = library_with(
+        &[],
+        &[procedure("Plain", ProcedureKind::Sub, Visibility::Public, vec![])],
+    );
+    assert_ne!(library, library_of(&[]));
+    assert_built("dll_sub", "Public Sub Plain()\r\nEnd Sub\r\n", &library, &["Plain"]);
+}
+
+#[test]
+fn the_procedures_of_a_public_class_are_in_its_library() {
+    let body = "Public Total As Long\r\n\
+        Private Sub Hidden(x As Long)\r\nEnd Sub\r\n\
+        Public Sub Take(ByVal a1 As Integer, s1 As String, ByVal o1 As Object)\r\nEnd Sub\r\n\
+        Public Function Twice(ByVal n1 As Long) As Long\r\n    Twice = n1 + n1\r\nEnd Function\r\n\
+        Public Property Get Size() As Long\r\n    Size = Total\r\nEnd Property\r\n\
+        Public Property Let Size(ByVal n2 As Long)\r\n    Total = n2\r\nEnd Property\r\n\
+        Public Property Set Owner(o2 As Object)\r\nEnd Property\r\n\
+        Private Sub Class_Initialize()\r\n    Total = 1\r\nEnd Sub\r\n\
+        Private Sub Class_Terminate()\r\nEnd Sub\r\n";
+    let long = TypeDesc::Simple(3);
+    let public = Visibility::Public;
+    let library = library_with(
+        &[variable("Total", public, long.clone())],
+        &[
+            procedure(
+                "Hidden",
+                ProcedureKind::Sub,
+                Visibility::Private,
+                vec![parameter("x", 3, Passing::ByRef)],
+            ),
+            procedure(
+                "Take",
+                ProcedureKind::Sub,
+                public,
+                vec![
+                    parameter("a1", 2, Passing::ByVal),
+                    parameter("s1", 8, Passing::ByRef),
+                    parameter("o1", 9, Passing::ByVal),
+                ],
+            ),
+            procedure(
+                "Twice",
+                ProcedureKind::Function(long.clone()),
+                public,
+                vec![parameter("n1", 3, Passing::ByVal)],
+            ),
+            procedure("Size", ProcedureKind::PropertyGet(long), public, vec![]),
+            procedure(
+                "Size",
+                ProcedureKind::PropertyLet,
+                public,
+                vec![parameter("n2", 3, Passing::ByVal)],
+            ),
+            procedure(
+                "Owner",
+                ProcedureKind::PropertySet,
+                public,
+                vec![parameter("o2", 9, Passing::ByRef)],
+            ),
+            procedure("Class_Initialize", ProcedureKind::Sub, Visibility::Private, vec![]),
+            procedure("Class_Terminate", ProcedureKind::Sub, Visibility::Private, vec![]),
+        ],
+    );
+    assert_built("dll_procedures", body, &library, &["Total", "Take", "Twice", "Size", "Owner"]);
+}
+
+#[test]
+fn a_name_of_a_public_procedure_that_would_be_spelled_otherwise_is_refused() {
+    for (test, body, name) in [
+        (
+            "dll_spelling_procedure",
+            "Public Sub walk()\r\nEnd Sub\r\nPublic Sub Other()\r\n    WALK\r\nEnd Sub\r\n",
+            "walk",
+        ),
+        (
+            "dll_spelling_parameter",
+            "Public Sub Take(Item As Long)\r\nEnd Sub\r\nPublic Sub Other(item As Long)\r\nEnd Sub\r\n",
+            "item",
+        ),
+        (
+            "dll_spelling_after_string",
+            "Public Sub Go(n1 As Long)\r\n    Dim s As String\r\n    s = \"'\": N1 = 1\r\nEnd Sub\r\n",
+            "n1",
+        ),
+    ] {
+        let text = class("Class1", "True", "True") + body;
+        match failure(test, PROJECT, &[("Class1.cls", &text)]) {
+            BuildError::Unsupported { part, name: found } => {
+                assert_eq!(part, Unsupported::ServerNameSpelling, "{test}");
+                assert!(found.eq_ignore_ascii_case(name), "{test}: {found}");
+            }
+            other => panic!("{test}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_procedure_a_class_cannot_yet_have_is_refused_in_a_public_one() {
+    for (test, body) in [
+        ("dll_optional", "Public Sub Go(Optional a As Long)\r\nEnd Sub\r\n"),
+        ("dll_friend", "Friend Sub Go()\r\nEnd Sub\r\n"),
+        ("dll_static", "Public Static Sub Go()\r\nEnd Sub\r\n"),
+    ] {
+        let text = class("Class1", "True", "True") + body;
+        let error = failure(test, PROJECT, &[("Class1.cls", &text)]);
+        assert!(
+            matches!(
+                &error,
+                BuildError::Compile(CompileError::Unsupported(
+                    CompileUnsupported::ClassMember { module }
+                )) if module == "Class1"
+            ),
             "{test}: {error:?}"
         );
     }

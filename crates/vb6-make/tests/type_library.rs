@@ -29,6 +29,7 @@ fn thing() -> LibraryClass<'static> {
         description: None,
         help_context: 0,
         variables: &[],
+        procedures: &[],
     }
 }
 
@@ -79,6 +80,7 @@ fn each_plain_class_is_published_under_its_own_identifiers() {
             description: None,
             help_context: 0,
             variables: &[],
+            procedures: &[],
         },
         LibraryClass {
             name: "Other",
@@ -86,6 +88,7 @@ fn each_plain_class_is_published_under_its_own_identifiers() {
             description: None,
             help_context: 0,
             variables: &[],
+            procedures: &[],
         },
     ];
     let library = build(&PROJECT, &classes).unwrap();
@@ -297,6 +300,7 @@ fn the_public_variables_of_a_class_are_its_members() {
     ];
     let classes = [LibraryClass {
         variables: &variables,
+        procedures: &[],
         ..thing()
     }];
     let library = build(&PROJECT, &classes).unwrap();

@@ -37,17 +37,14 @@ pub(crate) struct ClassMethods {
 }
 
 impl ClassMethods {
-    /// The procedures of the class bound as `bound`, which are implemented in a private class.
-    /// Their parameters are neither `Optional`, a `ParamArray` nor an array, and they and their
+    /// The procedures of the class bound as `bound`. Their parameters are neither `Optional`, a `ParamArray` nor an array, and they and their
     /// results have a type a `Public` variable can have. `Class_Initialize` and
     /// `Class_Terminate` are implemented as `Private Sub`s without parameters.
     ///
-    /// `qualified` says that a procedure is written `Friend` or `Static`, and `public` that
-    /// other programs can see the class.
+    /// `qualified` says that a procedure is written `Friend` or `Static`.
     pub(crate) fn of(
         source: &ModuleSource,
         bound: &BoundModule,
-        public: bool,
         qualified: bool,
     ) -> Result<Self, CompileError> {
         if bound.procs.is_empty() {
@@ -57,7 +54,7 @@ impl ClassMethods {
             let module = source.name.to_owned();
             CompileError::from(Unsupported::ClassMember { module })
         };
-        if public || qualified {
+        if qualified {
             return Err(refused());
         }
         let subs = bound
