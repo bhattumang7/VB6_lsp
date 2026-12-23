@@ -6,11 +6,12 @@ mod build_support;
 use build_support::*;
 use vb6_compile::{CompileError, Unsupported as CompileUnsupported};
 use vb6_make::build::{
-    build, plain_class_library, BuildError, LibraryClass, LibraryProject, Unsupported,
+    build, plain_class_library, BuildError, LibraryClass, LibraryProject, PlainLibraryError,
+    Unsupported,
 };
 use vb6_make::options::Rejection;
 use vb6_typelib::write::{
-    Attributes, Guid, ProjectType, TypeDesc, VariableDeclaration, Visibility,
+    Attributes, Guid, ProjectLibraryError, ProjectType, TypeDesc, VariableDeclaration, Visibility,
 };
 
 const PROJECT: &str = "Type=OleDll\r\nClass=Class1; Class1.cls\r\nStartup=\"(None)\"\r\n\
@@ -497,9 +498,9 @@ fn a_dll_with_a_compatibility_mode_needs_a_file_it_can_compare_with() {
         "CompatibleEXE32=\"old.dll\"\r\nVersionCompatible32=\"1\"\r\n",
     ] {
         match failed(settings) {
-            BuildError::Unsupported { part, name } => assert_eq!(
-                (part, name),
-                (Unsupported::CompatibleComponent, full("old.dll")),
+            BuildError::TypeLibrary(PlainLibraryError::Library(error)) => assert_eq!(
+                error,
+                ProjectLibraryError::UnloadableCompatibleFile,
                 "{settings}"
             ),
             other => panic!("{settings}: {other:?}"),

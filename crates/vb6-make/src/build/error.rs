@@ -69,6 +69,9 @@ pub enum Unsupported {
     /// A `Public` variable of a class of an ActiveX DLL whose name the program would spell
     /// otherwise than the source does.
     ServerNameSpelling,
+    /// A class of an ActiveX DLL whose compatible component has published
+    /// earlier identifiers that the class must answer to as well.
+    ServerEarlierInterfaces,
 }
 
 #[derive(Debug)]

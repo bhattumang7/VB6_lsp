@@ -62,6 +62,26 @@ pub fn plain_class_library(
     code_page: &'static Encoding,
     new_guid: &mut dyn FnMut() -> Guid,
 ) -> Result<PlainLibrary, PlainLibraryError> {
+    class_library(
+        project,
+        classes,
+        code_page,
+        CompatibleFile::None,
+        &NoLibraries,
+        new_guid,
+    )
+}
+
+/// [`plain_class_library`] for a project that stays compatible with an earlier
+/// component. `imports` supplies the libraries that component's library names.
+pub(super) fn class_library(
+    project: &LibraryProject,
+    classes: &[LibraryClass],
+    code_page: &'static Encoding,
+    compatible: CompatibleFile,
+    imports: &dyn ImportedLibraries,
+    new_guid: &mut dyn FnMut() -> Guid,
+) -> Result<PlainLibrary, PlainLibraryError> {
     let declarations: Vec<ClassDeclarations> = classes
         .iter()
         .map(|class| ClassDeclarations {
@@ -91,14 +111,7 @@ pub fn plain_class_library(
         imported_interface_name: &|_| unreachable!("a plain class implements nothing"),
         code_page,
     };
-    let built = build_project_library(
-        &input,
-        &declarations,
-        CompatibleFile::None,
-        &[],
-        &NoLibraries,
-        new_guid,
-    )
+    let built = build_project_library(&input, &declarations, compatible, &[], imports, new_guid)
     .map_err(PlainLibraryError::Library)?;
     let calls = built.calls.ok_or(PlainLibraryError::NoClass)?;
     let file = write_msft(&calls, code_page).map_err(PlainLibraryError::Write)?;

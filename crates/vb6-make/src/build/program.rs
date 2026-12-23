@@ -15,6 +15,7 @@ use vb6_formats::vbp::ProjectType;
 use vb6_image::{ProcCode, PROJECT_HEADER_LEN};
 use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags, SectionId};
 
+use super::compatibility::Compatible;
 use super::dll;
 use super::link_program::{link_program, OutputFile};
 use super::project::{Module, Project};
@@ -72,6 +73,7 @@ pub(super) fn make(
     title: &str,
     modules: &[Module],
     sub_main: Option<String>,
+    compatible: Option<&Compatible>,
 ) -> Result<Vec<OutputFile>, BuildError> {
     let code_page = input.code_page;
     let encode = |text: &str| {
@@ -107,7 +109,9 @@ pub(super) fn make(
         .transpose()?;
     let description = optional("Description")?;
     let server = match project.file.project_type {
-        ProjectType::OleDll => Some(dll::server(input, project, settings, modules, &resources)?),
+        ProjectType::OleDll => {
+            Some(dll::server(input, project, settings, modules, &resources, compatible)?)
+        }
         _ => None,
     };
     let registration_input = Registration {
@@ -115,7 +119,16 @@ pub(super) fn make(
         project_name: &project_name,
         description: description.as_deref(),
         help_file: help_file.as_deref(),
-        library: type_library(input, project.file.project_type),
+        library: match &server {
+            // A compatible component passes its library's identifier and version on.
+            Some(server) => TypeLibrary {
+                id: server.library.project.library_id.0,
+                major: server.library.project.version.0,
+                minor: server.library.project.version.1,
+                ..type_library(input, project.file.project_type)
+            },
+            None => type_library(input, project.file.project_type),
+        },
         code_page,
     };
     let registration = match &server {

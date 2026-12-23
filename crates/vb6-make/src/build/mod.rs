@@ -126,7 +126,8 @@ fn make(input: &BuildInput, saved: &mut Option<SavedProject>) -> Result<PathBuf,
     }
     let project = project::Project::open(input)?;
     let directory = input.project_path.parent().unwrap_or(Path::new(""));
-    compatibility::check(&project.file.compatibility, directory)?;
+    let compatible =
+        compatibility::check(&project.file.compatibility, directory, project.file.project_type)?;
     let settings = ProjectSettings::read(project.file.project_type, &project.text, input.environment.edition);
     project.check_parts(&settings, input.environment.edition)?;
     let to_save = if settings.version.auto_increment {
@@ -170,7 +171,16 @@ fn make(input: &BuildInput, saved: &mut Option<SavedProject>) -> Result<PathBuf,
         return Err(errors);
     }
     let title = application_title(&input.project_path, &settings, input.code_page);
-    let files = program::make(input, &project, &settings, &options, &title, &modules, sub_main)?;
+    let files = program::make(
+        input,
+        &project,
+        &settings,
+        &options,
+        &title,
+        &modules,
+        sub_main,
+        compatible.as_ref(),
+    )?;
     for file in files {
         fs::write(&file.path, &file.data)
             .map_err(|error| BuildError::Write { path: file.path.clone(), error })?;

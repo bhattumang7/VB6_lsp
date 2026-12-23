@@ -1,15 +1,20 @@
 //! An ActiveX DLL. One is made of a single public `MultiUse` class without code: its type
 //! library, and what registering it needs.
 
+use std::cell::Cell;
 use std::fs;
 
 use vb6_compile::{class_variable_declarations, CompileError, ModuleSource};
 use vb6_formats::res::{ResourceEntry, ResourceId, ResourceType};
-use vb6_typelib::write::{Guid, Visibility};
+use vb6_formats::vbp::CompatibilityMode;
+use vb6_typelib::write::{
+    CompatibleFile, Guid, ImportedLibraries, LibraryReference, Visibility,
+};
 
+use super::compatibility::Compatible;
 use super::project::{Module, Project};
 use super::public_items::{class_help, is_creatable_class, is_public_class};
-use super::type_library::{plain_class_library, LibraryClass, LibraryProject, PlainLibrary};
+use super::type_library::{class_library, LibraryClass, LibraryProject, PlainLibrary};
 use super::{BuildError, BuildInput, Unsupported};
 use crate::settings::{leading_number, ProjectSettings};
 
@@ -37,6 +42,30 @@ pub(super) fn is_creatable_component(module: &Module) -> bool {
 
 fn refuse<T>(part: Unsupported, name: impl Into<String>) -> Result<T, BuildError> {
     Err(BuildError::Unsupported { part, name: name.into() })
+}
+
+/// Notes that an earlier component's library names a type of another library.
+/// Finding that library is not supported.
+#[derive(Default)]
+struct UnreadImports {
+    asked: Cell<bool>,
+}
+
+impl ImportedLibraries for UnreadImports {
+    fn library(&self, _: &LibraryReference) -> Option<Vec<u8>> {
+        self.asked.set(true);
+        None
+    }
+}
+
+/// Whether the file is a 16-bit executable.
+fn is_16_bit(file: &[u8]) -> bool {
+    let header = file
+        .get(0x3C..0x40)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map(|bytes| u32::from_le_bytes(bytes) as usize);
+    file.starts_with(b"MZ")
+        && header.and_then(|at| file.get(at..at.checked_add(2)?)) == Some(b"NE")
 }
 
 /// Whether a class header has a `MultiUse` line. The header's other lines have been checked
@@ -81,6 +110,7 @@ pub(super) fn server(
     settings: &ProjectSettings,
     modules: &[Module],
     resources: &[ResourceEntry],
+    compatible: Option<&Compatible>,
 ) -> Result<Server, BuildError> {
     let class = server_class(modules)?;
     let source = fs::read(&class.path)
@@ -135,7 +165,28 @@ pub(super) fn server(
     if let Some(variable) = respelled {
         return refuse(Unsupported::ServerNameSpelling, &variable.name);
     }
-    let library = plain_class_library(
+    // Read before anything is written: the output may be that very file.
+    let earlier = compatible
+        .map(|compatible| {
+            let path = &compatible.path;
+            let file = fs::read(path)
+                .map_err(|error| BuildError::Read { path: path.clone(), error })?;
+            if is_16_bit(&file) {
+                return refuse(Unsupported::CompatibleComponent, path.to_string_lossy());
+            }
+            Ok((compatible, file))
+        })
+        .transpose()?;
+    let compatible_file = match &earlier {
+        None => CompatibleFile::None,
+        Some((compatible, file)) => match compatible.mode {
+            CompatibilityMode::Project => CompatibleFile::Project(file),
+            CompatibilityMode::Binary => CompatibleFile::Binary(file),
+            CompatibilityMode::NoCompatibility => unreachable!("no component is kept for it"),
+        },
+    };
+    let imports = UnreadImports::default();
+    let library = class_library(
         &LibraryProject {
             name: &project.file.name,
             library_id,
@@ -151,6 +202,8 @@ pub(super) fn server(
             variables: &variables,
         }],
         input.code_page,
+        compatible_file,
+        &imports,
         &mut || {
             Guid((input.new_identifier)().unwrap_or_else(|| {
                 failed = true;
@@ -162,13 +215,19 @@ pub(super) fn server(
     if failed {
         return Err(BuildError::NoIdentifier);
     }
+    if let Some((compatible, _)) = earlier.as_ref().filter(|_| imports.asked.get()) {
+        return refuse(Unsupported::CompatibleComponent, compatible.path.to_string_lossy());
+    }
     let library = library.map_err(BuildError::TypeLibrary)?;
     let [record] = &library.records[..] else {
         unreachable!("one record for the one class");
     };
-    let [Guid(interface_id)] = record.interface_ids[..] else {
-        unreachable!("a plain class has one interface");
+    let ([Guid(interface_id)], []) = (&record.interface_ids[..], &record.source_ids[..]) else {
+        return refuse(Unsupported::ServerEarlierInterfaces, &class.name);
     };
+    let interface_id = *interface_id;
+    // The component's own identifier for the class stays.
+    let Guid(class_id) = library.project.classes[0].class_id;
     Ok(Server {
         class_name: class.name.clone(),
         class_id,
