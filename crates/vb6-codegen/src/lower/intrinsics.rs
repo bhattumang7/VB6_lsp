@@ -1,6 +1,6 @@
 use crate::constants::{Code, Constant};
 use super::*;
-use super::assign::Slot;
+use super::assign::{join_parts, Slot};
 use super::decl::*;
 use super::expr::*;
 
@@ -972,7 +972,15 @@ pub(super) fn lower_owned_concat(
 ) -> Result<(), LowerErrorKind> {
     let mut ops = Vec::new();
     flatten_concat(value_id, expr_arena, &mut ops);
-    if ops.len() < 2 {
+    // The first join has to make a `Variant`, as every later one then does; a
+    // join inside an operand is not implemented here.
+    let runtime = |op: &NodeId| {
+        matches!(ctx.module.builtins.get(&op.0), Some(BuiltinCall::RuntimeString { .. }))
+    };
+    if ops.len() < 2
+        || !ops[..2].iter().any(runtime)
+        || ops.iter().any(|&op| join_parts(ctx, op, expr_arena).is_some())
+    {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     // Reserve each runtime operand's temps up front, in source order.

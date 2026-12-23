@@ -196,8 +196,15 @@ macro_rules! not_implemented {
 
 not_implemented!(print_call_result, "call's string or Variant result", "Print #1, Chr$(65)");
 not_implemented!(print_object, "default member", "Dim o As Object\nPrint #1, o");
-not_implemented!(print_constant_concatenation, "constant pair", "Print #1, \"a\" & \"b\"");
 not_implemented!(print_fixed_length_string, "fixed-length string into a temporary", "Dim s As String * 4\nPrint #1, s");
+
+#[test]
+fn print_of_two_constant_strings_joins_them_at_run_time() {
+    check(
+        "Print #1, \"a\" & \"b\"",
+        "1b 00 00 1b 01 00 2a 23 78 ff f4 01 ff 0e 02 00 0c 00 2f 78 ff 14",
+    );
+}
 
 // ── Input # / Line Input # ───────────────────────────────────────────────────
 

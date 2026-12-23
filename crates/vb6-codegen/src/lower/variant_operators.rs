@@ -10,9 +10,10 @@ use vb6_sema::sema::operator_types;
 use super::assign::{emit_variant_move, variable_slot, AssignSite, Slot};
 use super::coerce::conversion_tag;
 use super::assign::{
-    class_string_read, emit_class_string_read, emit_concat_operands, emit_string_call, string_call,
+    class_string_read, emit_class_string_read, emit_concat_operands, emit_string_call, join_leaves,
+    join_parts, string_call,
 };
-use super::decl::{alloc_concat_temp, flatten_concat};
+use super::decl::alloc_concat_temp;
 use super::stmt::lower_expr_to_bytes;
 use super::stmt::lower_converted;
 use super::decl::emit_variant_temp_free;
@@ -339,7 +340,8 @@ pub(super) fn lower_string_or_variant_value(
         expr_arena.get(unparenthesized(id, expr_arena)),
         ExprNode::Literal { lit: AstLit::Empty | AstLit::Null }
     );
-    if empty || !(join || number || text) {
+    // What a comparison of strings makes is released by the statement.
+    if empty || !(join || number || text || is_string_comparison(ctx, id, expr_arena)) {
         return Ok(None);
     }
     if ty == Some(VbaType::Variant) && is_array_element(ctx, id, expr_arena) {
@@ -347,7 +349,19 @@ pub(super) fn lower_string_or_variant_value(
         let transfer = Transfer::Copy;
         return Ok(Some(AssignedValue { node, transfer, strings: Vec::new() }));
     }
-    let value = lower_operand(ctx, unparenthesized(id, expr_arena), expr_arena, arena)?;
+    let id = unparenthesized(id, expr_arena);
+    let value = if is_string_comparison(ctx, id, expr_arena) {
+        let comparison = Operand::Typed {
+            id,
+            value: lower_expr(ctx, id, expr_arena, arena)?,
+            ty: VbaType::Boolean,
+            variable: false,
+            strings: Vec::new(),
+        };
+        as_variant(ctx, comparison, false, expr_arena, arena)?
+    } else {
+        lower_operand(ctx, id, expr_arena, arena)?
+    };
     let transfer = if text {
         Transfer::Copy
     } else {
@@ -356,19 +370,18 @@ pub(super) fn lower_string_or_variant_value(
     Ok(Some(AssignedValue { node: value.node, transfer, strings: value.strings }))
 }
 
+pub(super) fn is_string_comparison(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let string = |id: NodeId| ctx.module.types.get(&id.0) == Some(&VbaType::String);
+    matches!(
+        expr_arena.get(unparenthesized(id, expr_arena)),
+        ExprNode::BinOp { op, lhs, rhs } if is_comparison_op(*op) && string(*lhs) && string(*rhs)
+    )
+}
+
 /// The operand that pushes a `String` by running `code`.
 pub(super) fn string_bytes(code: &Code, arena: &mut NodeArena) -> NodeRef {
     let offset = arena.alloc_code(code);
     arena.alloc(NodeArena::node(BYTES, STRING, offset, code.len() as u32, 0, 0))
-}
-
-/// Whether the join `id` is of constants alone, and so is made when compiled.
-pub(super) fn is_constant_join(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
-    join_operands(ctx, id, expr_arena).is_some_and(|parts| {
-        parts.into_iter().all(|part| {
-            matches!(expr_arena.get(part), ExprNode::Literal { .. }) || is_constant_name(ctx, part)
-        })
-    })
 }
 
 fn temporary(offset: i16, arena: &mut NodeArena) -> NodeRef {
@@ -723,13 +736,12 @@ fn cstr_argument(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<N
 
 /// The operands of a `&` chain that makes a `String` when run.
 fn join_operands(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<Vec<NodeId>> {
-    if !matches!(expr_arena.get(id), ExprNode::BinOp { op: BinOpKind::Cat, .. })
+    if join_parts(ctx, id, expr_arena).is_none()
         || operand_type(ctx, id, expr_arena) != Some(VbaType::String)
     {
         return None;
     }
-    let mut operands = Vec::new();
-    flatten_concat(id, expr_arena, &mut operands);
+    let operands = join_leaves(ctx, id, expr_arena);
     let call = |part| string_call(ctx, part, expr_arena).is_some();
     let joinable = operands.iter().all(|&part| {
         call(part)
@@ -761,8 +773,8 @@ pub(super) fn emit_computed_string(
         let (value, _) = lower_converted(ctx, source, expr_arena, Some(STRING), 2)?;
         out.append(&value);
     } else {
-        let operands = join_operands(ctx, id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
-        return emit_concat_operands(ctx, &operands, expr_arena, out);
+        join_operands(ctx, id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
+        return emit_concat_operands(ctx, id, expr_arena, out);
     }
     Ok(Vec::new())
 }
@@ -809,9 +821,8 @@ pub(super) fn lower_string_element_value(
     let simple = |id: NodeId| is_plain_value(ctx, id, expr_arena);
     let number = |id: NodeId| converted_number(ctx, id, expr_arena);
     let mut temps = Vec::new();
-    if let ExprNode::BinOp { op: BinOpKind::Cat, .. } = expr_arena.get(id) {
-        let mut operands = Vec::new();
-        flatten_concat(id, expr_arena, &mut operands);
+    if join_parts(ctx, id, expr_arena).is_some() {
+        let operands = join_leaves(ctx, id, expr_arena);
         let joinable = operands.iter().all(|&part| {
             let part_type = ctx.module.types.get(&part.0);
             string_call(ctx, part, expr_arena).is_some()
@@ -822,7 +833,7 @@ pub(super) fn lower_string_element_value(
         if ty != VbaType::String || !joinable {
             return refused;
         }
-        temps = emit_concat_operands(ctx, &operands, expr_arena, out)?;
+        temps = emit_concat_operands(ctx, id, expr_arena, out)?;
     } else if ty == VbaType::String && simple(id) {
         out.append(&lower_expr_to_bytes(ctx, id, expr_arena)?);
         return Ok(only_strings(temps));

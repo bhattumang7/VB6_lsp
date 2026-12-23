@@ -99,14 +99,42 @@ fn each_statement_takes_the_temporaries_again() {
     );
 }
 
-/// A join that goes on after two constants would need them joined first.
+/// Two constants at the head of a chain are joined at run time, and the
+/// result is kept for the join that goes on.
 #[test]
-fn a_chain_after_two_constants_is_refused() {
-    for body in [
+fn a_chain_after_two_constants_joins_them_at_run_time() {
+    check(
         "Print #1, \"a\" & \"b\" & a",
+        "1b 00 00 1b 01 00 2a 23 6c ff 6c 74 ff 2a 23 68 ff f4 01 ff 0e 02 00 0c 00 \
+         32 04 00 6c ff 68 ff 14",
+    );
+    check(
         "b = \"a\" & \"b\" & a",
+        "1b 00 00 1b 01 00 2a 23 6c ff 6c 74 ff 2a 31 70 ff 2f 6c ff 14",
+    );
+    check(
         "If \"a\" & \"b\" & a = b Then\nEnd If",
-    ] {
+        "1b 00 00 1b 01 00 2a 23 6c ff 6c 74 ff 2a 23 68 ff 6c 70 ff fb 30 \
+         32 04 00 6c ff 68 ff 1c 20 00 14",
+    );
+}
+
+/// Parentheses change only the order the joins are made in; numbers are
+/// converted whether or not they are constants.
+#[test]
+fn joins_on_both_sides_are_each_kept() {
+    check(
+        "b = (\"a\" & a) & (1 & b)",
+        "1b 00 00 6c 74 ff 2a 23 68 ff f4 01 fb fd 23 6c ff 6c 70 ff 2a 23 64 ff 2a \
+         31 70 ff 32 06 00 6c ff 68 ff 64 ff 14",
+    );
+}
+
+/// A join of runtime function results whose first join is of two strings, or
+/// with a join inside an operand, is not implemented.
+#[test]
+fn a_runtime_string_after_a_string_join_is_refused() {
+    for body in ["b = a & a & Chr(65)", "b = Chr(65) & (a & a)"] {
         assert_eq!(code(body), Err(LowerErrorKind::UnsupportedNode), "{body}");
     }
 }

@@ -3,7 +3,7 @@
 //! its own list: a temporary needed for one statement only is taken again, in
 //! order, by the statements after it.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap};
 
 use crate::bind::ProcFrame;
 
@@ -57,19 +57,16 @@ pub(super) struct TempPool {
     lists: BTreeMap<(bool, TemporaryKind), Vec<i16>>,
     /// How many of each per-statement list the current statement has taken.
     taken: BTreeMap<TemporaryKind, usize>,
-    /// Temporaries already assigned to operands that are yet to be emitted.
-    queued: BTreeMap<TemporaryKind, VecDeque<i16>>,
 }
 
 impl TempPool {
     pub(super) fn new(frame: ProcFrame) -> Self {
-        Self { frame, lists: BTreeMap::new(), taken: BTreeMap::new(), queued: BTreeMap::new() }
+        Self { frame, lists: BTreeMap::new(), taken: BTreeMap::new() }
     }
 
     /// Every temporary used by one statement only is free again.
     pub(super) fn end_statement(&mut self) {
         self.taken.clear();
-        self.queued.clear();
     }
 
     /// How many temporaries the current statement has taken.
@@ -86,9 +83,6 @@ impl TempPool {
     /// A temporary for the current statement.
     pub(super) fn take(&mut self, type_ctx: usize, owns: bool) -> i16 {
         let kind = TemporaryKind::of(type_ctx, owns);
-        if let Some(offset) = self.queued.get_mut(&kind).and_then(VecDeque::pop_front) {
-            return offset;
-        }
         let taken = self.taken.entry(kind).or_insert(0);
         let list = self.lists.entry((false, kind)).or_default();
         if *taken == list.len() {
@@ -104,11 +98,6 @@ impl TempPool {
         let kind = TemporaryKind::of(type_ctx, true);
         self.lists.entry((true, kind)).or_default().push(offset);
         offset
-    }
-
-    /// Hand out `offsets`, taken earlier, to the next requests of their kind.
-    pub(super) fn queue(&mut self, type_ctx: usize, owns: bool, offsets: Vec<i16>) {
-        self.queued.insert(TemporaryKind::of(type_ctx, owns), offsets.into());
     }
 
     /// The frame the local variables share with the temporaries.

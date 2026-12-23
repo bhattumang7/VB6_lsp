@@ -139,17 +139,33 @@ fn a_pattern_and_a_converted_number_are_kept_too() {
     check("Dim i As Integer\nn = Len(CStr(i))", "6b 6a ff fb fd 23 64 ff 4a 71 6c ff 2f 64 ff 14");
 }
 
-/// A comparison stored in a `Variant` is not implemented.
+/// A comparison stored in a `Variant` is made one in a temporary that the
+/// variable takes over; the joined strings are released after the store.
 #[test]
-fn a_comparison_of_a_join_stored_in_a_variant_is_refused() {
-    let body = "Dim v As Variant\nv = (a & b = c)";
-    assert_eq!(code(body), Err(LowerErrorKind::UnsupportedNode));
+fn a_comparison_of_a_join_stored_in_a_variant_releases_after_the_store() {
+    check(
+        "Dim v As Variant\nv = (a & b = c)",
+        "6c 78 ff 6c 74 ff 2a 23 58 ff 6c 70 ff fb 30 fd f8 48 ff fc f6 5c ff 2f 58 ff 14",
+    );
+    check(
+        "Dim v As Variant\nv = a & b Like c",
+        "6c 78 ff 6c 74 ff 2a 23 58 ff 6c 70 ff fb 7e fd f8 48 ff fc f6 5c ff 2f 58 ff 14",
+    );
+    check(
+        "Dim v As Variant\nv = (a & b = c & a)",
+        "6c 78 ff 6c 74 ff 2a 23 58 ff 6c 70 ff 6c 78 ff 2a 23 54 ff fb 30 fd f8 44 ff \
+         fc f6 5c ff 32 04 00 58 ff 54 ff 14",
+    );
 }
 
-/// Constants joined are one constant when compiled, which is not done here.
+/// Constants are joined when the statement runs, and the result is released
+/// like any other join.
 #[test]
-fn a_join_of_constants_in_a_condition_is_refused() {
-    assert_eq!(code("If \"x\" & \"y\" = c Then\nEnd If"), Err(LowerErrorKind::UnsupportedNode));
+fn a_join_of_constants_in_a_condition_is_made_and_released() {
+    check(
+        "If \"x\" & \"y\" = c Then\nEnd If",
+        "1b 00 00 1b 01 00 2a 23 68 ff 6c 70 ff fb 30 2f 68 ff 1c 15 00 14",
+    );
 }
 
 #[test]

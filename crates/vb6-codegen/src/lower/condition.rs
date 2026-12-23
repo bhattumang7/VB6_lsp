@@ -14,7 +14,7 @@ use super::expr::{
 use super::intrinsics::emit_temp_release_list;
 use super::stmt::{lower_converted, negate_comparison};
 use super::variant_operators::{
-    emit_computed_string, is_computed_string, is_constant_join, is_variant_value,
+    emit_computed_string, is_computed_string, is_variant_value,
     lower_variant_truth,
     string_bytes, Releases,
 };
@@ -182,8 +182,7 @@ enum StringOperand {
 /// Whether the string `id` has to be kept in a temporary and released by the
 /// statement using it.
 pub(super) fn is_kept(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
-    let made = is_computed_string(ctx, id, expr_arena) && !is_constant_join(ctx, id, expr_arena);
-    made || class_string_read(ctx, id, expr_arena).is_some()
+    is_computed_string(ctx, id, expr_arena) || class_string_read(ctx, id, expr_arena).is_some()
 }
 
 /// How a value of a `Case` clause of a `String` subject gets its string.

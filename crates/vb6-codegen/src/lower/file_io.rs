@@ -6,7 +6,8 @@ use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
 use super::assign::{
-    class_string_read, emit_class_string_read, emit_concat_operands, string_call, variable_slot,
+    class_string_read, emit_class_string_read, emit_concat_operands, join_leaves, join_parts,
+    string_call, variable_slot,
 };
 use super::condition::{is_kept, kept_string_operands, release, releasing};
 use super::decl::*;
@@ -153,9 +154,8 @@ fn lower_string(
 ) -> Result<Code, LowerErrorKind> {
     let node = unwrap_parens(node, expr_arena);
     let mut out = Code::new();
-    if matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. }) {
-        let mut ops = Vec::new();
-        flatten_concat(node, expr_arena, &mut ops);
+    if join_parts(ctx, node, expr_arena).is_some() {
+        let ops = join_leaves(ctx, node, expr_arena);
         let supported = ops.iter().all(|&op| {
             !creates_temp(ctx.module, op, expr_arena)
                 && !matches!(
@@ -163,9 +163,8 @@ fn lower_string(
                     Some(VbaType::Variant | VbaType::Object | VbaType::UserDefined(_) | VbaType::Array(_))
                 )
         });
-        // Two adjacent constants are joined at compile time.
-        if !supported || (is_constant(ctx, ops[0], expr_arena) && is_constant(ctx, ops[1], expr_arena)) {
-            unimplemented!("concatenation with a constant pair, Variant, object or call operand as a file statement string");
+        if !supported {
+            unimplemented!("concatenation with a Variant, object or call operand as a file statement string");
         }
         // Releasing returned or read strings is not implemented for these statements.
         if ops.iter().any(|&op| {
@@ -174,7 +173,7 @@ fn lower_string(
         }) {
             return Err(LowerErrorKind::UnsupportedNode);
         }
-        temps.extend(emit_concat_operands(ctx, &ops, expr_arena, &mut out)?);
+        temps.extend(emit_concat_operands(ctx, node, expr_arena, &mut out)?);
         temps.push(alloc_concat_temp(ctx, &mut out));
         return Ok(out);
     }
@@ -590,14 +589,13 @@ fn lower_output_value(
             if fixed_length(ctx, node).is_some() {
                 unimplemented!("copy a fixed-length string into a temporary for a file statement");
             }
-            if matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. }) {
-                let mut operands = Vec::new();
-                flatten_concat(node, expr_arena, &mut operands);
+            if join_parts(ctx, node, expr_arena).is_some() {
+                let operands = join_leaves(ctx, node, expr_arena);
                 // A join with a class's string is not implemented here.
                 if operands.iter().any(|&op| class_string_read(ctx, op, expr_arena).is_some()) {
                     return Err(LowerErrorKind::UnsupportedNode);
                 }
-                unimplemented!("join of a constant pair, or with a Variant or object operand, as a file statement string");
+                unimplemented!("join with a Variant or object operand as a file statement string");
             }
             lower_output_plain(ctx, node, expr_arena)
         }

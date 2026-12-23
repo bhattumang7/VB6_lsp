@@ -913,12 +913,6 @@ impl<'m> LowerCtx<'m> {
         self.temps.borrow_mut().take(type_ctx, owns)
     }
 
-    /// Have the next request for a temporary of this type take `offset`,
-    /// taken earlier.
-    pub(super) fn queue_temp(&self, type_ctx: usize, offset: i16) {
-        self.temps.borrow_mut().queue(type_ctx, true, vec![offset]);
-    }
-
     /// How many temporaries the current statement has listed for release.
     pub(super) fn listed_releases(&self) -> usize {
         self.statement_releases.borrow().as_ref().map_or(0, Vec::len)

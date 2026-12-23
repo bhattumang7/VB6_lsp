@@ -161,7 +161,6 @@ fn a_string_measured_or_compared_for_a_number_is_released_after_the_store() {
 fn other_uses_of_the_string_are_refused() {
     for statement in [
         "s = CStr(o.F)",
-        "s = t & (n & o.F)",
         "Print #1, t & o.F",
     ] {
         let result = code(statement);
@@ -179,11 +178,25 @@ fn a_join_that_nothing_would_release_is_refused() {
         "n = InStr(s & t, s)",
         "n = -(s & t)",
         "n = (s + t) + 1",
-        "s = (s & t) + t",
-        "s = (n & n)",
     ] {
         assert_eq!(code(statement), Err(LowerErrorKind::UnsupportedNode), "{statement}");
     }
+}
+
+/// A join inside another, on either side, is kept like any other new string.
+/// Both sides are evaluated before either is kept.
+#[test]
+fn a_join_inside_a_join_is_kept_and_released() {
+    check(
+        "s = t & (n & o.F)",
+        format!(
+            "6c 70 ff 6c 6c ff fb fe 23 48 ff {} 6c 4c ff 2a 23 44 ff 2a 31 74 ff \
+             32 06 00 48 ff 4c ff 44 ff 14",
+            get("4c ff")
+        ),
+    );
+    assert_eq!(code("s = (s & t) + t"), code("s = s & t & t"));
+    assert_eq!(code("s = (s & t) & (t)"), code("s = s & t & t"));
 }
 
 /// `+` joins strings as `&` does, so its result is moved in too.

@@ -8,8 +8,7 @@ use super::coerce::{conversion_tag, convert};
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
-    is_constant_name,
-    lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
+    is_string_comparison, lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
     Transfer,
 };
 use super::intrinsics::*;
@@ -81,6 +80,12 @@ pub(super) fn lower_assign(
         Some(VbaType::String | VbaType::Variant | VbaType::Object) | None
     );
     if number {
+        return releasing(ctx, out, |out| run_assign_handlers(&site, out));
+    }
+    // What a comparison of strings kept is released after the store.
+    if ctx.module.types.get(&target_id.0) == Some(&VbaType::Variant)
+        && is_string_comparison(ctx, value_id, expr_arena)
+    {
         return releasing(ctx, out, |out| run_assign_handlers(&site, out));
     }
     run_assign_handlers(&site, out)
@@ -800,24 +805,17 @@ fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
     Ok(true)
 }
 
-/// String concatenation chain `s = a & b & c`: emit the first concat, then for
-/// each further operand materialize the running result to a hidden temp
-/// (store-keep 0x23) and concat. The final result is moved into the target
-/// (0x31); the intermediate temps are then freed (0x2f) for BSTR cleanup.
+/// `s = a & b`: the join is made, moved into the target, and the temporaries
+/// kept for it are released.
 fn assign_concat_chain(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
-    let is_string_cat = matches!(ctx.module.types.get(&site.target_id.0), Some(VbaType::String))
-        && matches!(
-            site.expr_arena.get(site.value_id),
-            ExprNode::BinOp { op: BinOpKind::Cat, .. }
-        );
-    if !is_string_cat {
+    let is_string_join = matches!(ctx.module.types.get(&site.target_id.0), Some(VbaType::String))
+        && join_parts(ctx, site.value_id, site.expr_arena).is_some();
+    if !is_string_join {
         return Ok(false);
     }
     let (target, _) = site.variable()?;
-    let mut ops = Vec::new();
-    flatten_concat(site.value_id, site.expr_arena, &mut ops);
-    let temps = emit_concat_operands(ctx, &ops, site.expr_arena, out)?;
+    let temps = emit_concat_operands(ctx, site.value_id, site.expr_arena, out)?;
     target.emit_store(ctx, 9, out);
     // Release the tracked temps: a single 0x2f, or 0x32 <byte-len> <offsets…>.
     emit_temp_release_list(&temps, out);
@@ -858,87 +856,120 @@ pub(super) fn emit_string_call(
     Ok(())
 }
 
-/// Emit a concatenation chain's operands and `&` steps, returning the hidden
-/// temps to release. Every operand that materializes a fresh BSTR (a converted
-/// numeric or a fixed-length string) is store-kept (0x23) to a temp for later
-/// cleanup; so is every intermediate concat result except the last.
+/// The two sides of `id` when it joins strings: `&`, or `+` of two strings.
+/// Parentheses around the whole do not matter.
+pub(super) fn join_parts(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<(NodeId, NodeId)> {
+    let id = unparenthesized(id, expr_arena);
+    match expr_arena.get(id) {
+        ExprNode::BinOp { op: BinOpKind::Cat, lhs, rhs } => Some((*lhs, *rhs)),
+        ExprNode::BinOp { op: BinOpKind::Add, lhs, rhs }
+            if ctx.module.types.get(&id.0) == Some(&VbaType::String) =>
+        {
+            Some((*lhs, *rhs))
+        }
+        _ => None,
+    }
+}
+
+/// The operands joined by `id` and by the joins inside it, in source order.
+pub(super) fn join_leaves(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Vec<NodeId> {
+    match join_parts(ctx, id, expr_arena) {
+        Some((lhs, rhs)) => {
+            let mut leaves = join_leaves(ctx, lhs, expr_arena);
+            leaves.extend(join_leaves(ctx, rhs, expr_arena));
+            leaves
+        }
+        None => vec![unparenthesized(id, expr_arena)],
+    }
+}
+
+/// How one side of a join gets hold of the string it has made.
+enum Held {
+    /// A variable or constant: nothing to release.
+    Borrowed,
+    /// A new string, still to be kept in a temporary.
+    New,
+    /// Already kept in this temporary.
+    Kept(i16),
+}
+
+/// Push the join `id`, leaving the joined string on the stack. Returns the
+/// temporaries kept for the operands, in release order.
+///
+/// Constants are joined when the statement runs, like any other operands.
 pub(super) fn emit_concat_operands(
     ctx: &LowerCtx,
-    ops: &[NodeId],
+    id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<Vec<i16>, LowerErrorKind> {
-    // A join that makes a `Variant` (a `Boolean` or a date with a `String`,
-    // among others) is made in temporaries of its own.
-    let mut joined: Option<VbaType> = None;
-    for op in ops {
-        let ty = match string_call(ctx, *op, expr_arena) {
-            Some(_) => &VbaType::String,
-            None => ctx.module.types.get(&op.0).ok_or(LowerErrorKind::Unresolved)?,
-        };
-        joined = Some(match joined {
-            None => ty.clone(),
-            Some(left) => match operator_types(BinOpKind::Cat, &left, ty) {
-                Some(types) if types.result == VbaType::String => types.result,
-                _ => return Err(LowerErrorKind::UnsupportedType),
-            },
-        });
-    }
-    // Two constants at the head of a chain are joined when compiled, which is
-    // not implemented for a chain that goes on.
-    let constant = |&op: &NodeId| {
-        let op = unparenthesized(op, expr_arena);
-        matches!(expr_arena.get(op), ExprNode::Literal { .. }) || is_constant_name(ctx, op)
-    };
-    if ops.len() > 2 && ops[..2].iter().all(constant) {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    let mut temps: Vec<i16> = Vec::new();
-    let reads: Vec<_> = ops.iter().map(|&op| class_string_read(ctx, op, expr_arena)).collect();
-    let mut read_temps = vec![None; ops.len()];
-    let take = |i: usize, read_temps: &mut Vec<Option<i16>>| {
-        if reads.get(i).is_some_and(Option::is_some) {
-            read_temps[i] = Some(ctx.take_temp(5, true));
-        }
-    };
-    for (i, &op) in ops.iter().enumerate() {
-        // A class's string is read into a temporary, which is taken before the
-        // temporaries of the join that uses it: the first two operands before
-        // any, a later one before the result it is joined to is kept.
-        if i == 0 {
-            take(0, &mut read_temps);
-            take(1, &mut read_temps);
-        }
-        if let (Some(read), Some(temp)) = (reads[i], read_temps[i]) {
-            ctx.queue_temp(5, temp);
-            temps.push(emit_class_string_read(ctx, read, out)?);
-        } else {
-            // A returned string is a new one, kept like a converted number.
-            let fresh = match string_call(ctx, op, expr_arena) {
-                Some(call) => {
-                    emit_string_call(ctx, call, expr_arena, out)?;
-                    true
-                }
-                None => {
-                    emit_concat_operand(ctx, op, expr_arena, out)?;
-                    concat_operand_is_fresh(ctx.module, ctx.proc, op)
-                }
-            };
-            if fresh {
-                temps.push(alloc_concat_temp(ctx, out));
-            }
-        }
-        if i >= 1 {
-            out.push(0x2a);
-            if i < ops.len() - 1 {
-                take(i + 1, &mut read_temps);
-                temps.push(alloc_concat_temp(ctx, out));
-            }
-        }
-    }
+    let (lhs, rhs) = join_parts(ctx, id, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
+    let mut temps = Vec::new();
+    emit_join(ctx, [lhs, rhs], expr_arena, out, &mut temps)?;
     Ok(temps)
 }
 
+/// Both sides are evaluated before either is kept, so the temporaries of their
+/// own parts are taken first. Returns the type of the join.
+fn emit_join(
+    ctx: &LowerCtx,
+    sides: [NodeId; 2],
+    expr_arena: &ExprArena,
+    out: &mut Code,
+    temps: &mut Vec<i16>,
+) -> Result<VbaType, LowerErrorKind> {
+    let mut evaluated = Vec::with_capacity(2);
+    for side in sides {
+        let mut code = Code::new();
+        let (ty, held) = emit_join_side(ctx, side, expr_arena, &mut code, temps)?;
+        evaluated.push((ty, held, code));
+    }
+    // A join that makes a `Variant` (a `Boolean` or a date with a `String`,
+    // among others) is made in temporaries of its own.
+    let types = operator_types(BinOpKind::Cat, &evaluated[0].0, &evaluated[1].0)
+        .filter(|types| types.result == VbaType::String)
+        .ok_or(LowerErrorKind::UnsupportedType)?;
+    for (_, held, code) in evaluated {
+        out.append(&code);
+        match held {
+            Held::Borrowed => {}
+            Held::New => temps.push(alloc_concat_temp(ctx, out)),
+            Held::Kept(temp) => temps.push(temp),
+        }
+    }
+    out.push(0x2a);
+    Ok(types.result)
+}
+
+fn emit_join_side(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+    temps: &mut Vec<i16>,
+) -> Result<(VbaType, Held), LowerErrorKind> {
+    if let Some((lhs, rhs)) = join_parts(ctx, id, expr_arena) {
+        let ty = emit_join(ctx, [lhs, rhs], expr_arena, out, temps)?;
+        return Ok((ty, Held::New));
+    }
+    let id = unparenthesized(id, expr_arena);
+    if let Some(read) = class_string_read(ctx, id, expr_arena) {
+        // A class's string is read into a temporary.
+        let temp = emit_class_string_read(ctx, read, out)?;
+        return Ok((VbaType::String, Held::Kept(temp)));
+    }
+    if let Some(call) = string_call(ctx, id, expr_arena) {
+        emit_string_call(ctx, call, expr_arena, out)?;
+        return Ok((VbaType::String, Held::New));
+    }
+    let ty = ctx.module.types.get(&id.0).ok_or(LowerErrorKind::Unresolved)?.clone();
+    emit_concat_operand(ctx, id, expr_arena, out)?;
+    let held = match concat_operand_is_fresh(ctx.module, ctx.proc, id) {
+        true => Held::New,
+        false => Held::Borrowed,
+    };
+    Ok((ty, held))
+}
 
 /// The generic scalar assignment: the value is lowered coerced to the target's
 /// type and stored into the target's local, parameter or module-variable slot.
