@@ -467,9 +467,9 @@ fn lower_redim_dimension(
 }
 
 /// `On Error GoTo label` = opcode 0x4b + the (backpatched) label offset.
-/// `On Error GoTo 0` disables the handler: opcode 0x4b with the sentinel
-/// target 0xfffe. `On Error Resume Next` = opcode 0x4b with the sentinel target
-/// 0xffff (this statement makes the procedure need the line-number table).
+/// The other forms are the same opcode with a fixed target: `GoTo 0` (disable
+/// the handler) 0xfffe, `GoTo -1` (clear the active error) 0, `Resume Next`
+/// 0xffff (which makes the procedure need the line-number table).
 fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<(), LowerErrorKind> {
     match kind {
         OnErrorKind::Goto(target) => {
@@ -477,8 +477,11 @@ fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<
             push_label_patch(ctx, out, *target);
             Ok(())
         }
-        // `On Error GoTo -1` has no encoding here yet.
-        OnErrorKind::ClearError => Err(LowerErrorKind::UnsupportedNode),
+        OnErrorKind::ClearError => {
+            out.push(0x4b);
+            out.extend_from_slice(&0_u16.to_le_bytes());
+            Ok(())
+        }
         OnErrorKind::Disable => {
             out.push(0x4b);
             out.extend_from_slice(&0xfffe_u16.to_le_bytes());
@@ -493,12 +496,14 @@ fn lower_on_error(ctx: &LowerCtx, kind: &OnErrorKind, out: &mut Code) -> Result<
 }
 
 /// `Resume` / `Resume Next` / `Resume label`: opcode 0xfd 0x0c + target.
-/// Retry (`Resume`) = sentinel 0xfffe; `Resume Next` = 0xffff; a label/line
+/// Retry (`Resume`, `Resume 0`) = sentinel 0xfffe; `Resume Next` = 0xffff; a label/line
 /// target is the (backpatched) byte offset.
 fn lower_resume(ctx: &LowerCtx, target: &ResumeTarget, out: &mut Code) -> Result<(), LowerErrorKind> {
     out.extend_from_slice(&[0xfd, 0x0c]);
     match target {
-        ResumeTarget::Retry => out.extend_from_slice(&0xfffe_u16.to_le_bytes()),
+        ResumeTarget::Retry | ResumeTarget::At(LabelRef::Line(0)) => {
+            out.extend_from_slice(&0xfffe_u16.to_le_bytes())
+        }
         ResumeTarget::Next => out.extend_from_slice(&0xffff_u16.to_le_bytes()),
         ResumeTarget::At(lref) => push_label_patch(ctx, out, *lref),
     }
@@ -1139,6 +1144,11 @@ pub(super) fn lower_select(
         .types
         .get(&subject_id.0)
         .ok_or(LowerErrorKind::Unresolved)?;
+    // An object subject is read through its default member, which has no
+    // lowering yet.
+    if matches!(subj_ty, VbaType::Object) {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
     let subj_tag = vba_type_to_node_tag(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let subj_frame = crate::bridge::type_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let lctx = load_store_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
