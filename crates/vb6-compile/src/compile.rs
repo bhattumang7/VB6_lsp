@@ -22,6 +22,7 @@ use vb6_sema::sema::{
     bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, ExternalClass, ExternalDecl, NameResolution,
     VbaType,
 };
+use vb6_syntax::frontend::deep_stack::on_deep_stack;
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::class_attributes::{check_class, ClassAttributes};
@@ -415,7 +416,7 @@ pub fn attribute_flag(arena: &ExprArena, node: NodeId) -> Option<bool> {
 /// the project's root record, which the start-up data points at.
 pub fn compile_project(
     project: ProjectSource,
-    program: impl FnOnce(&mut ObjectBuilder, SectionId) -> Result<(), ObjectError>,
+    program: impl FnOnce(&mut ObjectBuilder, SectionId) -> Result<(), ObjectError> + Send,
     file_name: &[u8],
     timestamp: u32,
 ) -> Result<Vec<u8>, CompileError> {
@@ -426,6 +427,17 @@ pub fn compile_project(
 /// A class module may declare variables, and a private one without `Public` variables
 /// procedures.
 pub fn compile_project_with_classes(
+    project: ProjectSource,
+    classes: &[ClassModule],
+    program: impl FnOnce(&mut ObjectBuilder, SectionId) -> Result<(), ObjectError> + Send,
+    file_name: &[u8],
+    timestamp: u32,
+) -> Result<Vec<u8>, CompileError> {
+    on_deep_stack(|| compile_modules(project, classes, program, file_name, timestamp))
+}
+
+/// Compiles the project on the stack of the caller.
+fn compile_modules(
     project: ProjectSource,
     classes: &[ClassModule],
     program: impl FnOnce(&mut ObjectBuilder, SectionId) -> Result<(), ObjectError>,

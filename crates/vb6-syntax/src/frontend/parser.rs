@@ -12,6 +12,7 @@ mod attribute;
 use crate::frontend::{declarations, declared_names};
 use crate::frontend::line_size::{self, cost, MAX_LINE_CODE_SIZE};
 use crate::frontend::cond_compile::{CcOp, CcResult, CcValue, ERR_VARIABLE_NOT_DEFINED as CC_ERR_VARIABLE_NOT_DEFINED};
+use crate::frontend::deep_stack::on_deep_stack;
 
 /// Binding power of the operand of `Not` and of a sign in a directive expression.
 const CC_NOT_BP: u8 = 10;
@@ -49,22 +50,6 @@ use graphics::{ChainStart, GraphicsWord};
 /// The operand of a unary plus takes operators of level 9 (`Mod`) and above, whose left binding
 /// power is 18 or more.
 const PLUS_OPERAND_MIN_BP: u8 = 17;
-
-/// Stack a module is read on. An expression is read by a function that calls itself for each level
-/// of nesting, and one statement has room for more than twelve thousand levels.
-const PARSER_STACK_BYTES: usize = 256 * 1024 * 1024;
-
-/// Runs `work` on a stack of [`PARSER_STACK_BYTES`], whatever the stack of the caller.
-fn on_deep_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .stack_size(PARSER_STACK_BYTES)
-            .spawn_scoped(scope, work)
-            .expect("a thread to read the module on")
-            .join()
-            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })
-}
 
 fn infix_bp(kind: &TokenKind) -> Option<(u8, u8, BinOpKind)> {
     use BinOpKind as B;
@@ -5821,6 +5806,7 @@ impl<'src> Parser<'src> {
     /// A call: only the built-in conversion and numeric functions exist.
     fn eval_cc_call(&mut self, name: &str) -> CcResult {
         self.cc_advance();
+        let named_before = self.cc_names_read;
         let mut args = Vec::new();
         if self.cc_peek().kind != TokenKind::Kw(Kw::RParen) {
             loop {
@@ -5833,7 +5819,7 @@ impl<'src> Parser<'src> {
             }
         }
         self.cc_close_paren();
-        CcValue::call(name, &args).unwrap_or(Err(CC_ERR_VARIABLE_NOT_DEFINED))
+        CcValue::call(name, &args, self.cc_names_read != named_before).unwrap_or(Err(CC_ERR_VARIABLE_NOT_DEFINED))
     }
 
     // ── Option statement parser ───────────────────────────────────────────────

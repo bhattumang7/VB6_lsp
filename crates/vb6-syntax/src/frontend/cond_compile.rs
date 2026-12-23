@@ -8,6 +8,8 @@
 //! `And`/`Or`/`Not`/... act on the bits of the operands rounded to Long. An operation
 //! that VB rejects yields the error number it raises.
 
+use super::number_text::{currency_magnitude, double_value, double_value_of_digits, whole_value, NumberProblem, DOUBLE_DIGITS};
+
 /// The error numbers an evaluation raises.
 pub const ERR_OVERFLOW: u32 = 6;
 pub const ERR_INVALID_PROCEDURE_CALL: u32 = 5;
@@ -108,7 +110,7 @@ impl CcValue {
             CcValue::Single(v) => Ok(n(Rank::Single, *v as f64)),
             CcValue::Double(v) | CcValue::Date(v) => Ok(n(Rank::Double, *v)),
             CcValue::Currency(c) => Ok(Num { rank: Rank::Currency, value: *c as f64 / 10_000.0, scaled: Some(*c) }),
-            CcValue::Str(s) => parse_number(s).map(|v| n(Rank::Double, v)).ok_or(ERR_TYPE_MISMATCH),
+            CcValue::Str(s) => parse_number(s).map(|v| n(Rank::Double, v)),
             CcValue::Null => Err(ERR_INVALID_USE_OF_NULL),
             CcValue::Nothing | CcValue::Error(_) => Err(ERR_TYPE_MISMATCH),
         }
@@ -136,9 +138,13 @@ impl CcValue {
         if n >= i32::MIN as f64 && n <= i32::MAX as f64 { Ok(n as i32) } else { Err(ERR_OVERFLOW) }
     }
 
-    /// Whether a condition with this value is taken: a non-zero number.
+    /// The value as a Boolean, which says whether a condition is taken: a number is true unless
+    /// it is zero, and text is `True`, `False` or a number.
     pub fn is_true(&self) -> Result<bool, u32> {
-        Ok(self.num()?.value != 0.0)
+        match self {
+            CcValue::Str(text) => Ok(text_as_boolean(text)? != 0),
+            _ => Ok(self.num()?.value != 0.0),
+        }
     }
 
     /// A numeric result of the given rank, or Overflow if it does not fit.
@@ -243,8 +249,8 @@ impl CcValue {
     }
 
     /// A call of one of the built-in functions a directive may use, or `None` for any
-    /// other name.
-    pub fn call(name: &str, args: &[CcValue]) -> Option<CcResult> {
+    /// other name. `by_name` says the argument was reached through a constant's name.
+    pub fn call(name: &str, args: &[CcValue], by_name: bool) -> Option<CcResult> {
         let lower = name.trim_end_matches('$').to_ascii_lowercase();
         if !FUNCTIONS.contains(&lower.as_str()) {
             return None;
@@ -252,7 +258,7 @@ impl CcValue {
         if args.len() != 1 {
             return Some(Err(ERR_INVALID_PROCEDURE_CALL));
         }
-        Some(call_one(&lower, &args[0]))
+        Some(call_one(&lower, &args[0], by_name))
     }
 }
 
@@ -402,14 +408,14 @@ fn boolean_value(b: bool) -> i8 {
 
 /// The Boolean a text stands for (as a number: -1 or 0).
 fn text_as_boolean(text: &str) -> Result<i8, u32> {
-    let word = text.trim();
-    if word.eq_ignore_ascii_case("true") {
+    // The words stand alone, without blanks, and those between number signs are in capitals.
+    if text.eq_ignore_ascii_case("true") || text == "#TRUE#" {
         return Ok(-1);
     }
-    if word.eq_ignore_ascii_case("false") {
+    if text.eq_ignore_ascii_case("false") || text == "#FALSE#" {
         return Ok(0);
     }
-    parse_number(text).map(|v| boolean_value(v != 0.0)).ok_or(ERR_TYPE_MISMATCH)
+    parse_number(text).map(|v| boolean_value(v != 0.0))
 }
 
 /// Variant comparison: two strings compare as text (case-insensitively); a string against
@@ -435,7 +441,13 @@ fn compare(l: &CcValue, r: &CcValue) -> Result<std::cmp::Ordering, u32> {
 }
 
 /// The result of one of the built-in functions on one argument.
-fn call_one(name: &str, v: &CcValue) -> CcResult {
+fn call_one(name: &str, v: &CcValue, by_name: bool) -> CcResult {
+    if let CcValue::Str(text) = v {
+        match name {
+            "cbyte" | "cint" | "clng" | "csng" | "ccur" => return convert_text(name, text),
+            _ => {}
+        }
+    }
     match name {
         "len" | "lenb" => length_of(name, v),
         "cvar" => Ok(v.clone()),
@@ -451,11 +463,72 @@ fn call_one(name: &str, v: &CcValue) -> CcResult {
         "csng" => CcValue::make(Rank::Single, v.num()?.value),
         "cdbl" => Ok(CcValue::Double(v.num()?.value)),
         "ccur" => CcValue::make(Rank::Currency, v.num()?.value),
-        "cdate" => Ok(CcValue::Date(v.num()?.value)),
+        "cdate" => date_of(v, by_name),
         // "cverr"
         _ => {
             let n = round_half_even(v.num()?.value);
             if (0.0..=65535.0).contains(&n) { Ok(CcValue::Error(n as i32)) } else { Err(ERR_INVALID_PROCEDURE_CALL) }
+        }
+    }
+}
+
+/// `CDate`. A value no date has is an overflow when it is a number written out, and a type mismatch
+/// when it is text or was reached through a constant's name.
+fn date_of(v: &CcValue, by_name: bool) -> CcResult {
+    /// The days before the first date and after the last one.
+    const BEFORE_FIRST: f64 = -657_435.0;
+    const AFTER_LAST: f64 = 2_958_466.0;
+    let days = match v {
+        CcValue::Str(text) => parse_number(text).map_err(|_| ERR_TYPE_MISMATCH)?,
+        _ => v.num()?.value,
+    };
+    if days > BEFORE_FIRST && days < AFTER_LAST {
+        return Ok(CcValue::Date(days));
+    }
+    Err(if by_name || matches!(v, CcValue::Str(_)) { ERR_TYPE_MISMATCH } else { ERR_OVERFLOW })
+}
+
+/// `CByte`, `CInt`, `CLng`, `CSng` and `CCur` of text, which each read the digits themselves: a
+/// whole number and a Currency are rounded from the digits as written, halves to even.
+fn convert_text(name: &str, text: &str) -> CcResult {
+    /// The significant digits each of them reads.
+    const INTEGER_DIGITS: usize = 12;
+    const LONG_DIGITS: usize = 11;
+    const SINGLE_DIGITS: usize = 12;
+    const CURRENCY_DIGITS: usize = 21;
+    /// The most digits a Long has before its point, which counts for a zero as well (`0E10`).
+    const LONG_WHOLE_DIGITS: i64 = 10;
+    let whole = |keep| match NumberText::of(text)? {
+        NumberText::Radix(digits) => radix_value(digits, keep),
+        NumberText::Decimal { negative, digits } => {
+            let most = if name == "clng" { LONG_WHOLE_DIGITS } else { i64::MAX };
+            let value = whole_value(&digits, keep, most).map_err(error_of)?;
+            Ok(if negative { -value } else { value })
+        }
+    };
+    match name {
+        "clng" => i32::try_from(whole(LONG_DIGITS)?).map(CcValue::Long).map_err(|_| ERR_OVERFLOW),
+        "cbyte" | "cint" => {
+            let value = whole(INTEGER_DIGITS)?;
+            // A pattern of 16 bits is a signed number here.
+            let signed = if text.trim().starts_with('&') && (0x8000..=0xFFFF).contains(&value) { value - 0x1_0000 } else { value };
+            let result = i16::try_from(signed).map_err(|_| ERR_OVERFLOW)?;
+            if name == "cbyte" && !(0..=255).contains(&result) {
+                return Err(ERR_OVERFLOW);
+            }
+            Ok(CcValue::Integer(result))
+        }
+        "csng" => CcValue::make(Rank::Single, number_of_digits(text, SINGLE_DIGITS)?),
+        // "ccur"
+        _ => {
+            let units = match NumberText::of(text)? {
+                NumberText::Radix(digits) => i128::from(radix_value(digits, CURRENCY_DIGITS)?) * 10_000,
+                NumberText::Decimal { negative, digits } => {
+                    let units = currency_magnitude(&digits).map_err(error_of)?;
+                    if negative { -units } else { units }
+                }
+            };
+            i64::try_from(units).map(CcValue::Currency).map_err(|_| ERR_OVERFLOW)
         }
     }
 }
@@ -533,38 +606,79 @@ fn class_contains(set: &[char], c: char) -> bool {
     hit
 }
 
-/// A number written as text: decimal (with exponent) or `&H` / `&O`, with blanks around.
-pub(crate) fn parse_number(s: &str) -> Option<f64> {
-    let t = s.trim();
-    if t.is_empty() {
-        return None;
-    }
-    let lower = t.to_ascii_lowercase();
-    if let Some(h) = lower.strip_prefix("&h") {
-        return i64::from_str_radix(h.trim_end_matches('&'), 16).ok().map(|v| radix_value(v, h.len(), 4));
-    }
-    if let Some(o) = lower.strip_prefix("&o") {
-        return i64::from_str_radix(o.trim_end_matches('&'), 8).ok().map(|v| radix_value(v, o.len(), 6));
-    }
-    let ok = lower.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'd' | '+' | '-'));
-    if !ok || !lower.chars().any(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    let (sign, unsigned) = match lower.strip_prefix('-') {
-        Some(rest) => (-1.0, rest),
-        None => (1.0, lower.strip_prefix('+').unwrap_or(&lower)),
-    };
-    match super::number_text::double_value(&unsigned.replace('d', "e")) {
-        Ok(value) => Some(sign * value),
-        Err(super::number_text::NumberProblem::TooLarge) => Some(sign * f64::INFINITY),
-        Err(super::number_text::NumberProblem::NotANumber) => None,
+/// Text that may be a number, without the blanks around it.
+enum NumberText<'a> {
+    /// What follows the `&` of hexadecimal or octal text.
+    Radix(&'a str),
+    /// Decimal text without its sign, its exponent marked with `e`.
+    Decimal { negative: bool, digits: String },
+}
+
+impl<'a> NumberText<'a> {
+    fn of(text: &'a str) -> Result<Self, u32> {
+        let text = text.trim();
+        if let Some(rest) = text.strip_prefix('&') {
+            return Ok(NumberText::Radix(rest));
+        }
+        let lower = text.to_ascii_lowercase().replace('d', "e");
+        let ok = lower.chars().all(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | '+' | '-'));
+        if !ok || !lower.chars().any(|c| c.is_ascii_digit()) {
+            return Err(ERR_TYPE_MISMATCH);
+        }
+        let unsigned = lower.strip_prefix(['+', '-']).unwrap_or(&lower).to_string();
+        Ok(NumberText::Decimal { negative: lower.starts_with('-'), digits: unsigned })
     }
 }
 
-/// A hexadecimal or octal number of up to four (six) digits is an Integer, so one that
-/// sets the top bit is negative.
-fn radix_value(v: i64, digits: usize, integer_digits: usize) -> f64 {
-    if digits <= integer_digits && (0x8000..=0xFFFF).contains(&v) { (v - 0x10000) as f64 } else { v as f64 }
+fn error_of(problem: NumberProblem) -> u32 {
+    match problem {
+        NumberProblem::TooLarge => ERR_OVERFLOW,
+        NumberProblem::NotANumber => ERR_TYPE_MISMATCH,
+    }
+}
+
+/// A number written as text: decimal (with exponent) or `&H` / `&O`, with blanks around. Other
+/// text is a type mismatch, and a number beyond the largest Double an overflow.
+fn parse_number(s: &str) -> Result<f64, u32> {
+    number_of_digits(s, DOUBLE_DIGITS)
+}
+
+/// [`parse_number`], reading at most `keep` significant digits.
+fn number_of_digits(s: &str, keep: usize) -> Result<f64, u32> {
+    match NumberText::of(s)? {
+        NumberText::Radix(digits) => Ok(radix_value(digits, keep)? as f64),
+        NumberText::Decimal { negative, digits } => {
+            let value = if keep == DOUBLE_DIGITS { double_value(&digits) } else { double_value_of_digits(&digits, keep) };
+            value.map(|value| if negative { -value } else { value }).map_err(error_of)
+        }
+    }
+}
+
+/// The number after the `&` of hexadecimal (`&H`) or octal (`&O`, or `&` alone) text. Only
+/// digits may follow, at least one of them; leading zeros do not count. More than `keep`
+/// digits are a type mismatch, and digits that need more than 64 bits an overflow. A value
+/// that fits in 32 bits, or needs all 64, is signed; any other is positive.
+fn radix_value(rest: &str, keep: usize) -> Result<i64, u32> {
+    let (radix, bits, digits) = match rest.as_bytes().first() {
+        Some(b'h' | b'H') => (16, 4, &rest[1..]),
+        Some(b'o' | b'O') => (8, 3, &rest[1..]),
+        _ => (8, 3, rest),
+    };
+    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
+        return Err(ERR_TYPE_MISMATCH);
+    }
+    let significant = digits.trim_start_matches('0');
+    if significant.len() > keep {
+        return Err(ERR_TYPE_MISMATCH);
+    }
+    let first = significant.chars().next().and_then(|c| c.to_digit(radix)).unwrap_or(0);
+    let length = significant.len() * bits;
+    if length > 66 || (length == 66 && first > 1) {
+        return Err(ERR_OVERFLOW);
+    }
+    // No digits are left of a zero.
+    let value = significant.chars().filter_map(|c| c.to_digit(radix)).fold(0u64, |v, d| (v << bits) | u64::from(d));
+    Ok(u32::try_from(value).map_or(value as i64, |low| i64::from(low as i32)))
 }
 
 pub(crate) fn round_half_even(n: f64) -> f64 {

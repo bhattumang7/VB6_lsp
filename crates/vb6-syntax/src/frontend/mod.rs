@@ -9,6 +9,7 @@ pub mod cond_compile;
 pub mod const_eval;
 pub mod const_value;
 pub mod declarations;
+pub mod deep_stack;
 pub mod declared_names;
 pub mod diagnostics;
 pub mod double_byte;

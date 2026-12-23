@@ -12,6 +12,7 @@ use vb6_sema::frontend::parser::{ModuleKind, Parser};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{bind, BoundModule};
 use vb6_syntax::frontend::cond_compile::{parse_cond_comp_args, CcValue};
+use vb6_syntax::frontend::deep_stack::on_deep_stack;
 
 use super::{BuildError, BuildInput, Unsupported};
 use crate::project_file::ProjectText;
@@ -243,7 +244,7 @@ impl Project {
                     first_errors = Some(BuildError::Source { module: name.clone(), errors });
                 }
                 // Names are checked by the compiler, which sees every module.
-                let declarations = bind(&context, &arena, &top, &spans, &visibility);
+                let declarations = on_deep_stack(|| bind(&context, &arena, &top, &spans, &visibility));
                 let method_count = method_count(&arena, &top);
                 let path = member.absolute_path.clone();
                 Ok(Module {

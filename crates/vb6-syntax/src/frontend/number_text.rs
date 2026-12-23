@@ -6,7 +6,7 @@
 //! VB6 has them.
 
 /// Significant digits kept for a Double.
-const DOUBLE_DIGITS: usize = 20;
+pub const DOUBLE_DIGITS: usize = 20;
 /// Significant digits kept for a Currency.
 const CURRENCY_DIGITS: usize = 21;
 /// Digits that make a whole number a Double holds exactly, and all a Currency may have before
@@ -96,7 +96,12 @@ fn read_exponent(text: &str) -> Result<i64, NumberProblem> {
 
 /// The Double that `text` stands for.
 pub fn double_value(text: &str) -> Result<f64, NumberProblem> {
-    let number = read(text, DOUBLE_DIGITS)?;
+    double_value_of_digits(text, DOUBLE_DIGITS)
+}
+
+/// The Double that the first `keep` significant digits of `text` stand for.
+pub fn double_value_of_digits(text: &str, keep: usize) -> Result<f64, NumberProblem> {
+    let number = read(text, keep)?;
     let mantissa = if number.digits.len() <= EXACT_DIGITS {
         number.digits.iter().fold(0u128, |value, &d| value * 10 + u128::from(d))
     } else {
@@ -112,25 +117,55 @@ pub fn double_value(text: &str) -> Result<f64, NumberProblem> {
 /// The Currency that `text` stands for, in ten-thousandths. Halves round to the even unit.
 /// `None` when `text` is no number or a Currency cannot hold it.
 pub fn currency_units(text: &str) -> Option<i64> {
-    let number = read(text, CURRENCY_DIGITS).ok()?;
+    i64::try_from(currency_magnitude(text).ok()?).ok()
+}
+
+/// [`currency_units`] before the check that a Currency holds it, for text whose sign was taken off.
+pub fn currency_magnitude(text: &str) -> Result<i128, NumberProblem> {
+    let number = read(text, CURRENCY_DIGITS)?;
     // This holds for zero too: `0E14@` has a value and `0E15@` has none.
     if number.digits.len() as i64 + number.power > EXACT_DIGITS as i64 {
-        return None;
+        return Err(NumberProblem::TooLarge);
     }
-    let digits = number.digits.iter().fold(0u128, |value, &d| value * 10 + u128::from(d));
-    let shift = number.power + 4;
-    let units = if shift >= 0 {
-        digits * 10u128.pow(shift as u32)
-    } else if shift < -(CURRENCY_DIGITS as i64) {
-        // Less than a tenth of a unit.
-        0
-    } else {
-        let unit = 10u128.pow(-shift as u32);
+    Ok(number.rounded(4))
+}
+
+/// The whole number that the first `keep` significant digits of `text` round to, halves to even.
+/// More than `most` digits before the point are too many, for a zero as well.
+pub fn whole_value(text: &str, keep: usize, most: i64) -> Result<i64, NumberProblem> {
+    let number = read(text, keep)?;
+    let whole_digits = number.digits.len() as i64 + number.power;
+    if whole_digits > most {
+        return Err(NumberProblem::TooLarge);
+    }
+    if number.digits == [0] {
+        return Ok(0);
+    }
+    // No more digits than these fit whatever they are.
+    if whole_digits > 18 {
+        return Err(NumberProblem::TooLarge);
+    }
+    i64::try_from(number.rounded(0)).map_err(|_| NumberProblem::TooLarge)
+}
+
+impl Decimal {
+    /// The number times `10^scale`, rounded to a whole number, halves to even. The result has at
+    /// most 19 digits.
+    fn rounded(&self, scale: i64) -> i128 {
+        let digits = self.digits.iter().fold(0i128, |value, &d| value * 10 + i128::from(d));
+        let shift = self.power + scale;
+        if shift >= 0 {
+            return if digits == 0 { 0 } else { digits * 10i128.pow(shift as u32) };
+        }
+        if shift < -(CURRENCY_DIGITS as i64) {
+            // Less than a tenth.
+            return 0;
+        }
+        let unit = 10i128.pow(-shift as u32);
         let (whole, twice_rest) = (digits / unit, digits % unit * 2);
-        let up = twice_rest > unit || (twice_rest == unit && (number.inexact || whole % 2 == 1));
-        whole + u128::from(up)
-    };
-    i64::try_from(units).ok()
+        let up = twice_rest > unit || (twice_rest == unit && (self.inexact || whole % 2 == 1));
+        whole + i128::from(up)
+    }
 }
 
 /// `value` without its lowest `bits` bits, rounded to nearest and to even on a tie.
