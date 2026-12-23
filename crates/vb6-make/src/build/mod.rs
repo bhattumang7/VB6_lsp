@@ -10,6 +10,8 @@ mod error;
 mod program;
 mod project;
 mod save;
+mod link_program;
+mod public_items;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -148,9 +150,11 @@ fn make(input: &BuildInput, saved: &mut Option<SavedProject>) -> Result<PathBuf,
         return Err(errors);
     }
     let title = application_title(&input.project_path, &settings, input.code_page);
-    let image = program::make(input, &project, &settings, &options, &title, &modules, sub_main)?;
-    fs::write(&options.output, image)
-        .map_err(|error| BuildError::Write { path: options.output.clone(), error })?;
+    let files = program::make(input, &project, &settings, &options, &title, &modules, sub_main)?;
+    for file in files {
+        fs::write(&file.path, &file.data)
+            .map_err(|error| BuildError::Write { path: file.path.clone(), error })?;
+    }
     Ok(options.output)
 }
 

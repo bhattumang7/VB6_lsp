@@ -27,8 +27,8 @@ pub use class_method::{
 };
 pub use class_object::{ClassFacts, ClassIdentity, ClassModule};
 pub use compile::{
-    compile_project, compile_project_with_classes, CompileError, ModuleSource, ProjectSource,
-    Unsupported,
+    attribute_flag, compile_project, compile_project_with_classes, CompileError, ModuleSource,
+    ProjectSource, Unsupported,
 };
 pub use constants::{ConstantEntry, ConstantTable};
 pub use event_source::event_source;

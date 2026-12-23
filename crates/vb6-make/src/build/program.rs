@@ -13,10 +13,11 @@ use vb6_compile::{
 use vb6_formats::res::{ResourceEntry, ResourceType};
 use vb6_formats::vbp::ProjectType;
 use vb6_image::{ProcCode, PROJECT_HEADER_LEN};
-use vb6_link::{Input, LinkOptions, Subsystem, Version};
 use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags, SectionId};
 
+use super::link_program::{link_program, OutputFile};
 use super::project::{Module, Project};
+use super::public_items::is_public_class;
 use super::{BuildError, BuildInput};
 use crate::icon::{icon_resources, IconIds};
 use crate::options::BuildOptions;
@@ -27,8 +28,6 @@ use crate::settings::{is_in_process, leading_number, ProjectSettings};
 use crate::user_resources::user_resources;
 use crate::version::{version_resource, VersionDetails};
 
-/// The symbol a program starts at.
-const ENTRY_SYMBOL: &str = "__vbaS";
 /// Section flags of the resources of the project's resource file and of the version.
 const USER_RESOURCE: u32 = 2;
 /// The first of the two locales in the project tables, whatever the user's is.
@@ -70,7 +69,7 @@ pub(super) fn make(
     title: &str,
     modules: &[Module],
     sub_main: Option<String>,
-) -> Result<Vec<u8>, BuildError> {
+) -> Result<Vec<OutputFile>, BuildError> {
     let code_page = input.code_page;
     let encode = |text: &str| {
         let (bytes, _, lossy) = code_page.encode(text);
@@ -138,8 +137,10 @@ pub(super) fn make(
         strings: &settings.version_strings,
         title,
         output: &options.output,
-        in_process: false,
-        self_registering: false,
+        in_process: is_in_process(project.file.project_type),
+        self_registering: modules.iter().any(|module| {
+            module.class && is_public_class(&module.context, &module.arena, &module.top)
+        }),
         language_id: input.environment_language,
     });
 
@@ -210,23 +211,8 @@ pub(super) fn make(
         other => BuildError::Compile(other),
     })?;
 
-    let link = LinkOptions {
-        entry: ENTRY_SYMBOL.to_owned(),
-        output_name: options.output.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        base_address: options.base_address,
-        subsystem: Subsystem::Windows,
-        subsystem_version: Version {
-            major: options.subsystem_version.0,
-            minor: options.subsystem_version.1,
-        },
-        version: Version { major: options.image_version.0, minor: options.image_version.1 },
-        dll: false,
-        debug_info: false,
-        remove_unreferenced: true,
-        merges: vec![(".rdata".to_owned(), ".text".to_owned())],
-        timestamp: input.timestamp,
-    };
-    vb6_link::link(&link, &[Input { name: object_name, data: object }]).map_err(BuildError::Link)
+    link_program(project.file.project_type, options, object_name, object, input.timestamp)
+        .map_err(BuildError::Link)
 }
 
 /// The attributes of the project's type library when no compatible component

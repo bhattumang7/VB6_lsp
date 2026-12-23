@@ -290,7 +290,7 @@ fn class_attribute(source: &ModuleSource, name: &str, values: &[NodeId]) -> Opti
 
 /// The value of a yes-or-no attribute: `True`, `False`, or a whole number that may have a
 /// minus sign, which is yes unless it is zero.
-fn attribute_flag(arena: &ExprArena, node: NodeId) -> Option<bool> {
+pub fn attribute_flag(arena: &ExprArena, node: NodeId) -> Option<bool> {
     let number = |node| match arena.get(node) {
         ExprNode::Literal { lit: AstLit::Int(value) | AstLit::Long(value) } => Some(*value != 0),
         _ => None,
