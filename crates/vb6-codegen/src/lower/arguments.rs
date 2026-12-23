@@ -589,7 +589,13 @@ fn string_by_ref(
     if class_string_read(ctx, id, expr_arena).is_some() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let (mut code, made) = string_value(ctx, id, expr_arena)?;
+    let (code, made) = string_value(ctx, id, expr_arena)?;
+    hold_string(ctx, code, made)
+}
+
+/// The address of the temporary that keeps the `String` `code` leaves, which
+/// was `made` for this use or is a copy of one held elsewhere.
+pub(super) fn hold_string(ctx: &LowerCtx, mut code: Code, made: bool) -> Result<Code, LowerErrorKind> {
     keep(
         ctx,
         |out| {
@@ -638,14 +644,8 @@ fn number_by_ref(
     ty: &VbaType,
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerErrorKind> {
-    // The store instruction and the kind of temporary.
-    let (store, kind) = match ty {
-        VbaType::Byte => (0x2c2, 1),
-        VbaType::Boolean | VbaType::Integer => (0x2c3, 1),
-        VbaType::Long | VbaType::Single => (0x2c4, 2),
-        VbaType::Double | VbaType::Date | VbaType::Currency => (0x2c5, 4),
-        _ => return Err(LowerErrorKind::UnsupportedNode),
-    };
+    // Refused before the value is looked at.
+    number_store(ty)?;
     let made = is_made_elsewhere(ctx, id, expr_arena);
     if !made && ctx.module.types.get(&id.0) == Some(&VbaType::Object) {
         return Err(LowerErrorKind::UnsupportedNode);
@@ -660,8 +660,31 @@ fn number_by_ref(
         }
         (arena, root)
     };
+    store_number_by_ref(ctx, ty, &arena, root)
+}
+
+/// The store instruction and the kind of temporary for a number of type `ty`.
+fn number_store(ty: &VbaType) -> Result<(usize, usize), LowerErrorKind> {
+    match ty {
+        VbaType::Byte => Ok((0x2c2, 1)),
+        VbaType::Boolean | VbaType::Integer => Ok((0x2c3, 1)),
+        VbaType::Long | VbaType::Single => Ok((0x2c4, 2)),
+        VbaType::Double | VbaType::Date | VbaType::Currency => Ok((0x2c5, 4)),
+        _ => Err(LowerErrorKind::UnsupportedNode),
+    }
+}
+
+/// The number `root` stored in a temporary of type `ty`, and the temporary's
+/// address.
+pub(super) fn store_number_by_ref(
+    ctx: &LowerCtx,
+    ty: &VbaType,
+    arena: &NodeArena,
+    root: NodeRef,
+) -> Result<Code, LowerErrorKind> {
+    let (store, kind) = number_store(ty)?;
     let temp = ctx.take_temp(kind, false);
-    let mut emitter = Emitter::new(&arena);
+    let mut emitter = Emitter::new(arena);
     let on_fpu = emitter.emit_expr(root, 2) & 1 != 0;
     // A floating value still on the FPU has a store of its own.
     let fpu = on_fpu && matches!(ty, VbaType::Single | VbaType::Double | VbaType::Date);

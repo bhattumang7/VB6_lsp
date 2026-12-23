@@ -51,6 +51,9 @@ pub(super) fn lower_property_assign(
     // An omitted argument and a `ParamArray` are not implemented.
     if args.len() != accessor.params.len()
         || accessor.params.iter().any(|param| param.flags.param_array)
+        || args.iter().any(|&a| {
+            matches!(expr_arena.get(a), ExprNode::MissingArg | ExprNode::NamedArg { .. })
+        })
     {
         return Err(LowerErrorKind::UnsupportedNode);
     }

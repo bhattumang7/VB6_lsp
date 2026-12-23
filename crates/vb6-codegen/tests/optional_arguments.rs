@@ -1,0 +1,174 @@
+//! Calls that leave out `Optional` arguments. A parameter with a default takes
+//! it as if the call had written it. One without takes zero of its own type, an
+//! empty string reference, or, for a `Variant`, the value that says the
+//! argument is missing.
+
+mod common;
+
+use common::{bytes, lower};
+use vb6_codegen::LowerErrorKind;
+
+/// One `Sub` named for the parameter's passing and type, for each type.
+fn procedures() -> String {
+    let types = [
+        ("Byte", "Byte"),
+        ("Bool", "Boolean"),
+        ("Int", "Integer"),
+        ("Lng", "Long"),
+        ("Sng", "Single"),
+        ("Dbl", "Double"),
+        ("Dat", "Date"),
+        ("Cur", "Currency"),
+        ("Str", "String"),
+        ("Var", "Variant"),
+        ("Obj", "Object"),
+    ];
+    types
+        .iter()
+        .map(|(name, ty)| {
+            format!(
+                "Sub V{name}(Optional ByVal a As {ty})\nEnd Sub\n\
+                 Sub R{name}(Optional a As {ty})\nEnd Sub\n"
+            )
+        })
+        .collect()
+}
+
+const DECLARATIONS: &str = "Dim l As Long, i As Integer, s As String, v As Variant, d As Double, o As Object";
+
+/// The code of `S`, the last procedure, whose body is `statement`.
+fn compile_with(procedures: &str, statement: &str) -> Result<Vec<u8>, LowerErrorKind> {
+    let source = format!("{procedures}Sub S()\n{DECLARATIONS}\n{statement}\nEnd Sub\n");
+    let lowered = lower(&source);
+    match &lowered.result {
+        Ok(_) => Ok(lowered.module().procs.last().expect("S").code.to_vec()),
+        Err(error) => Err(*error),
+    }
+}
+
+#[track_caller]
+fn check(procedures: &str, cases: &[(&str, &str)]) {
+    for (statement, expected) in cases {
+        assert_eq!(compile_with(procedures, statement), Ok(bytes(expected)), "{statement}");
+    }
+}
+
+#[test]
+fn a_by_value_parameter_without_a_default_takes_zero_of_its_type() {
+    check(
+        &procedures(),
+        &[
+            ("VByte", "f4 00 0a 00 00 04 00 14"),
+            ("VBool", "f4 00 0a 00 00 04 00 14"),
+            ("VInt", "f4 00 0a 00 00 04 00 14"),
+            ("VLng", "f5 00 00 00 00 0a 00 00 04 00 14"),
+            ("VSng", "f5 00 00 00 00 0a 00 00 04 00 14"),
+            ("VDbl", "f6 00 00 00 00 00 00 00 00 0a 00 00 08 00 14"),
+            ("VDat", "f6 00 00 00 00 00 00 00 00 0a 00 00 08 00 14"),
+            ("VCur", "f6 00 00 00 00 00 00 00 00 0a 00 00 08 00 14"),
+            ("VStr", "f5 00 00 00 00 0a 00 00 04 00 14"),
+            ("VVar", "27 44 ff 25 0a 00 00 10 00 14"),
+        ],
+    );
+}
+
+#[test]
+fn a_by_reference_parameter_without_a_default_takes_a_temporary() {
+    check(
+        &procedures(),
+        &[
+            ("RByte", "f4 00 fd c2 52 ff 0a 00 00 04 00 14"),
+            ("RBool", "f4 00 2b 52 ff 0a 00 00 04 00 14"),
+            ("RInt", "f4 00 2b 52 ff 0a 00 00 04 00 14"),
+            ("RLng", "f5 00 00 00 00 59 50 ff 0a 00 00 04 00 14"),
+            ("RSng", "f9 00 00 00 00 fd c8 50 ff 0a 00 00 04 00 14"),
+            ("RDbl", "fa 00 00 00 00 00 00 00 00 fd c9 4c ff 0a 00 00 04 00 14"),
+            ("RDat", "fa 00 00 00 00 00 00 00 00 fd c9 4c ff 0a 00 00 04 00 14"),
+            ("RCur", "f6 00 00 00 00 00 00 00 00 30 4c ff 0a 00 00 04 00 14"),
+            ("RStr", "f5 00 00 00 00 43 50 ff 04 50 ff 0a 00 00 04 00 2f 50 ff 14"),
+            ("RVar", "27 34 ff 0a 00 00 04 00 35 34 ff 14"),
+        ],
+    );
+}
+
+#[test]
+fn an_argument_left_out_between_commas_is_left_out() {
+    let procedures = "Sub Two(a As Long, Optional b, Optional ByVal c As Long)\nEnd Sub\n";
+    check(
+        procedures,
+        &[
+            ("Two 1, , 2", "f5 02 00 00 00 27 30 ff f5 01 00 00 00 59 50 ff 0a 00 00 0c 00 35 30 ff 14"),
+            ("Two 1", "f5 00 00 00 00 27 30 ff f5 01 00 00 00 59 50 ff 0a 00 00 0c 00 35 30 ff 14"),
+        ],
+    );
+}
+
+#[test]
+fn a_function_is_called_with_or_without_brackets() {
+    let procedures = "Function F(Optional a As Long) As Long\nEnd Function\n";
+    let expected = "f5 00 00 00 00 59 50 ff 5e 00 00 04 00 71 78 ff 14";
+    check(procedures, &[("l = F()", expected), ("l = F", expected)]);
+}
+
+/// Each parameter with its default, and the call that writes the default out.
+#[test]
+fn a_default_is_passed_as_if_the_call_had_written_it() {
+    let cases = [
+        ("ByVal a As Integer = 5", "5"),
+        ("ByVal a As Long = 5", "5"),
+        ("ByVal a As Long = -5", "-5"),
+        ("ByVal a As Long = 100000", "100000"),
+        ("ByVal a As Long = K", "K"),
+        ("ByVal a As Double = 1.5", "1.5"),
+        ("ByVal a As Boolean = True", "True"),
+        ("ByVal a As String = \"x\"", "\"x\""),
+        ("ByVal a As Variant = 5", "5"),
+        ("ByVal a As Variant = -1", "-1"),
+        ("ByVal a As Variant = \"x\"", "\"x\""),
+        ("ByVal a As Variant = Empty", "Empty"),
+        ("a As Integer = 5", "5"),
+        ("a As Long = 5", "5"),
+        ("a As Double = 1.5", "1.5"),
+        ("a As String = \"x\"", "\"x\""),
+        ("a As Variant = 5", "5"),
+        ("a As Variant = \"x\"", "\"x\""),
+    ];
+    for (parameter, argument) in cases {
+        let procedures = format!("Const K = 7\nSub P(Optional {parameter})\nEnd Sub\n");
+        let omitted = compile_with(&procedures, "P");
+        assert!(omitted.is_ok(), "{parameter}: {omitted:?}");
+        assert_eq!(omitted, compile_with(&procedures, &format!("P {argument}")), "{parameter}");
+    }
+}
+
+#[test]
+fn a_default_is_the_one_its_own_parameter_declares() {
+    let procedures = "Sub P(Optional ByVal a As Long = 5, Optional ByVal b As Long = 6)\nEnd Sub\n";
+    check(
+        procedures,
+        &[
+            ("P", "f5 06 00 00 00 f5 05 00 00 00 0a 00 00 08 00 14"),
+            ("P 7", "f5 06 00 00 00 f5 07 00 00 00 0a 00 00 08 00 14"),
+            ("P , 7", "f5 07 00 00 00 f5 05 00 00 00 0a 00 00 08 00 14"),
+        ],
+    );
+}
+
+#[test]
+fn what_is_not_implemented_is_refused() {
+    for (parameter, statement, error) in [
+        // The default would be converted from another type.
+        ("a As Double = 5", "P", LowerErrorKind::UnsupportedType),
+        ("a As Byte = 5", "P", LowerErrorKind::UnsupportedType),
+        ("a As Single = 1.5", "P", LowerErrorKind::UnsupportedType),
+        // A default that is an operation.
+        ("a As Long = 1 + 2", "P", LowerErrorKind::UnsupportedNode),
+        ("a As Object", "P", LowerErrorKind::UnsupportedType),
+        // Named arguments.
+        ("a As Long", "P a:=1", LowerErrorKind::UnsupportedNode),
+        ("a As Long, Optional b As Long", "P b:=1, a:=2", LowerErrorKind::UnsupportedNode),
+    ] {
+        let procedures = format!("Sub P(Optional {parameter})\nEnd Sub\n");
+        assert_eq!(compile_with(&procedures, statement), Err(error), "{parameter}: {statement}");
+    }
+}

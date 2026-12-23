@@ -637,7 +637,7 @@ fn fold_const_ref(
 
 /// The constant of type `ty` with the value of `literal`. A value the type
 /// would have to round, or cannot hold, is not converted here.
-fn typed_constant(
+pub(super) fn typed_constant(
     literal: &AstLit,
     ty: &VbaType,
     arena: &mut NodeArena,

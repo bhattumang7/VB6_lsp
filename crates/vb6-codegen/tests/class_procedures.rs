@@ -553,3 +553,15 @@ fn an_assignment_to_an_own_property_not_implemented_is_refused() {
         assert_eq!(refused(&source), LowerErrorKind::UnsupportedNode, "{body} {accessors}");
     }
 }
+
+#[test]
+fn an_own_procedure_takes_what_a_call_leaves_out() {
+    for call in ["P", "P 5"] {
+        let source = format!(
+            "Sub P(Optional ByVal a As Long = 5, Optional ByVal b As Variant)\nEnd Sub\n\
+             Sub S()\n{call}\nEnd Sub\n"
+        );
+        let expected = bytes("27 6c ff 25 f5 05 00 00 00 10 1c 00 00 00 13");
+        assert_eq!(codes(&source)[1], expected, "{call}");
+    }
+}

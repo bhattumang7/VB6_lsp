@@ -42,6 +42,7 @@ mod for_each;
 mod frame;
 mod intrinsics;
 mod objects;
+mod omitted;
 mod position;
 mod project;
 mod property;

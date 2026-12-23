@@ -925,3 +925,12 @@ fn a_property_of_another_module_is_not_assigned() {
     let other = "Public Property Let P(ByVal v As Long)\nEnd Property\n";
     assert_eq!(lower(main, other).map(|module| module.procs.len()), Err(LowerErrorKind::UnsupportedNode));
 }
+
+#[test]
+fn an_argument_left_out_of_a_call_of_another_module_is_refused() {
+    let result = lower(
+        "Sub S()\nPing\nEnd Sub\n",
+        "Public Sub Ping(Optional ByVal a As Long)\nEnd Sub\n",
+    );
+    assert_eq!(result.map(|module| module.procs), Err(LowerErrorKind::UnsupportedNode));
+}

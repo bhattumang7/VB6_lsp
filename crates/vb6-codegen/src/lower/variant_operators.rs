@@ -1319,6 +1319,50 @@ pub(super) fn variant_argument(
     Ok(emitter.into_code())
 }
 
+/// The `Variant` that stands for an omitted argument: an error value saying no
+/// argument was given.
+fn missing_constant(ctx: &LowerCtx, arena: &mut NodeArena) -> NodeRef {
+    const ERROR: u32 = 10;
+    const PARAMETER_NOT_FOUND: u64 = 0x8002_0004;
+    const OMITTED: u32 = 0x8000;
+    let node = variant_constant(ctx, ERROR, PARAMETER_NOT_FOUND, false, arena);
+    let mut omitted = *arena.get(node);
+    omitted.w[1] |= OMITTED;
+    arena.alloc(omitted)
+}
+
+/// An omitted argument of a `ByVal Variant` parameter without a default.
+pub(super) fn missing_by_value(ctx: &LowerCtx) -> Result<Code, LowerErrorKind> {
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut arena = NodeArena::new();
+    let node = missing_constant(ctx, &mut arena);
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(node, ARGUMENT);
+    Ok(emitter.into_code())
+}
+
+/// An omitted argument of a `ByRef Variant` parameter without a default: the
+/// address of a temporary the statement releases.
+pub(super) fn missing_by_reference(ctx: &LowerCtx) -> Result<Code, LowerErrorKind> {
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut arena = NodeArena::new();
+    let node = missing_constant(ctx, &mut arena);
+    let offset = ctx.take_temp(10, true);
+    let mut remade = *arena.get(node);
+    remade.w[6] = temporary(offset, &mut arena).0;
+    let node = arena.alloc(remade);
+    let mut releases = Releases::default();
+    releases.variants.push(offset);
+    release_all(ctx, releases);
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(node, 2);
+    Ok(emitter.into_code())
+}
+
 /// The address of the `Variant` a `ByRef` parameter takes for a value of
 /// another type, pushed. The procedure may store anything in it, so it is a
 /// temporary the statement releases.

@@ -4,6 +4,7 @@ use super::*;
 use super::assign::Slot;
 use super::variant_operators::{is_computed_value, is_plain_value};
 use super::set::object_variable;
+use super::omitted::omitted_argument;
 use super::arguments::{
     build_byval_arg, emit_object_temp_store, build_call_arg, byref_place, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
 };
@@ -87,16 +88,14 @@ fn lower_project_call(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let args = call_arg_list(expr_arena, args_id);
-    // TODO(not implemented): an omitted Optional argument must push the
-    // parameter's default value, which needs the default-value expression
-    // carried on the bound parameter — this is a SEMA-LAYER gap (no such
-    // field exists on `BoundParam` anywhere in this codebase yet), not
-    // something this lowering pass alone can close. Gate any call whose
-    // argument count doesn't match the parameter count rather than emit a
-    // short argument list.
-    if args.len() != proc.params.len() {
+    // Named arguments are not implemented.
+    if args.len() > proc.params.len()
+        || args.iter().any(|&a| matches!(expr_arena.get(a), ExprNode::NamedArg { .. }))
+    {
         return Err(LowerErrorKind::UnsupportedNode);
     }
+    // The defaults of another module's parameters cannot be read here.
+    let defaults_readable = matches!(callee, Constant::Procedure(_));
     let result = ResultKind::of(ctx.module, proc)?;
     // Of a class's own procedures, calls of a `Sub` and of a `Function` or
     // `Property Get` are implemented. A property read is never discarded.
@@ -127,7 +126,7 @@ fn lower_project_call(
         .iter()
         .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RuntimeVariant { .. })));
     if has_owned_arg {
-        if result.is_some() {
+        if result.is_some() || proc.params.len() != 1 {
             return Err(LowerErrorKind::UnsupportedNode);
         }
         lower_call_owned_string_arg(ctx, proc, callee, &args, expr_arena, out)?;
@@ -136,9 +135,17 @@ fn lower_project_call(
     // Build each argument's push bytes (matched to its parameter by position),
     // then emit them right-to-left — VB6 pushes arguments in reverse order.
     let mut arg_bytes: u16 = 0;
-    let mut pushes: Vec<Code> = Vec::with_capacity(args.len());
-    for (i, &arg) in args.iter().enumerate() {
-        let (buf, size) = build_call_arg(ctx, proc, i, arg, force_value, expr_arena)?;
+    let mut pushes: Vec<Code> = Vec::with_capacity(proc.params.len());
+    for i in 0..proc.params.len() {
+        let supplied = args
+            .get(i)
+            .copied()
+            .filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg));
+        let (buf, size) = match supplied {
+            Some(arg) => build_call_arg(ctx, proc, i, arg, force_value, expr_arena)?,
+            None if defaults_readable => omitted_argument(ctx, proc, i, expr_arena)?,
+            None => return Err(LowerErrorKind::UnsupportedNode),
+        };
         arg_bytes += size;
         pushes.push(buf);
     }
@@ -225,7 +232,12 @@ pub(super) fn emit_coerced_expr_bytes(
     if let Some(tag) = coerce {
         root = coerce_assign_value(ctx, expr, root, tag, &mut arena)?;
     }
-    let mut emitter = Emitter::new(&arena);
+    Ok(push_value(&arena, root, pushed))
+}
+
+/// The value `root` pushed as an argument of type `pushed`.
+pub(super) fn push_value(arena: &NodeArena, root: NodeRef, pushed: Option<&VbaType>) -> Code {
+    let mut emitter = Emitter::new(arena);
     // An argument goes on the stack. A floating-point literal is pushed there
     // directly; any other floating-point value is computed on the FPU and then
     // moved, in the parameter's width.
@@ -240,7 +252,7 @@ pub(super) fn emit_coerced_expr_bytes(
     if let Some(pop) = pop.filter(|_| !literal) {
         code.push(pop);
     }
-    Ok(code)
+    code
 }
 
 /// A runtime-string result passed as a ByVal String argument: materialize the
@@ -567,12 +579,14 @@ fn validate_class_call_args(
     copy_args: bool,
     expr_arena: &ExprArena,
 ) -> Result<(), LowerErrorKind> {
-    // TODO(not implemented): same Optional gap as `lower_call` — an omitted
-    // argument needs the parameter's default-value expression, which does
-    // not exist on `BoundParam` yet (a sema-layer prerequisite, not
-    // something this function can add on its own). Reject any arg-count
-    // mismatch rather than guess a short/padded argument list.
-    if args.len() != params.len() {
+    // TODO(not implemented): an omitted argument of another class's method
+    // needs the parameter's default, which is not carried here. Named
+    // arguments are not implemented.
+    if args.len() != params.len()
+        || args.iter().any(|&a| {
+            matches!(expr_arena.get(a), ExprNode::MissingArg | ExprNode::NamedArg { .. })
+        })
+    {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     // The result of an own `Function` passed `ByRef` is not implemented.
