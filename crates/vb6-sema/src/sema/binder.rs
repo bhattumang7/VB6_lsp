@@ -1447,9 +1447,11 @@ impl<'a> Binder<'a> {
             ExprNode::NameRef { sym, .. } => Some(self.name_of(*sym)),
             _ => None,
         };
-        let own = callee_name.as_ref().and_then(|n| {
-            self.procs.iter().find(|p| self.name_of(p.sym_id) == *n)
-        });
+        let access = self.access_ctx.get(&func.0).copied().unwrap_or(Access::Get);
+        let own = callee_name
+            .as_ref()
+            .and_then(|n| self.pick_proc(n, access, false))
+            .map(|idx| &self.procs[idx]);
         let builtin = match (&callee_name, own) {
             (Some(n), None) => {
                 is_builtin(n)
@@ -1459,14 +1461,15 @@ impl<'a> Binder<'a> {
         };
         for (i, a) in args.iter().enumerate() {
             let mut node = *a;
-            if let ExprNode::NamedArg { value, .. } = self.arena.get(node) {
+            let mut param = own.and_then(|p| p.params.get(i));
+            if let ExprNode::NamedArg { name, value } = self.arena.get(node) {
                 node = *value;
+                let named = self.name_of(*name);
+                param = own.and_then(|p| p.params.iter().find(|prm| self.name_of(prm.sym_id) == named));
             }
             let ExprNode::NameRef { sym, .. } = self.arena.get(node) else { continue };
             let Some(&l) = candidates.get(&self.name_of(*sym)) else { continue };
-            let by_val = own
-                .and_then(|p| p.params.get(i))
-                .is_some_and(|prm| prm.flags.by_val);
+            let by_val = param.is_some_and(|prm| prm.flags.by_val);
             if !(builtin || by_val) {
                 scan.blocked.insert(l);
             }

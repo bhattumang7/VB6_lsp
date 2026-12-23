@@ -138,3 +138,38 @@ fn summary_counts_inferred_and_ambiguous() {
     let sum = s.member_access_summary();
     assert_eq!((sum.inferred, sum.ambiguous), (1, 1));
 }
+
+/// How `o.Save` resolves after `use_of_o`, with `declared` in the same module.
+fn status_after(declared: &str, use_of_o: &str) -> Option<MemberStatus> {
+    let main = format!(
+        "{declared}Sub Run()\n    Dim o As Object\n    Set o = New clsTrip\n    {use_of_o}\n    o.Save\nEnd Sub\n"
+    );
+    let s = session(&[("clsTrip.cls", CLS_TRIP), ("modMain.bas", &main)]);
+    s.member_status_at(1, at(&main, "o.Save", "Save"))
+}
+
+#[test]
+fn a_named_argument_is_passed_as_the_parameter_it_names() {
+    let take = "Sub Mix(ByVal a As Object, ByRef b As Object)\nEnd Sub\n";
+    for (call, expected) in [
+        ("Mix o, Nothing", MemberStatus::Inferred),
+        ("Mix Nothing, o", MemberStatus::LateBound),
+        ("Mix a:=o, b:=Nothing", MemberStatus::Inferred),
+        ("Mix b:=Nothing, a:=o", MemberStatus::Inferred),
+        ("Mix b:=o, a:=Nothing", MemberStatus::LateBound),
+        ("Mix a:=Nothing, b:=o", MemberStatus::LateBound),
+        ("Call Mix(b:=o, a:=Nothing)", MemberStatus::LateBound),
+    ] {
+        assert_eq!(status_after(take, call), Some(expected), "{call}");
+    }
+}
+
+#[test]
+fn an_argument_of_a_property_is_passed_as_the_accessor_used_declares_it() {
+    let get = "Property Get P(ByRef a As Object) As Long\nEnd Property\n";
+    let let_ = "Property Let P(ByVal a As Object, ByVal v As Long)\nEnd Property\n";
+    for declared in [format!("{get}{let_}"), format!("{let_}{get}")] {
+        assert_eq!(status_after(&declared, "Debug.Print P(o)"), Some(MemberStatus::LateBound), "{declared}");
+        assert_eq!(status_after(&declared, "P(o) = 1"), Some(MemberStatus::Inferred), "{declared}");
+    }
+}
