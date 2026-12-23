@@ -1,0 +1,315 @@
+//! The arguments of a call of a standard module's procedure.
+//!
+//! A variable is passed as it is. Anything else is a value: a `ByVal`
+//! parameter takes it on the stack, a `ByRef` parameter takes the address of a
+//! temporary holding it. A string made for the call is kept in a temporary that
+//! is released by the statement.
+
+use super::*;
+use super::condition::release;
+use super::decl::*;
+use super::expr::*;
+use super::file_io::fixed_length;
+use super::intrinsics::emit_coerced_expr_bytes;
+use super::variant_operators::{
+    computed_variant_address, converted_number, emit_computed_string, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
+    string_bytes,
+};
+use super::element::is_array_element;
+use super::assign::{class_string_read, emit_class_string_read};
+use super::stmt::{lower_converted, lower_expr_to_bytes};
+
+/// The push bytes of argument `i`, and the number of argument bytes it
+/// contributes (a `ByRef` argument pushes a 4-byte address). `force_value`
+/// says the argument was bracketed by the statement itself (`Foo(x)`), which
+/// passes a copy.
+pub(super) fn build_call_arg(
+    ctx: &LowerCtx,
+    proc: &BoundProc,
+    i: usize,
+    arg: NodeId,
+    force_value: bool,
+    expr_arena: &ExprArena,
+) -> Result<(Code, u16), LowerErrorKind> {
+    let param = proc.params.get(i).ok_or(LowerErrorKind::UnsupportedNode)?;
+    let ty = &param.vba_type;
+    let inner = unparenthesized(arg, expr_arena);
+    let bracketed = force_value || inner != arg;
+    let place = !bracketed
+        && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
+    if param.flags.by_val {
+        // A `Variant`, a record and an array are not a plain value load.
+        if matches!(ty, VbaType::Variant | VbaType::UserDefined(_) | VbaType::Array(_)) {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        let code = build_byval_arg(ctx, inner, ty, place, bracketed, expr_arena)?;
+        return Ok((code, call_arg_bytes(ty)));
+    }
+    if place {
+        // A variable of another type is passed through a converted copy or
+        // wrapper, as is a fixed-length string: neither is implemented.
+        if Some(ty) != ctx.module.types.get(&inner.0) || fixed_length(ctx, inner).is_some() {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        let off = arg_var_offset(ctx, inner).ok_or(LowerErrorKind::UnsupportedNode)?;
+        let mut code = Code::new();
+        code.push(0x04);
+        code.extend_from_slice(&off.to_le_bytes());
+        return Ok((code, 4));
+    }
+    if !bracketed && !is_value_expression(ctx, inner, expr_arena) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let code = match ty {
+        VbaType::String => string_by_ref(ctx, inner, expr_arena)?,
+        VbaType::Variant if is_computed_variant(ctx, inner, expr_arena) => {
+            computed_variant_address(ctx, inner, expr_arena)?
+        }
+        _ => number_by_ref(ctx, inner, ty, expr_arena)?,
+    };
+    Ok((code, 4))
+}
+
+/// An expression that is not a place a procedure could write to.
+fn is_value_expression(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    match expr_arena.get(id) {
+        ExprNode::Literal { .. } | ExprNode::BinOp { .. } | ExprNode::UnOp { .. } => true,
+        _ => {
+            is_constant_name(ctx, id)
+                || ctx.module.builtins.contains_key(&id.0)
+                || is_computed_string(ctx, id, expr_arena)
+                || names_procedure_call(ctx, id, expr_arena)
+        }
+    }
+}
+
+fn names_procedure_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let name = match expr_arena.get(id) {
+        ExprNode::Call { func, .. } => *func,
+        _ => id,
+    };
+    names_procedure(ctx.module.resolutions.get(&name.0))
+}
+
+/// A `ByVal` argument. A variable of the parameter's type is pushed by its size;
+/// anything else is converted like an assigned value.
+pub(super) fn build_byval_arg(
+    ctx: &LowerCtx,
+    id: NodeId,
+    ty: &VbaType,
+    place: bool,
+    bracketed: bool,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let source = ctx.module.types.get(&id.0);
+    if matches!(ty, VbaType::String) {
+        // A field or element read where it is.
+        let read_in_place = !bracketed
+            && source == Some(ty)
+            && !is_value_expression(ctx, id, expr_arena)
+            && class_string_read(ctx, id, expr_arena).is_none();
+        if !(place && source == Some(ty) || read_in_place) {
+            let (mut code, made) = string_value(ctx, id, expr_arena)?;
+            if made {
+                keep(ctx, |out| alloc_concat_temp(ctx, out), &mut code)?;
+            }
+            return Ok(code);
+        }
+    }
+    if fixed_length(ctx, id).is_some() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    if let (true, Some(off)) = (place && source == Some(ty), arg_var_offset(ctx, id)) {
+        let mut code = Code::new();
+        emit_sized_value_load(static_var_size(ty), off, &mut code);
+        return Ok(code);
+    }
+    let tag = conversion_tag(ty);
+    if is_made_elsewhere(ctx, id, expr_arena) {
+        let (arena, root) = number_from_made(ctx, id, ty, expr_arena)?;
+        let mut emitter = Emitter::new(&arena);
+        let on_stack = emitter.emit_expr(root, 2) & 1 == 0;
+        let mut code = emitter.into_code();
+        if !on_stack {
+            match ty {
+                VbaType::Single => code.push(0x37),
+                VbaType::Double | VbaType::Date => code.push(0x39),
+                _ => {}
+            }
+        }
+        return Ok(code);
+    }
+    emit_coerced_expr_bytes(ctx, id, tag, Some(ty), expr_arena)
+}
+
+/// Whether `id` is made in a temporary before a number can be had from it.
+fn is_made_elsewhere(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    is_computed_string(ctx, id, expr_arena)
+        || is_computed_variant(ctx, id, expr_arena)
+        || class_string_read(ctx, id, expr_arena).is_some()
+}
+
+/// The number of type `ty` had from such a value.
+fn number_from_made(
+    ctx: &LowerCtx,
+    id: NodeId,
+    ty: &VbaType,
+    expr_arena: &ExprArena,
+) -> Result<(NodeArena, NodeRef), LowerErrorKind> {
+    if is_computed_variant(ctx, id, expr_arena) {
+        let tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+        number_from_variant(ctx, id, expr_arena, tag)
+    } else {
+        number_from_string(ctx, id, ty, expr_arena)
+    }
+}
+
+/// Run `make` to keep the string on the stack in a temporary, which the
+/// statement releases. A statement that releases nothing is refused.
+fn keep(
+    ctx: &LowerCtx,
+    make: impl FnOnce(&mut Code) -> i16,
+    code: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let temp = make(code);
+    release(ctx, vec![temp]);
+    Ok(())
+}
+
+/// Push the `String` a value argument is, and say whether it was made here, so
+/// that no variable or constant holds it.
+fn string_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<(Code, bool), LowerErrorKind> {
+    let mut code = Code::new();
+    if is_computed_string(ctx, id, expr_arena) {
+        if ctx.statement_releases.borrow().is_none() {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        release(ctx, emit_computed_string(ctx, id, expr_arena, &mut code)?);
+        return Ok((code, true));
+    }
+    if let Some(read) = class_string_read(ctx, id, expr_arena) {
+        // The temporary the field is read into is what gets released.
+        if ctx.statement_releases.borrow().is_none() {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        let temp = emit_class_string_read(ctx, read, &mut code)?;
+        release(ctx, vec![temp]);
+        return Ok((code, false));
+    }
+    if converted_number(ctx, id, expr_arena) {
+        let (value, _) = lower_converted(ctx, id, expr_arena, conversion_tag(&VbaType::String), 2)?;
+        return Ok((value, true));
+    }
+    if !is_held_string(ctx, id, expr_arena) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    Ok((lower_expr_to_bytes(ctx, id, expr_arena)?, false))
+}
+
+/// Whether `id` is a `String` that a constant or a variable holds.
+pub(super) fn is_held_string(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let held = matches!(expr_arena.get(id), ExprNode::Literal { .. })
+        || is_constant_name(ctx, id)
+        || is_variable(ctx, id, expr_arena)
+        || is_array_element(ctx, id, expr_arena);
+    held && ctx.module.types.get(&id.0) == Some(&VbaType::String)
+        && fixed_length(ctx, id).is_none()
+}
+
+/// A string value passed `ByRef`: a made string is moved into the temporary, one
+/// held elsewhere is copied into it, and the temporary's address is pushed.
+fn string_by_ref(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    // A class's string is already in a temporary of its own.
+    if class_string_read(ctx, id, expr_arena).is_some() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let (mut code, made) = string_value(ctx, id, expr_arena)?;
+    keep(
+        ctx,
+        |out| {
+            let temp = ctx.take_temp(5, true);
+            if made {
+                out.extend_from_slice(&[0xfd, 0xc7]);
+            } else {
+                out.push(0x43);
+            }
+            out.extend_from_slice(&temp.to_le_bytes());
+            if !made {
+                out.push(0x04);
+                out.extend_from_slice(&temp.to_le_bytes());
+            }
+            temp
+        },
+        &mut code,
+    )?;
+    Ok(code)
+}
+
+/// The value of a computed string converted to a number of type `ty`. The
+/// string is kept in a temporary while it is converted.
+fn number_from_string(
+    ctx: &LowerCtx,
+    id: NodeId,
+    ty: &VbaType,
+    expr_arena: &ExprArena,
+) -> Result<(NodeArena, NodeRef), LowerErrorKind> {
+    let tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+    let (mut code, made) = string_value(ctx, id, expr_arena)?;
+    if made {
+        keep(ctx, |out| alloc_concat_temp(ctx, out), &mut code)?;
+    }
+    let mut arena = NodeArena::new();
+    let string = string_bytes(&code, &mut arena);
+    let root = coerce_assign_value(ctx, id, string, tag, &mut arena)?;
+    Ok((arena, root))
+}
+
+/// A number, date or `Boolean` passed `ByRef`: the value is stored in a
+/// temporary of the parameter's type and the temporary's address is pushed.
+fn number_by_ref(
+    ctx: &LowerCtx,
+    id: NodeId,
+    ty: &VbaType,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    // The store instruction and the kind of temporary.
+    let (store, kind) = match ty {
+        VbaType::Byte => (0x2c2, 1),
+        VbaType::Boolean | VbaType::Integer => (0x2c3, 1),
+        VbaType::Long | VbaType::Single => (0x2c4, 2),
+        VbaType::Double | VbaType::Date | VbaType::Currency => (0x2c5, 4),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
+    };
+    let made = is_made_elsewhere(ctx, id, expr_arena);
+    if !made && ctx.module.types.get(&id.0) == Some(&VbaType::Object) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let (arena, root) = if made {
+        number_from_made(ctx, id, ty, expr_arena)?
+    } else {
+        let mut arena = NodeArena::new();
+        let mut root = lower_expr(ctx, id, expr_arena, &mut arena)?;
+        if let Some(tag) = conversion_tag(ty) {
+            root = coerce_assign_value(ctx, id, root, tag, &mut arena)?;
+        }
+        (arena, root)
+    };
+    let temp = ctx.take_temp(kind, false);
+    let mut emitter = Emitter::new(&arena);
+    let on_fpu = emitter.emit_expr(root, 2) & 1 != 0;
+    // A floating value still on the FPU has a store of its own.
+    let fpu = on_fpu && matches!(ty, VbaType::Single | VbaType::Double | VbaType::Date);
+    emitter.emit_opcode_with_operand(store + if fpu { 4 } else { 0 }, temp as u16);
+    Ok(emitter.into_code())
+}

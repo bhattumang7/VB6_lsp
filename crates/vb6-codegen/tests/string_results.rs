@@ -4,7 +4,6 @@
 mod common;
 
 use common::lower;
-use vb6_codegen::LowerErrorKind;
 
 fn source(body: &str) -> String {
     format!(
@@ -35,9 +34,10 @@ fn a_returned_string_is_copied_into_an_element_from_a_temporary() {
     check("b(1) = G() & s", "0b 00 00 00 00 23 54 ff 6c 78 ff 2a 23 50 ff f5 01 00 00 00 04 60 ff 3b 32 04 00 54 ff 50 ff 14");
 }
 
+/// The temporary of a `ByRef` value argument is taken ahead of the one keeping
+/// the returned string.
 #[test]
-fn a_call_whose_argument_needs_a_temporary_is_refused() {
-    for body in ["s = H(1) & s", "b(1) = H(1)"] {
-        assert_eq!(lower(&source(body)).result.err(), Some(LowerErrorKind::UnsupportedNode), "{body}");
-    }
+fn a_call_whose_argument_needs_a_temporary_returns_a_string() {
+    check("s = H(1) & s", "f5 01 00 00 00 59 54 ff 0b 00 00 04 00 23 50 ff 6c 78 ff 2a 31 78 ff 2f 50 ff 14");
+    check("b(1) = H(1)", "f5 01 00 00 00 59 54 ff 0b 00 00 04 00 23 50 ff f5 01 00 00 00 04 60 ff 3b 2f 50 ff 14");
 }

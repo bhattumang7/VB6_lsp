@@ -1,7 +1,7 @@
 use vb6_sema::sema::operator_types;
 use crate::constants::{Code, Constant};
 use super::*;
-use super::condition::releasing;
+use super::condition::{release_all, releasing};
 use super::decl::*;
 use super::expr::*;
 use super::coerce::{conversion_tag, convert};
@@ -86,6 +86,10 @@ pub(super) fn lower_assign(
     if ctx.module.types.get(&target_id.0) == Some(&VbaType::Variant)
         && is_string_comparison(ctx, value_id, expr_arena)
     {
+        return releasing(ctx, out, |out| run_assign_handlers(&site, out));
+    }
+    // A call may keep strings for its arguments, released after the store.
+    if string_call(ctx, value_id, expr_arena).is_some() {
         return releasing(ctx, out, |out| run_assign_handlers(&site, out));
     }
     run_assign_handlers(&site, out)
@@ -446,7 +450,10 @@ fn assign_dollar_call(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
     }
     let free = emit_runtime_dollar_call(ctx, site.value_id, site.expr_arena, out)?;
     target.emit_store(ctx, 9, out);
-    if !free.is_empty() {
+    if ctx.listed_releases() > 0 {
+        // Strings are released ahead of `Variant`s.
+        release_all(ctx, Releases { strings: Vec::new(), variants: free });
+    } else if !free.is_empty() {
         emit_variant_temp_free(out, &free);
     }
     Ok(true)
@@ -823,13 +830,7 @@ pub(super) fn emit_string_call(
         }
         return Ok(());
     }
-    let temps_before = ctx.temps_taken();
     lower_call(ctx, func, args, true, expr_arena, out)?;
-    // Where the arguments need temporaries of their own, their order in the
-    // frame and their release are not implemented.
-    if ctx.temps_taken() > temps_before {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
     Ok(())
 }
 

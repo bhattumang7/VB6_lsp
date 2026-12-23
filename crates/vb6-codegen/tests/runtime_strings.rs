@@ -103,9 +103,6 @@ fn what_is_not_implemented_with_a_runtime_result_is_refused() {
         "v = Chr$(1)",
         "q(1) = Trim$(s)",
         "s = UCase$(v)",
-        "s = UCase$(l)",
-        "s = UCase$(s & t)",
-        "s = Left$(Chr$(1), 1)",
         "l = Asc(Chr$(1))",
         "s = Mid$(t, 2) & s",
     ] {

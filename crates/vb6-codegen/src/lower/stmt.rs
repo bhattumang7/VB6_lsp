@@ -211,11 +211,15 @@ pub(super) fn lower_stmt(
         // (parses to a bare `NameRef`). Passing the node itself as the arg list
         // yields no arguments (it is not an ArgList).
         ExprNode::NameRef { .. } if resolves_to_proc(ctx, node_id) => {
-            lower_call(ctx, node_id, node_id, false, expr_arena, out).map(|_| ())
+            releasing(ctx, out, |out| {
+                lower_call(ctx, node_id, node_id, false, expr_arena, out).map(|_| ())
+            })
         }
         // `Module.Foo` with no arguments.
         ExprNode::MemberAccess { .. } if resolves_to_proc(ctx, node_id) => {
-            lower_call(ctx, node_id, node_id, false, expr_arena, out).map(|_| ())
+            releasing(ctx, out, |out| {
+                lower_call(ctx, node_id, node_id, false, expr_arena, out).map(|_| ())
+            })
         }
         // A class-member `Sub`/`Function` called as a bare statement with NO
         // arguments and no parens: `o.Ping` (result discarded) — the parser
@@ -520,7 +524,34 @@ fn lower_call_stmt(
         return lower_class_method_call(ctx, base, callee_ref, args_ref, ClassCallMode::STATEMENT, expr_arena, out)
             .map(|_| ());
     }
-    lower_call(ctx, callee_ref, args_ref, false, expr_arena, out).map(|_| ())
+    releasing(ctx, out, |out| {
+        lower_call(ctx, callee_ref, args_ref, false, expr_arena, out).map(|_| ())
+    })
+}
+
+/// `o.Method(x)` as a statement passes a copy of `x`, which is not implemented
+/// for a `ByRef` parameter of a class's method.
+fn refuse_bracketed_byref(
+    ctx: &LowerCtx,
+    func: NodeId,
+    args: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<(), LowerErrorKind> {
+    let by_ref = ctx
+        .module
+        .class_member_slots
+        .get(&func.0)
+        .and_then(|member| member.method_params.first())
+        .is_some_and(|&(_, by_val)| !by_val);
+    match expr_arena.get(args) {
+        ExprNode::ArgList { args } if args.len() == 1 && by_ref => {
+            if matches!(expr_arena.get(args[0]), ExprNode::NameRef { .. }) {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// A bare `Call` expression used as a statement: an intra-module `Sub`/
@@ -534,10 +565,14 @@ fn lower_call_expr_stmt(
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
     if resolves_to_proc(ctx, func) {
-        return lower_call(ctx, func, args, false, expr_arena, out).map(|_| ());
+        // Brackets written by the statement itself pass a copy.
+        return releasing(ctx, out, |out| {
+            lower_call_with(ctx, func, args, false, true, expr_arena, out).map(|_| ())
+        });
     }
     match class_member_access_base(ctx, expr_arena, func) {
         Some(base) => {
+            refuse_bracketed_byref(ctx, func, args, expr_arena)?;
             lower_class_method_call(ctx, base, func, args, ClassCallMode::STATEMENT, expr_arena, out).map(|_| ())
         }
         None => Err(LowerErrorKind::UnsupportedNode),

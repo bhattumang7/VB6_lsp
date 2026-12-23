@@ -2,6 +2,7 @@ use crate::constants::{Code, Constant};
 use super::*;
 use super::assign::Slot;
 use super::variant_operators::{is_computed_value, is_plain_value};
+use super::arguments::{build_byval_arg, build_call_arg, is_held_string};
 use super::decl::*;
 use super::expr::*;
 
@@ -19,6 +20,20 @@ pub(super) fn lower_call(
     callee_id: NodeId,
     args_id: NodeId,
     is_value: bool,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<Option<i16>, LowerErrorKind> {
+    lower_call_with(ctx, callee_id, args_id, is_value, false, expr_arena, out)
+}
+
+/// [`lower_call`]; `force_value` passes a copy of the only argument, for the
+/// statement `Foo(x)`.
+pub(super) fn lower_call_with(
+    ctx: &LowerCtx,
+    callee_id: NodeId,
+    args_id: NodeId,
+    is_value: bool,
+    force_value: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<Option<i16>, LowerErrorKind> {
@@ -68,7 +83,7 @@ pub(super) fn lower_call(
     let mut arg_bytes: u16 = 0;
     let mut pushes: Vec<Code> = Vec::with_capacity(args.len());
     for (i, &arg) in args.iter().enumerate() {
-        let (buf, size) = build_call_arg(ctx, proc, i, arg, expr_arena)?;
+        let (buf, size) = build_call_arg(ctx, proc, i, arg, force_value, expr_arena)?;
         arg_bytes += size;
         pushes.push(buf);
     }
@@ -111,7 +126,7 @@ fn emit_call_op(opcode: &[u8], callee: Constant, arg_bytes: u16, out: &mut Code)
 
 /// Lower `expr` through the coercing pipeline (coerced literals, then the
 /// assignment-style conversion to `coerce`) and emit it as call-argument bytes.
-fn emit_coerced_expr_bytes(
+pub(super) fn emit_coerced_expr_bytes(
     ctx: &LowerCtx,
     expr: NodeId,
     coerce: Option<u16>,
@@ -171,68 +186,6 @@ fn lower_call_owned_string_arg(
     out.extend_from_slice(&copy_temp.to_le_bytes());
     emit_variant_temp_free(out, &free);
     Ok(())
-}
-
-/// The push bytes of argument `i` of an intra-module call, and the number of
-/// argument bytes it contributes (a ByRef argument pushes a 4-byte pointer).
-fn build_call_arg(
-    ctx: &LowerCtx,
-    proc: &BoundProc,
-    i: usize,
-    arg: NodeId,
-    expr_arena: &ExprArena,
-) -> Result<(Code, u16), LowerErrorKind> {
-    let param = proc.params.get(i);
-    let by_ref = param.map(|p| !p.flags.by_val).unwrap_or(false);
-    if by_ref {
-        // A variable of another type is passed through a converted copy or
-        // wrapper, as is a fixed-length string: neither is implemented.
-        if param.map(|p| &p.vba_type) != ctx.module.types.get(&arg.0)
-            || super::file_io::fixed_length(ctx, arg).is_some()
-        {
-            return Err(LowerErrorKind::UnsupportedNode);
-        }
-        // ByRef: push the argument variable's address.
-        let off = arg_var_offset(ctx, arg).ok_or(LowerErrorKind::UnsupportedNode)?;
-        let mut buf = Code::new();
-        buf.push(0x04);
-        buf.extend_from_slice(&off.to_le_bytes());
-        return Ok((buf, 4));
-    }
-    let pty = param.map(|p| p.vba_type.clone());
-    // TODO(not implemented): UDT (`UserDefined`) and `Array` ByVal are NOT
-    // a fixed-size value load — a UDT's size depends on its fields, and an
-    // Array is a SAFEARRAY descriptor, neither of which `static_var_size`
-    // models (it falls back to `4`, which is wrong for both). Reject explicitly
-    // here rather than let that fallback produce a wrong `6c <offset>` load.
-    if matches!(pty, Some(VbaType::Variant) | Some(VbaType::UserDefined(_)) | Some(VbaType::Array(_))) {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    let buf = build_byval_call_arg(ctx, arg, pty.as_ref(), expr_arena)?;
-    Ok((buf, pty.as_ref().map(call_arg_bytes).unwrap_or(4)))
-}
-
-/// ByVal. A same-typed local-variable argument (no conversion) is pushed
-/// with a *size-based* value load (load N bytes), not the type-specific
-/// load: 1→0xfc 0xe0, 2→0x6b, 4→0x6c, 8→0x6d. An argument needing a
-/// conversion is loaded as its own type and converted (the store-style
-/// coercion). A Variant ByVal argument needs the variant-copy path.
-fn build_byval_call_arg(
-    ctx: &LowerCtx,
-    arg: NodeId,
-    pty: Option<&VbaType>,
-    expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
-    let same_type = matches!(expr_arena.get(arg), ExprNode::NameRef { .. })
-        && pty == ctx.module.types.get(&arg.0);
-    let off = arg_var_offset(ctx, arg);
-    if let (true, Some(off), Some(ty)) = (same_type, off, pty) {
-        let mut buf = Code::new();
-        emit_sized_value_load(static_var_size(ty), off, &mut buf);
-        return Ok(buf);
-    }
-    let coerce = pty.and_then(conversion_tag);
-    emit_coerced_expr_bytes(ctx, arg, coerce, pty, expr_arena)
 }
 
 /// Lower a call to a class member's `Sub`/`Function` through the vtable
@@ -493,6 +446,14 @@ fn validate_class_call_args(
         if matches!(ty, VbaType::Variant) && !is_plain_var_arg(ctx, expr_arena, arg, ty) {
             return Err(LowerErrorKind::UnsupportedNode);
         }
+    }
+    // A `String` parameter takes a string a constant or variable holds; one
+    // made or converted for the call is not implemented.
+    if args.iter().zip(params).any(|(&arg, (ty, _))| {
+        matches!(ty, VbaType::String)
+            && !is_held_string(ctx, unparenthesized(arg, expr_arena), expr_arena)
+    }) {
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     Ok(())
 }
@@ -893,15 +854,19 @@ fn runtime_argument_values(
     for (mode, &arg) in supplied.zip(arg_ids) {
         values.push(match mode {
             RuntimeArg::ByVal(ty) => {
-                // A value that leaves something to release, or a string that
-                // has to be converted or copied, is not implemented.
+                // A string that is made or converted for the call, and a value
+                // made from one, is passed as to a procedure's `ByVal`
+                // parameter.
                 let is_string = *ty == VbaType::String;
                 if is_computed_value(ctx, arg, expr_arena)
                     || (is_string
                         && (ctx.module.types.get(&arg.0) != Some(&VbaType::String)
                             || !is_plain_value(ctx, arg, expr_arena)))
                 {
-                    return Err(LowerErrorKind::UnsupportedNode);
+                    let inner = unparenthesized(arg, expr_arena);
+                    let code = build_byval_arg(ctx, inner, ty, false, inner != arg, expr_arena)?;
+                    values.push(RuntimeValue::ByValue(code));
+                    continue;
                 }
                 let mut a = NodeArena::new();
                 let mut root = lower_expr(ctx, arg, expr_arena, &mut a)?;

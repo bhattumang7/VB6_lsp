@@ -19,6 +19,7 @@ use super::stmt::lower_converted;
 use super::decl::emit_variant_temp_free;
 use super::intrinsics::{emit_runtime_string_call, emit_temp_release_list, lower_call};
 use super::result::ResultKind;
+use super::condition::release_all;
 use super::element::{
     is_array_element, lower_element_reference, lower_variant_element_operand,
 };
@@ -115,7 +116,7 @@ fn variant_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<(N
 
 /// Whether `id` is a `Variant` left in a temporary by the statement: an
 /// operator's result or a function's.
-fn is_computed_variant(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+pub(super) fn is_computed_variant(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     is_variant_operator(ctx, id, expr_arena)
         || variant_call(ctx, id, expr_arena).is_some()
         || runtime_variant_call(ctx, id, expr_arena).is_some()
@@ -501,7 +502,7 @@ fn is_numeric(ty: Option<VbaType>) -> bool {
 }
 
 /// Whether `id` names a variable, not a constant or a procedure.
-fn is_variable(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+pub(super) fn is_variable(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     ctx.is_variable_name(expr_arena, id) && !names_procedure(ctx.module.resolutions.get(&id.0))
 }
 
@@ -729,7 +730,7 @@ fn as_variant(
 
 /// The number a `String` is made of, implicitly or by `CStr`: read or computed
 /// from something read, not a constant.
-fn converted_number(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+pub(super) fn converted_number(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     is_numeric(operand_type(ctx, id, expr_arena))
         && uses_variable(ctx, id, expr_arena)
         && (is_plain_value(ctx, id, expr_arena) || is_number_value(ctx, id, expr_arena))
@@ -959,4 +960,47 @@ fn variant_constant(
         node.w[1] |= TYPED_CONSTANT;
     }
     arena.alloc(node)
+}
+
+/// The number of type `tag` converted from the `Variant` an operator or a call
+/// computes. What it keeps is released by the statement.
+pub(super) fn number_from_variant(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    tag: u16,
+) -> Result<(NodeArena, NodeRef), LowerErrorKind> {
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut arena = NodeArena::new();
+    let mut releases = Releases::default();
+    let value = lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?;
+    releases.variants.extend(value.owned);
+    releases.strings.extend(value.strings);
+    release_all(ctx, releases);
+    let node = NodeArena::node(CONVERSION, tag, value.node.0, u32::from(VARIANT), 0, 0);
+    let node = arena.alloc(node);
+    Ok((arena, node))
+}
+
+/// The address of the `Variant` an operator or a call computes, pushed. What it
+/// keeps is released by the statement.
+pub(super) fn computed_variant_address(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut arena = NodeArena::new();
+    let mut releases = Releases::default();
+    let value = lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?;
+    releases.variants.extend(value.owned);
+    releases.strings.extend(value.strings);
+    release_all(ctx, releases);
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(value.node, 2);
+    Ok(emitter.into_code())
 }

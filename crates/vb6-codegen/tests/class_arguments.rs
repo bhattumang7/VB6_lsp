@@ -17,6 +17,16 @@ fn lower_call(
     ret_type: Option<VbaType>,
     call: &str,
 ) -> Result<Vec<u8>, LowerErrorKind> {
+    lower_method_call((ty, true), type_name, ret_type, call)
+}
+
+/// As [`lower_call`], for a parameter that may be `ByRef`.
+fn lower_method_call(
+    param: (VbaType, bool),
+    type_name: &str,
+    ret_type: Option<VbaType>,
+    call: &str,
+) -> Result<Vec<u8>, LowerErrorKind> {
     let source = format!(
         "Sub S()\nDim c As New Class1\nDim v As {type_name}\n{call}\nEnd Sub\n"
     );
@@ -32,7 +42,7 @@ fn lower_call(
     let method = ClassMemberSlot::Method {
         name: "M".to_string(),
         ret_type,
-        params: vec![(ty, true)],
+        params: vec![param],
     };
     let classes: HashMap<String, ExternalClass> =
         [("class1".to_string(), ExternalClass { members: vec![method] })].into();
@@ -114,4 +124,65 @@ fn a_method_result_of_another_type_is_converted() {
         ))
     );
     assert_eq!(code(VbaType::String, "Long"), Err(LowerErrorKind::UnsupportedType));
+}
+
+/// `c.M(v)` as a statement brackets the argument. A `ByVal` parameter takes it
+/// as it would without brackets; the copy a `ByRef` parameter would take is not
+/// implemented.
+#[test]
+fn a_bracketed_variable_of_a_method_call_statement() {
+    assert_eq!(
+        lower_call(VbaType::Integer, "Integer", None, "c.M(v)"),
+        Ok(call_with(VbaType::Integer, "Integer"))
+    );
+    assert_eq!(
+        lower_method_call((VbaType::Integer, false), "Integer", None, "c.M(v)"),
+        Err(LowerErrorKind::UnsupportedNode)
+    );
+}
+
+/// A string literal or variable goes into a temporary by a copying store for a
+/// `ByRef` parameter; a `ByVal` parameter takes it as it is.
+#[test]
+fn a_held_string_of_a_method_call() {
+    let string = |by_val, call| lower_method_call((VbaType::String, by_val), "String", None, call);
+    assert_eq!(
+        string(false, "c.M \"a\""),
+        Ok(bytes(
+            "1b 00 00 43 70 ff 04 70 ff 04 78 ff 24 01 00 0d 1c 00 02 00 2f 70 ff 14"
+        ))
+    );
+    assert_eq!(
+        string(false, "c.M v"),
+        Ok(bytes("04 74 ff 04 78 ff 24 00 00 0d 1c 00 01 00 14"))
+    );
+    assert_eq!(
+        string(true, "c.M v"),
+        Ok(bytes("6c 74 ff 04 78 ff 24 00 00 0d 1c 00 01 00 14"))
+    );
+    assert_eq!(
+        string(true, "c.M \"a\""),
+        Ok(bytes("1b 00 00 04 78 ff 24 01 00 0d 1c 00 02 00 14"))
+    );
+}
+
+#[test]
+fn a_made_or_converted_string_of_a_method_call_is_refused() {
+    for by_val in [false, true] {
+        for (type_name, call) in [
+            ("Long", "c.M v"),
+            ("Long", "c.M (v)"),
+            ("Variant", "c.M v"),
+            ("String * 4", "c.M v"),
+            ("String", "c.M v & \"a\""),
+            ("Long", "c.M CStr(v)"),
+            ("Long", "c.M 1"),
+        ] {
+            assert_eq!(
+                lower_method_call((VbaType::String, by_val), type_name, None, call),
+                Err(LowerErrorKind::UnsupportedNode),
+                "{by_val} {type_name} {call}"
+            );
+        }
+    }
 }

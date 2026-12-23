@@ -11,7 +11,6 @@ use super::decl::alloc_concat_temp;
 use super::expr::{
     lower_binop, lower_expr, lower_lit, unary_node_opcode, unparenthesized, whole_constant,
 };
-use super::intrinsics::emit_temp_release_list;
 use super::stmt::{lower_converted, negate_comparison};
 use super::variant_operators::{
     emit_computed_string, is_computed_string, is_variant_value,
@@ -155,17 +154,18 @@ pub(super) fn releasing(
     out: &mut Code,
     lower: impl FnOnce(&mut Code) -> Result<(), LowerErrorKind>,
 ) -> Result<(), LowerErrorKind> {
-    let outer = ctx.statement_releases.replace(Some(Vec::new()));
+    let outer = ctx.statement_releases.replace(Some(Releases::default()));
     let owned_before = ctx.owned_temps_taken();
     let lowered = lower(out);
     let temps = ctx.statement_releases.replace(outer).unwrap_or_default();
     lowered?;
     // Where something else is released too, the order of the releases is not
     // implemented.
-    if !temps.is_empty() && ctx.owned_temps_taken() - owned_before != temps.len() {
+    let count = temps.strings.len() + temps.variants.len();
+    if count != 0 && ctx.owned_temps_taken() - owned_before != count {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    emit_temp_release_list(&temps, out);
+    temps.emit(out);
     Ok(())
 }
 
@@ -251,7 +251,15 @@ pub(super) fn string_case_values(
 /// List temporaries for release by the statement, where it releases any.
 pub(super) fn release(ctx: &LowerCtx, temps: Vec<i16>) {
     if let Some(releases) = ctx.statement_releases.borrow_mut().as_mut() {
-        releases.extend(temps);
+        releases.strings.extend(temps);
+    }
+}
+
+/// As [`release`], for temporaries of both kinds.
+pub(super) fn release_all(ctx: &LowerCtx, temps: Releases) {
+    if let Some(releases) = ctx.statement_releases.borrow_mut().as_mut() {
+        releases.strings.extend(temps.strings);
+        releases.variants.extend(temps.variants);
     }
 }
 

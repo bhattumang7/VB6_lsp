@@ -27,6 +27,7 @@ use crate::emit::{Emitter, Storage};
 use crate::module_data::DataBlock;
 use crate::node::{NodeArena, NodeRef};
 
+mod arguments;
 mod assign;
 mod coerce;
 mod condition;
@@ -50,6 +51,7 @@ mod set;
 mod stmt;
 
 use stmt::*;
+use variant_operators::Releases;
 use for_each::{lower_for_each, ForEachParts};
 use coerce::{coerce_assign_value, conversion_tag};
 use result::{exit_code, ResultKind};
@@ -832,7 +834,7 @@ struct LowerCtx<'m> {
     /// Set while lowering a condition or an assignment of a number: the
     /// temporaries of the strings its operators are given, released once it
     /// has its value.
-    statement_releases: RefCell<Option<Vec<i16>>>,
+    statement_releases: RefCell<Option<Releases>>,
 }
 
 impl<'m> LowerCtx<'m> {
@@ -915,7 +917,7 @@ impl<'m> LowerCtx<'m> {
 
     /// How many temporaries the current statement has listed for release.
     pub(super) fn listed_releases(&self) -> usize {
-        self.statement_releases.borrow().as_ref().map_or(0, Vec::len)
+        self.statement_releases.borrow().as_ref().map_or(0, |r| r.strings.len() + r.variants.len())
     }
 
     /// How many temporaries holding something to release the current
