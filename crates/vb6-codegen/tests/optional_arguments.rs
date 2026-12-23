@@ -270,18 +270,8 @@ fn a_function_takes_named_arguments() {
 #[test]
 fn what_is_not_implemented_is_refused() {
     for (parameter, statement, error) in [
-        // A conversion that would round or overflow.
-        ("a As Single = 0.1", "P", LowerErrorKind::UnsupportedType),
-        ("a As Single = 16777217", "P", LowerErrorKind::UnsupportedType),
-        ("a As Integer = 1.5", "P", LowerErrorKind::UnsupportedType),
-        ("a As Byte = True", "P", LowerErrorKind::UnsupportedType),
-        // A conversion from or to a `String`.
-        ("a As Integer = \"5\"", "P", LowerErrorKind::UnsupportedType),
-        ("a As String = 5", "P", LowerErrorKind::UnsupportedType),
-        // A negated floating-point zero.
+        // The sign of a floating-point zero that was negated is left open.
         ("a As Single = -0#", "P", LowerErrorKind::UnsupportedType),
-        // A default that is an operation.
-        ("a As Long = 1 + 2", "P", LowerErrorKind::UnsupportedNode),
         ("a As Object", "P", LowerErrorKind::UnsupportedType),
         // A parameter given both by position and by name.
         ("a As Long, Optional b As Long", "P 1, a:=2", LowerErrorKind::UnsupportedNode),
@@ -296,7 +286,38 @@ fn what_is_not_implemented_is_refused() {
     // A named call that gives a required parameter no argument.
     let procedures = "Sub P(a As Long, Optional b As Long)\nEnd Sub\n";
     assert_eq!(compile_with(procedures, "P b:=1"), Err(LowerErrorKind::UnsupportedNode));
-    // A named constant of another type.
-    let procedures = "Const K = 7\nSub P(Optional a As Double = K)\nEnd Sub\n";
-    assert_eq!(compile_with(procedures, "P"), Err(LowerErrorKind::UnsupportedType));
+}
+
+/// A default is converted to the parameter's type where it is declared: a
+/// number is rounded, halves to even, and `True` is 255 as a `Byte`.
+#[test]
+fn a_default_is_the_value_converted_to_the_parameter_type() {
+    const END: &str = "0a 00 00 04 00 14";
+    for (parameter, expected) in [
+        ("a As Single = 0.1", format!("f9 cd cc cc 3d fd c8 50 ff {END}")),
+        ("a As Single = 16777217", format!("f9 00 00 80 4b fd c8 50 ff {END}")),
+        ("ByVal a As Integer = 1.5", format!("f4 02 {END}")),
+        ("ByVal a As Integer = 2.5", format!("f4 02 {END}")),
+        ("ByVal a As Byte = True", format!("f3 ff 00 {END}")),
+        // A negative `Integer` keeps the two-byte literal.
+        ("ByVal a As Integer = -1", format!("f3 ff ff {END}")),
+        ("ByVal a As Integer = -5", format!("f3 fb ff {END}")),
+        ("ByVal a As Integer = -200", format!("f3 38 ff {END}")),
+        ("ByVal a As Boolean = True", format!("f4 ff {END}")),
+        ("a As Integer = -5", "f3 fb ff 2b 52 ff 0a 00 00 04 00 14".to_string()),
+        ("ByVal a As Long = 1 + 2", format!("f5 03 00 00 00 {END}")),
+    ] {
+        let procedures = format!("Sub P(Optional {parameter})\nEnd Sub\n");
+        check(&procedures, &[("P", &expected)]);
+    }
+    let procedures = "Const K = 7\nSub P(Optional ByVal a As Double = K)\nEnd Sub\n";
+    check(procedures, &[("P", "f6 00 00 00 00 00 00 1c 40 0a 00 00 08 00 14")]);
+}
+
+/// The value of a `Variant`'s default that is an operation is not passed by
+/// compiling the operation.
+#[test]
+fn an_operation_as_the_default_of_a_variant_is_refused() {
+    let procedures = "Sub P(Optional a As Variant = 1 + 2)\nEnd Sub\n";
+    assert_eq!(compile_with(procedures, "P"), Err(LowerErrorKind::UnsupportedNode));
 }

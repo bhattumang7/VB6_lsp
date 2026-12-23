@@ -155,14 +155,77 @@ fn a_library_name_that_is_missing_or_too_long_is_refused() {
     assert!(compiled(&[("Module1", &longest)]).is_ok());
 }
 
+/// Where the records of the imports are, in the order they are made, from the table that lists
+/// the latest first.
+fn import_records(object: &Object, table: std::ops::Range<u32>) -> Vec<u32> {
+    let address = |target: &str| {
+        let offset = target.strip_prefix(".text+0x").expect("a place in the code section");
+        u32::from_str_radix(offset, 16).unwrap()
+    };
+    let mut records: Vec<u32> =
+        pointers(object, table).into_iter().map(|(_, target)| address(target)).collect();
+    records.reverse();
+    records
+}
+
+/// How many times the code section holds each of `codes`.
+fn occurrences(object: &Object, codes: &[Vec<u8>]) -> Vec<usize> {
+    let data = &object.section(".text").data;
+    codes.iter().map(|code| data.windows(code.len()).filter(|part| part == code).count()).collect()
+}
+
 #[test]
-fn a_call_of_a_declared_function_is_refused_by_the_code_generator() {
-    let error = compiled(&[(
-        "Module1",
-        "Declare Sub Beep Lib \"kernel32\" ()\nSub S()\n    Beep\nEnd Sub\n",
-    )])
-    .err();
-    assert!(matches!(error, Some(CompileError::Lower { .. })), "{error:?}");
+fn declares_of_one_import_are_one_constant_that_calls_reach() {
+    let object = compiled(&[
+        ("Module1", "Declare Sub Nap Lib \"kernel32\" Alias \"Sleep\" (ByVal ms As Long)\n"),
+        (
+            "Module2",
+            "Private Declare Sub Sleep Lib \"kernel32\" (ByVal ms As Long)\n\
+             Private Declare Sub Beep Lib \"kernel32\" ()\n\
+             Sub S()\n    Sleep 1\n    Nap 2\n    Beep\nEnd Sub\n\
+             Sub T()\n    Beep\n    Nap 3\nEnd Sub\n",
+        ),
+    ])
+    .unwrap();
+
+    // `Sleep` and `Nap` are constant 0, so `Beep`, the third the code names, is constant 1.
+    let codes = [
+        hex("f5 01 00 00 00 0a 00 00 04 00 3c \
+             f5 02 00 00 00 0a 00 00 04 00 3c \
+             0a 01 00 00 00 3c 14"),
+        hex("0a 01 00 00 00 3c f5 03 00 00 00 0a 00 00 04 00 3c 14"),
+    ];
+    assert_eq!(occurrences(&object, &codes), [1, 1]);
+
+    // Each entry holds the address of the stub within its import's record.
+    let records = import_records(&object, 0x18..0x28);
+    assert_eq!(records.len(), 2);
+    let stubs: Vec<String> =
+        records.iter().map(|record| format!(".text+{:#x}", record + 0x18)).collect();
+    let entries: Vec<(u32, &str)> = relocations(object.section(".text"))
+        .into_iter()
+        .filter(|(_, target)| stubs.iter().any(|stub| stub == target))
+        .collect();
+    let targets: Vec<&str> = entries.iter().map(|&(_, target)| target).collect();
+    assert_eq!(targets, stubs);
+    assert_eq!(entries[1].0, entries[0].0 + 4);
+}
+
+#[test]
+fn a_call_of_a_declare_of_a_module_listed_later_is_refused() {
+    let caller = "Sub S()\n    Beep\nEnd Sub\n";
+    let declaring = "Declare Sub Beep Lib \"kernel32\" ()\n";
+    let refused = Unsupported::ModuleOrder { module: "Module1".to_owned() };
+    assert_eq!(refusal(&[("Module1", caller), ("Module2", declaring)]), refused);
+    // Also when an earlier module has already recorded the same import.
+    let same = "Private Declare Sub Beep Lib \"kernel32\" ()\n";
+    let both = format!("{same}{}", "Sub R()\nEnd Sub\n");
+    let refused = Unsupported::ModuleOrder { module: "Module2".to_owned() };
+    assert_eq!(
+        refusal(&[("Module1", &both), ("Module2", caller), ("Module3", declaring)]),
+        refused
+    );
+    assert!(compiled(&[("Module1", declaring), ("Module2", caller)]).is_ok());
 }
 
 /// Where the stubs of the procedures with code are, in the order their records are made.

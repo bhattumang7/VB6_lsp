@@ -10,14 +10,16 @@ use super::variant_operators::{is_constant_name, missing_by_reference, missing_b
 use super::*;
 use crate::constants::Code;
 use vb6_sema::frontend::ast::{AstLit, UnOpKind};
-use vb6_sema::sema::symbol::{BoundParam, BoundProc};
+use vb6_sema::sema::symbol::{BoundParam, BoundProc, ParamDefault};
 
-/// The push bytes of parameter `i` of `proc`, a procedure of this module, for a
-/// call that omits it, and the number of argument bytes they are.
+/// The push bytes of parameter `i` of `proc` for a call that omits it, and the
+/// number of argument bytes they are. `own` says the procedure is declared in
+/// the module being lowered.
 pub(super) fn omitted_argument(
     ctx: &LowerCtx,
     proc: &BoundProc,
     i: usize,
+    own: bool,
     expr_arena: &ExprArena,
 ) -> Result<(Code, u16), LowerErrorKind> {
     let param = &proc.params[i];
@@ -25,18 +27,15 @@ pub(super) fn omitted_argument(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let ty = &param.vba_type;
-    if let Some(default) = default_of(ctx, param, expr_arena)? {
-        // A default of another type is converted to the parameter's when the
-        // procedure is declared; a `Variant` keeps it as written.
-        let source = default_type(ctx, default, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
-        let as_written = *ty == VbaType::Variant
-            || source == *ty
-            || (source == VbaType::Integer && *ty == VbaType::Long);
-        if as_written {
-            return build_call_arg(ctx, proc, i, default, false, expr_arena);
+    match &param.default {
+        None => {}
+        // A default is written and its value is not known.
+        Some(ParamDefault::Unevaluated) => return Err(LowerErrorKind::UnsupportedNode),
+        // `Nothing` for an object is not implemented.
+        Some(ParamDefault::Nothing) => return Err(LowerErrorKind::UnsupportedType),
+        Some(ParamDefault::Value { vba_type, value }) => {
+            return default_argument(ctx, proc, i, vba_type, value, own, expr_arena)
         }
-        let value = converted_default(default, ty, expr_arena)?;
-        return constant_argument(ctx, &value, ty, param.flags.by_val);
     }
     let by_val = param.flags.by_val;
     let code = match ty {
@@ -74,69 +73,81 @@ fn constant_argument(
     by_val: bool,
 ) -> Result<(Code, u16), LowerErrorKind> {
     let mut arena = NodeArena::new();
-    let root = typed_constant(value, ty, &mut arena)?;
+    let mut root = typed_constant(value, ty, &mut arena)?;
+    // The stored word of an `Integer` default is not sign-extended, so a
+    // negative one takes the two-byte literal.
+    if *ty == VbaType::Integer {
+        let word = arena.get(root).w[4] & 0xffff;
+        root = arena.alloc(NodeArena::node(1, 6, word, 0, 0, 0));
+    }
     Ok(match by_val {
         true => (push_value(&arena, root, Some(ty)), call_arg_bytes(ty)),
         false => (store_number_by_ref(ctx, ty, &arena, root)?, 4),
     })
 }
 
-/// The number to convert to `ty` for a default written as a number of another
-/// type. A conversion that would have to round, and one from or to a `String`,
-/// is not implemented.
-fn converted_default(
-    id: NodeId,
-    ty: &VbaType,
+/// What passes the default `value`, of type `source`, to parameter `i`.
+fn default_argument(
+    ctx: &LowerCtx,
+    proc: &BoundProc,
+    i: usize,
+    source: &VbaType,
+    value: &AstLit,
+    own: bool,
     expr_arena: &ExprArena,
-) -> Result<AstLit, LowerErrorKind> {
-    /// The largest magnitude up to which every whole number is a `Double`.
-    const EXACT: u64 = 1 << 53;
-    let (literal, negated) = match expr_arena.get(id) {
-        ExprNode::Literal { lit } => (lit, false),
-        ExprNode::UnOp { op: UnOpKind::Neg, operand } => match expr_arena.get(*operand) {
-            ExprNode::Literal { lit } => (lit, true),
-            _ => return Err(LowerErrorKind::UnsupportedType),
-        },
-        // The value of a named constant of another type.
-        _ => return Err(LowerErrorKind::UnsupportedType),
-    };
-    let sign = if negated { -1.0 } else { 1.0 };
-    let number = match *literal {
-        AstLit::Int(v) | AstLit::Long(v) => {
-            // Whole numbers have no negative zero.
-            let v = i64::from(v);
-            (if negated { -v } else { v }) as f64
-        }
-        AstLit::Bool(v) => {
-            if v {
-                -1.0
-            } else {
-                0.0
+) -> Result<(Code, u16), LowerErrorKind> {
+    let param = &proc.params[i];
+    let by_val = param.flags.by_val;
+    let ty = match &param.vba_type {
+        // A `Variant` holds the value in its own type, as written. The written
+        // expression of another module cannot be read here.
+        VbaType::Variant if own => {
+            let written = written_default(ctx, param, expr_arena)?;
+            // An operation is passed as its value, which is not the code the
+            // operation itself compiles to.
+            if written_type(ctx, written, expr_arena).as_ref() != Some(source) {
+                return Err(LowerErrorKind::UnsupportedNode);
             }
+            return build_call_arg(ctx, proc, i, written, false, expr_arena);
         }
-        AstLit::Single(v) => sign * f64::from(v),
-        AstLit::Double(v) | AstLit::Date(v) => sign * v,
-        AstLit::Currency(v) if v.unsigned_abs() < EXACT => sign * v as f64 / 10_000.0,
-        AstLit::Currency(_) | AstLit::Str(_) | AstLit::Empty | AstLit::Null => {
-            return Err(LowerErrorKind::UnsupportedType)
-        }
+        VbaType::Variant => return Err(LowerErrorKind::UnsupportedType),
+        // An omitted object is `Nothing`, which is not implemented.
+        VbaType::Object => return Err(LowerErrorKind::UnsupportedType),
+        // Only an `Enum` has a value among the named types.
+        VbaType::UserDefined(_) => source,
+        declared => declared,
     };
-    // The sign of a zero that was negated as a floating-point number is left open.
-    if number == 0.0 && number.is_sign_negative() {
-        return Err(LowerErrorKind::UnsupportedType);
+    // The sign of a floating-point zero that was negated is left open.
+    if let AstLit::Single(v) = *value {
+        if v == 0.0 && v.is_sign_negative() {
+            return Err(LowerErrorKind::UnsupportedType);
+        }
     }
-    if *ty == VbaType::Single && f64::from(number as f32) != number {
-        return Err(LowerErrorKind::UnsupportedType);
+    if let AstLit::Double(v) | AstLit::Date(v) = *value {
+        if v == 0.0 && v.is_sign_negative() {
+            return Err(LowerErrorKind::UnsupportedType);
+        }
     }
-    Ok(AstLit::Double(number))
+    if *ty != VbaType::String {
+        return constant_argument(ctx, value, ty, by_val);
+    }
+    let mut arena = NodeArena::new();
+    let root = typed_constant(value, ty, &mut arena)?;
+    let code = push_value(&arena, root, Some(ty));
+    let code = match by_val {
+        true => code,
+        false => hold_string(ctx, code, false)?,
+    };
+    Ok((code, 4))
 }
 
-/// The default-value expression the declaration of `param` gives, if any.
-fn default_of(
+/// The default-value expression the declaration of `param`, a parameter of this
+/// module, is written with.
+fn written_default(
     ctx: &LowerCtx,
     param: &BoundParam,
     expr_arena: &ExprArena,
-) -> Result<Option<NodeId>, LowerErrorKind> {
+) -> Result<NodeId, LowerErrorKind> {
     (0..expr_arena.len() as u32)
         .map(NodeId)
         .find_map(|id| match expr_arena.get(id) {
@@ -147,12 +158,13 @@ fn default_of(
             }
             _ => None,
         })
+        .flatten()
         .ok_or(LowerErrorKind::UnsupportedNode)
 }
 
 /// The type of a default written as a literal, a negated number or the name of
 /// a constant.
-fn default_type(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<VbaType> {
+fn written_type(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<VbaType> {
     let literal_type = |literal: &AstLit| match literal {
         AstLit::Int(_) => VbaType::Integer,
         AstLit::Long(_) => VbaType::Long,

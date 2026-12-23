@@ -22,6 +22,11 @@ pub enum Constant {
     /// A procedure of another standard module that is called, by the module's
     /// index in the project and the procedure's index in that module.
     ModuleProcedure { module: usize, proc_idx: usize },
+    /// A `Declare`d DLL procedure that is called, by its index among the
+    /// procedures of the module declaring it; `module` is `None` for the module
+    /// being lowered. Declarations of the same import are one entry of the
+    /// constant table, which the consumer of the constants has to merge.
+    Declare { module: Option<usize>, proc_idx: usize },
     /// A variable of another standard module, by the module's index in the
     /// project and the variable's index in that module.
     ModuleVariable { module: usize, var_idx: usize },

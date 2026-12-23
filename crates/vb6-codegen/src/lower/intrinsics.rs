@@ -83,21 +83,31 @@ fn lower_project_call(
         .ok_or(LowerErrorKind::UnsupportedNode)?;
     // A `Declare`d external DLL function is collected with the module's
     // procedures, but its calling convention differs and is not implemented.
-    // `body == u32::MAX` is the "no body" marker of a Declare.
-    if proc.body == u32::MAX || proc.params.iter().any(|p| p.flags.param_array) {
+    // `body == u32::MAX` says there is no body, as for a `Declare`.
+    let declared = proc.import.is_some();
+    if (!declared && proc.body == u32::MAX) || proc.params.iter().any(|p| p.flags.param_array) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    // The defaults and parameter names of another module's procedure cannot be
-    // read here.
-    let defaults_readable = matches!(callee, Constant::Procedure(_));
+    // The parameter names of another module's procedure cannot be read here.
+    let own_declaration = matches!(callee, Constant::Procedure(_));
+    let callee = match callee {
+        Constant::Procedure(proc_idx) if declared => Constant::Declare { module: None, proc_idx },
+        Constant::ModuleProcedure { module, proc_idx } if declared => {
+            Constant::Declare { module: Some(module), proc_idx }
+        }
+        other => other,
+    };
     let written = written_arguments(
         proc,
         &call_arg_list(expr_arena, args_id),
-        defaults_readable,
+        own_declaration,
         expr_arena,
     )?;
     let args: Vec<NodeId> = written.iter().map(|&(_, a)| a).collect();
     let result = ResultKind::of(ctx.module, proc)?;
+    if declared {
+        check_declared_call(proc, result, is_value)?;
+    }
     // Of a class's own procedures, calls of a `Sub` and of a `Function` or
     // `Property Get` are implemented. A property read is never discarded.
     let own = ctx.class.is_some() && matches!(callee, Constant::Procedure(_));
@@ -150,8 +160,7 @@ fn lower_project_call(
         let supplied = arg.filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg));
         let (buf, size) = match supplied {
             Some(arg) => build_call_arg(ctx, proc, i, arg, force_value, expr_arena)?,
-            None if defaults_readable => omitted_argument(ctx, proc, i, expr_arena)?,
-            None => return Err(LowerErrorKind::UnsupportedNode),
+            None => omitted_argument(ctx, proc, i, own_declaration, expr_arena)?,
         };
         arg_bytes += size;
         pushes[i] = Some(buf);
@@ -182,6 +191,10 @@ fn lower_project_call(
         .filter(|_| is_value)
         .map_or(&[0x0a][..], ResultKind::call_opcode);
     emit_call_op(ctx, opcode, callee, arg_bytes, out)?;
+    if declared {
+        finish_declared_call(ctx, proc, result.filter(|_| is_value), out)?;
+        return Ok(None);
+    }
     match result_temp {
         Some(temp) if result == Some(ResultKind::Variant) && !is_value => {
             emit_variant_temp_free(out, &[temp]);
@@ -195,6 +208,62 @@ fn lower_project_call(
         }
         _ => Ok(result_temp),
     }
+}
+
+/// Which calls of a `Declare`d procedure are implemented: `ByVal` numbers as
+/// arguments, and as a result an `Integer`, `Boolean` or `Long` that is used,
+/// or one of those or a `Byte` that is discarded.
+fn check_declared_call(
+    proc: &BoundProc,
+    result: Option<ResultKind>,
+    is_value: bool,
+) -> Result<(), LowerErrorKind> {
+    let number = |ty: &VbaType| {
+        matches!(
+            ty,
+            VbaType::Byte
+                | VbaType::Boolean
+                | VbaType::Integer
+                | VbaType::Long
+                | VbaType::Single
+                | VbaType::Double
+                | VbaType::Date
+                | VbaType::Currency
+        )
+    };
+    // TODO(not implemented): `String`, `As Any`, `Variant`, record, object and
+    // array parameters. A `ByRef` parameter may be given `ByVal` at the call,
+    // which the expression tree does not record, so none is accepted.
+    if proc.params.iter().any(|p| !p.flags.by_val || p.flags.is_array || !number(&p.vba_type)) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    // TODO(not implemented): the other result types.
+    match result {
+        None | Some(ResultKind::Word | ResultKind::Long) => Ok(()),
+        Some(ResultKind::Byte) if !is_value => Ok(()),
+        _ => Err(LowerErrorKind::UnsupportedNode),
+    }
+}
+
+/// What follows the call of a `Declare`d procedure: the error code of the DLL
+/// is kept for `Err.LastDllError`. A result that is used is stored first and
+/// read back afterwards.
+fn finish_declared_call(
+    ctx: &LowerCtx,
+    proc: &BoundProc,
+    result: Option<ResultKind>,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    const KEEP_LAST_DLL_ERROR: u8 = 0x3c;
+    let Some(_) = result else {
+        out.push(KEEP_LAST_DLL_ERROR);
+        return Ok(());
+    };
+    let type_ctx = crate::bridge::type_ctx(&proc.ret_type).ok_or(LowerErrorKind::UnsupportedType)?;
+    let temp = ctx.take_temp(type_ctx, true);
+    Slot::Frame(temp).emit_store(ctx, type_ctx, out);
+    out.push(KEEP_LAST_DLL_ERROR);
+    class::emit_result_read(&proc.ret_type, temp, out)
 }
 
 /// Each written argument with the parameter it is for, in the order written: by

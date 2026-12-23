@@ -465,12 +465,14 @@ fn a_procedure_of_a_module_that_is_not_standard_is_not_called_directly() {
 }
 
 #[test]
-fn a_declare_of_another_module_is_not_lowered() {
-    let result = lower(
+fn a_declare_of_another_module_is_called_by_its_declaration() {
+    let module = lower(
         "Sub S()\nBeep\nEnd Sub\n",
         "Public Declare Sub Beep Lib \"kernel32\" ()\n",
-    );
-    assert_eq!(result, Err(LowerErrorKind::UnsupportedNode));
+    )
+    .expect("lowers");
+    assert_eq!(module.constants, [Constant::Declare { module: Some(1), proc_idx: 0 }]);
+    assert_eq!(module.procs, [proc(&common::bytes("0a 00 00 00 00 3c 14"), &[(1, 0)])]);
 }
 
 #[test]
@@ -926,11 +928,77 @@ fn a_property_of_another_module_is_not_assigned() {
     assert_eq!(lower(main, other).map(|module| module.procs.len()), Err(LowerErrorKind::UnsupportedNode));
 }
 
+/// The procedures of a call of `Ping`, a `Sub` of the other module with the
+/// parameter list `parameters`, written as `call`.
+fn ping(parameters: &str, call: &str) -> Result<Vec<ProcCode>, LowerErrorKind> {
+    let main = format!("Sub S()\n{call}\nEnd Sub\n");
+    let other = format!("Public Enum E\neOne = 3\nEnd Enum\nPublic Sub Ping({parameters})\nEnd Sub\n");
+    lower(&main, &other).map(|module| module.procs)
+}
+
 #[test]
-fn an_argument_left_out_of_a_call_of_another_module_is_refused() {
-    let result = lower(
-        "Sub S()\nPing\nEnd Sub\n",
-        "Public Sub Ping(Optional ByVal a As Long)\nEnd Sub\n",
+fn an_omitted_argument_of_another_module_is_zero_or_empty_of_its_type() {
+    for (parameter, expected) in [
+        ("ByVal a As Long", "f5 00 00 00 00 0a 00 00 04 00 14"),
+        ("ByVal a As Integer", "f4 00 0a 00 00 04 00 14"),
+        ("ByVal a As String", "f5 00 00 00 00 0a 00 00 04 00 14"),
+        ("ByVal a As Variant", "27 6c ff 25 0a 00 00 10 00 14"),
+    ] {
+        let procs = ping(&format!("Optional {parameter}"), "Ping");
+        assert_eq!(procs, Ok(vec![proc(&common::bytes(expected), &[(common::bytes(expected).len() as u32 - 5, 0)])]), "{parameter}");
+    }
+}
+
+#[test]
+fn an_omitted_argument_of_another_module_takes_the_declared_default() {
+    let cases = [
+        ("a As Integer = 5", "5"),
+        ("ByVal a As Long = -5", "-5"),
+        ("a As Long = 1 + 4", "5"),
+        ("ByVal a As Double = 1.5", "1.5"),
+        ("a As Double = 1.5", "1.5"),
+        ("ByVal a As Boolean = 1", "True"),
+        ("ByVal a As String = \"x\"", "\"x\""),
+        ("a As String = \"x\"", "\"x\""),
+        ("ByVal a As E = eOne", "3&"),
+    ];
+    for (parameter, argument) in cases {
+        let parameters = format!("Optional {parameter}");
+        let omitted = ping(&parameters, "Ping");
+        assert!(omitted.is_ok(), "{parameter}: {omitted:?}");
+        // An `Enum` parameter takes the written number as the `Long` it is.
+        let written = match parameter.contains(" E =") {
+            true => ping("Optional ByVal a As Long", &format!("Ping {argument}")),
+            false => ping(&parameters, &format!("Ping {argument}")),
+        };
+        assert_eq!(omitted, written, "{parameter}");
+    }
+    // A default of another type is a constant of the parameter's type.
+    for (parameter, expected, operand) in [
+        ("ByVal a As Byte = 5", "f4 05 0a 00 00 04 00 14", 3),
+        ("ByVal a As Integer = 7&", "f4 07 0a 00 00 04 00 14", 3),
+    ] {
+        assert_eq!(
+            ping(&format!("Optional {parameter}"), "Ping"),
+            Ok(vec![proc(&common::bytes(expected), &[(operand, 0)])]),
+            "{parameter}"
+        );
+    }
+    assert_eq!(
+        ping("Optional ByVal a As Long = 5, Optional ByVal b As Long = 6", "Ping , 7"),
+        Ok(vec![proc(&common::bytes("f5 07 00 00 00 f5 05 00 00 00 0a 00 00 08 00 14"), &[(11, 0)])])
     );
-    assert_eq!(result.map(|module| module.procs), Err(LowerErrorKind::UnsupportedNode));
+}
+
+#[test]
+fn a_default_of_another_module_that_cannot_be_passed_is_refused() {
+    for (parameter, error) in [
+        // The expression of a `Variant`'s default cannot be read here.
+        ("a As Variant = 5", LowerErrorKind::UnsupportedType),
+        // Not worked out where it is declared.
+        ("a As Long = Unknown", LowerErrorKind::UnsupportedNode),
+        ("a As Object = Nothing", LowerErrorKind::UnsupportedType),
+    ] {
+        assert_eq!(ping(&format!("Optional {parameter}"), "Ping"), Err(error), "{parameter}");
+    }
 }

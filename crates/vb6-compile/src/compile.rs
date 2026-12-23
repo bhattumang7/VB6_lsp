@@ -215,6 +215,8 @@ struct Shared {
     literals: StringLiterals,
     data: ModuleDataRecords,
     declares: DeclareRecords,
+    /// The record of each `Declare`, by its module and its index among the procedures there.
+    declared: HashMap<(usize, usize), Ref>,
 }
 
 /// Whether an expression outside the procedure bodies of module `index` names something a
@@ -355,6 +357,7 @@ pub fn compile_project_with_classes(
         literals: StringLiterals::new(first),
         data: ModuleDataRecords::new(first),
         declares: DeclareRecords::new(first),
+        declared: HashMap::new(),
     };
 
     let standard: Vec<Option<&BoundModule>> = bound.iter().map(Some).collect();
@@ -646,8 +649,14 @@ fn compile_module(
     };
     // A `Declare` has its records whether or not anything calls it.
     for node in declarations(source.arena, source.top) {
+        let ExprNode::DeclareDecl { name, .. } = *node else {
+            unreachable!("a Declare statement");
+        };
+        let procedure = bound.procs.iter().position(|proc| proc.sym_id == name);
+        let procedure = procedure.expect("a Declare is one of the module's procedures");
         let import = import(source, node, place.code_page)?;
-        shared.declares.intern(&mut shared.arenas, import);
+        let record = shared.declares.intern(&mut shared.arenas, import);
+        shared.declared.insert((index, procedure), record);
     }
     // A class's public variables are described before its data entries are recorded. Their
     // names are converted first, so that a name that cannot be leaves no records.
@@ -676,10 +685,10 @@ fn compile_module(
     }
     // What the module declares has its records ahead of what its procedures' code refers to.
     let interface = class.as_ref().map(|(facts, _)| facts.interface);
-    enter_constants(&mut constants, shared, source, modules, own, interface)?;
+    let codes = enter_constants(&mut constants, shared, source, modules, index, interface)?;
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
-    let procedures = procedures(source, bound, code, place, &mut kinds)?
+    let procedures = procedures(source, bound, code, codes, place, &mut kinds)?
         .into_iter()
         .enumerate()
         .map(|(index, mut procedure)| {
@@ -817,15 +826,18 @@ fn compile_module(
     Ok((entry, ModuleOutput { arena, second_arena: private, procedures: outputs }))
 }
 
-/// Enters each of the code's operands in the module's constant table.
+/// Enters each of the code's operands in the module's constant table, and gives the code of
+/// each procedure with its operands numbered by that table: operands the code tells apart,
+/// as two `Declare`s of one import, can name one entry.
 fn enter_constants(
     table: &mut ConstantTable,
     shared: &mut Shared,
     source: &ModuleSource,
     modules: &[Laid],
-    own: &Laid,
+    index: usize,
     interface: Option<Ref>,
-) -> Result<(), CompileError> {
+) -> Result<Vec<Vec<u8>>, CompileError> {
+    let own = &modules[index];
     let code = &own.code;
     let mut entries = Vec::with_capacity(code.constants.len());
     for constant in &code.constants {
@@ -842,6 +854,14 @@ fn enter_constants(
                 let variable = variable.expect("a variable that is named is laid out");
                 ConstantEntry::Storage(other.storage + u32::from(variable.offset))
             }
+            // A module listed later has not had its `Declare`s recorded: the order the
+            // records then take is not implemented.
+            Operand::Declare { module, proc_idx } => {
+                let declaring = module.unwrap_or(index);
+                let record = shared.declared.get(&(declaring, *proc_idx));
+                let module = || source.name.to_owned();
+                (*record.ok_or_else(|| Unsupported::ModuleOrder { module: module() })?).into()
+            }
             // A class names its own procedures by its default interface.
             Operand::OwnInterface if interface.is_some() => {
                 interface.expect("checked by the guard").into()
@@ -854,11 +874,16 @@ fn enter_constants(
         });
     }
     // Every use is entered, in code order: the table's capacity depends on the uses.
-    for used in code.procs.iter().flat_map(|procedure: &Lowered| &procedure.constants) {
-        let index = table.intern(entries[usize::from(used.index)]);
-        assert_eq!(index, used.index, "operands are numbered in order of first use");
-    }
-    Ok(())
+    let numbered = |procedure: &Lowered| {
+        let mut bytes = procedure.code.clone();
+        for used in &procedure.constants {
+            let entry = table.intern(entries[usize::from(used.index)]);
+            let at = used.offset as usize;
+            bytes[at..at + 2].copy_from_slice(&entry.to_le_bytes());
+        }
+        bytes
+    };
+    Ok(code.procs.iter().map(numbered).collect())
 }
 
 pub(crate) fn kind(proc: &BoundProc) -> ProcedureKind {
@@ -875,19 +900,20 @@ fn procedures(
     source: &ModuleSource,
     bound: &BoundModule,
     code: &ModuleCode,
+    codes: Vec<Vec<u8>>,
     place: &Place,
     kinds: &mut Kinds,
 ) -> Result<Vec<Procedure>, CompileError> {
-    let procs = bound.procs.iter().zip(&code.procs).zip(&code.frames);
+    let procs = bound.procs.iter().zip(codes).zip(&code.frames);
     procs
         .enumerate()
-        .filter_map(|(index, ((_, lowered), frame))| match frame {
-            ProcedureFrame::Laid(info) => Some((index, lowered, info)),
+        .filter_map(|(index, ((_, bytes), frame))| match frame {
+            ProcedureFrame::Laid(info) => Some((index, bytes, info)),
             ProcedureFrame::External => None,
         })
-        .map(|(index, lowered, info)| {
+        .map(|(index, bytes, info)| {
             Ok(Procedure {
-                code: lowered.code.clone(),
+                code: bytes,
                 parameters_end: info.parameters_end,
                 frame_low: info.frame_low,
                 result: info
