@@ -339,15 +339,39 @@ fn a_computed_string_first_is_released_before_the_copies() {
     )]);
 }
 
+/// What the value of any argument needs is placed before the copies, which are
+/// placed in the order of the parameters.
 #[test]
-fn a_value_needing_temporaries_after_another_argument_took_one_is_refused() {
-    for body in [
-        "Dim s As String, t As String\nTwo s, t & \"x\"",
-        "Dim s As String, t As String\nTwo s & \"x\", t & \"y\"",
-        "Dim s As String, t As String\nM s, Len(t & \"x\")",
-    ] {
-        assert_eq!(string_call(body).err(), Some(LowerErrorKind::UnsupportedNode), "{body}");
-    }
+fn what_the_values_need_is_placed_before_what_the_arguments_are_passed_in() {
+    check_strings(&[
+        (
+            "Dim s As String, t As String\nTwo s, t & \"x\"",
+            "6c 74 ff 1b 00 00 2a 23 6c ff 04 68 ff 34 6c 68 ff 6c 78 ff 04 70 ff 34 6c 70 ff \
+             0a 01 00 08 00 3c 6c 70 ff 04 78 ff fc 58 32 06 00 70 ff 6c ff 68 ff 14",
+            &[(4, 0), (28, 1)],
+        ),
+        (
+            "Dim s As String, t As String\nTwo s & \"x\", t & \"y\"",
+            "6c 74 ff 1b 00 00 2a 23 68 ff 04 64 ff 34 6c 64 ff 6c 78 ff 1b 01 00 2a 23 70 ff \
+             04 6c ff 34 6c 6c ff 0a 02 00 08 00 3c 32 08 00 70 ff 6c ff 68 ff 64 ff 14",
+            &[(4, 0), (21, 1), (35, 2)],
+        ),
+        // The joins inside both values come first.
+        (
+            "Dim s As String, t As String\nTwo s & t & \"x\", t & s & \"y\"",
+            "6c 74 ff 6c 78 ff 2a 23 6c ff 1b 00 00 2a 23 60 ff 04 5c ff 34 6c 5c ff 6c 78 ff \
+             6c 74 ff 2a 23 70 ff 1b 01 00 2a 23 68 ff 04 64 ff 34 6c 64 ff 0a 02 00 08 00 3c \
+             32 0c 00 70 ff 6c ff 68 ff 64 ff 60 ff 5c ff 14",
+            &[(11, 0), (35, 1), (49, 2)],
+        ),
+        // What `Len` needs for the second argument comes before the first's copy.
+        (
+            "Dim s As String, t As String\nM s, Len(t & \"x\")",
+            "6c 74 ff 1b 00 00 2a 23 70 ff 4a 6c 78 ff 04 6c ff 34 6c 6c ff 0a 01 00 08 00 3c \
+             6c 6c ff 04 78 ff fc 58 32 04 00 70 ff 6c ff 14",
+            &[(4, 0), (22, 1)],
+        ),
+    ]);
 }
 
 #[test]

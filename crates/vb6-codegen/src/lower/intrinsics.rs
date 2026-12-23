@@ -7,7 +7,7 @@ use super::set::object_variable;
 use super::omitted::omitted_argument;
 use vb6_sema::sema::symbol::BoundParam;
 use super::arguments::{
-    build_byval_arg, emit_object_temp_store, build_call_arg, byref_place, declared_string_argument, is_declared_string, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
+    start_byval_arg, start_call_arg, makes_no_parts, emit_object_temp_store, byref_place, start_declared_string, Conversion, DeclaredConversion, is_declared_string, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
 };
 use super::decl::*;
 use super::expr::*;
@@ -61,6 +61,14 @@ pub(super) fn lower_own_function_value(
     }
     lower_project_call(ctx, callee_id, args_id, true, false, true, expr_arena, out)?;
     Ok(true)
+}
+
+/// An argument between the making of its value and its conversion.
+enum Pending<'a> {
+    Value(Conversion<'a>),
+    Declared(DeclaredConversion<'a>),
+    /// Not written: made and converted after all that are.
+    Omitted,
 }
 
 /// [`lower_call_with`]; `reads_own` is set by a caller that takes the value of
@@ -149,6 +157,8 @@ fn lower_project_call(
     // order of the parameters: VB6 pushes arguments in reverse order. They are
     // built in the order written, with those not written at all last, which is
     // the order their temporaries are placed in.
+    // Every argument's value is made before any is converted for the call, and
+    // the temporaries are placed in that order.
     let mut arg_bytes: u16 = 0;
     let mut pushes: Vec<Option<Code>> = vec![None; proc.params.len()];
     let unwritten: Vec<usize> = (0..proc.params.len())
@@ -161,16 +171,12 @@ fn lower_project_call(
     // What a `Declare`'s call leaves to be copied back, by parameter.
     let mut copy_backs: Vec<Option<Code>> = vec![None; proc.params.len()];
     let mut last_string = 0;
-    let gives_string = declared
-        && written.iter().any(|&(i, a)| is_declared_string(ctx, proc, i, a, expr_arena));
-    let taken_before_call = ctx.temps_taken();
+    let mut started = Vec::with_capacity(proc.params.len());
     for (i, arg) in in_order {
         let supplied = arg.filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg));
         let taken_before = ctx.temps_taken();
-        // Of the temporaries an argument takes, those its value needs: all but
-        // the one the DLL's copy of a string is kept in.
-        let mut copies = 0;
-        let (buf, size) = match supplied {
+        let mut unsplit = false;
+        let finish = match supplied {
             Some(arg) if declared && is_declared_string(ctx, proc, i, arg, expr_arena) => {
                 // TODO(not implemented): `String` arguments of a `Declare`
                 // written in another order than their parameters.
@@ -178,31 +184,56 @@ fn lower_project_call(
                     return Err(LowerErrorKind::UnsupportedNode);
                 }
                 last_string = i;
-                let string =
-                    declared_string_argument(ctx, proc, i, arg, force_value, expr_arena)?;
-                copy_backs[i] = string.copy_back;
-                copies = 1;
-                (string.push, 4)
+                arg_bytes += 4;
+                Pending::Declared(start_declared_string(
+                    ctx, proc, i, arg, force_value, expr_arena,
+                )?)
             }
             // TODO(not implemented): the default of an omitted `String` of a
             // `Declare`.
             None if declared && proc.params[i].vba_type == VbaType::String => {
                 return Err(LowerErrorKind::UnsupportedNode);
             }
-            Some(arg) => build_call_arg(ctx, proc, i, arg, force_value, expr_arena)?,
-            None => omitted_argument(ctx, proc, i, own_declaration, expr_arena)?,
+            Some(arg) => {
+                let argument = start_call_arg(ctx, proc, i, arg, force_value, expr_arena)?;
+                arg_bytes += argument.size;
+                unsplit = argument.unsplit;
+                Pending::Value(argument.finish)
+            }
+            None => Pending::Omitted,
         };
-        // TODO(not implemented): where temporaries are placed when the value of
-        // an argument of such a call needs some after an earlier argument has
-        // taken one.
-        if gives_string
-            && taken_before > taken_before_call
-            && ctx.temps_taken() > taken_before + copies
-        {
-            return Err(LowerErrorKind::UnsupportedNode);
-        }
-        arg_bytes += size;
-        pushes[i] = Some(buf);
+        started.push((i, finish, unsplit, ctx.temps_taken() - taken_before));
+    }
+    // How many temporaries each argument's value and conversion took.
+    let mut taken = Vec::with_capacity(started.len());
+    for (i, pending, unsplit, of_value) in started {
+        let taken_before = ctx.temps_taken();
+        let code = match pending {
+            Pending::Value(finish) => finish()?,
+            Pending::Declared(finish) => {
+                let string = finish()?;
+                copy_backs[i] = string.copy_back;
+                string.push
+            }
+            Pending::Omitted => {
+                let (code, size) = omitted_argument(ctx, proc, i, own_declaration, expr_arena)?;
+                arg_bytes += size;
+                code
+            }
+        };
+        taken.push((unsplit, of_value, ctx.temps_taken() - taken_before));
+        pushes[i] = Some(code);
+    }
+    // TODO(not implemented): where the temporaries of an argument whose value
+    // and conversion are not told apart go, among those of other arguments.
+    let undecided = taken.iter().enumerate().any(|(at, &(unsplit, of_value, _))| {
+        unsplit
+            && of_value > 0
+            && (taken[..at].iter().any(|&(_, _, converting)| converting > 0)
+                || taken[at + 1..].iter().any(|&(_, making, _)| making > 0))
+    });
+    if undecided {
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     // The temporary is taken after whatever the arguments needed.
     let result_temp = match result {
@@ -533,21 +564,54 @@ pub(super) fn lower_class_method_call(
     let (stage_slot, _buckets, result_slot) =
         bucket_method_call_slots(&plan.params, &needs_staging, result_ctx)?;
 
-    // The temporaries are created in parameter order, the result's last. An
-    // array element passed by address takes one to lock its array with.
-    let mut arg_temps = Vec::with_capacity(plan.args.len());
+    // What the values need is taken first, in parameter order: the computed
+    // values, and the addresses whose indices need temporaries.
+    let taken_before = ctx.temps_taken();
+    let mut values = Vec::with_capacity(plan.args.len());
     let mut places = Vec::with_capacity(plan.args.len());
-    for (&arg, (_, by_val)) in plan.args.iter().zip(&plan.params) {
+    // How many temporaries were taken for addresses that also lock an array.
+    let mut of_locked = 0;
+    for (i, (&arg, (ty, by_val))) in plan.args.iter().zip(&plan.params).enumerate() {
         if *by_val && ctx.module.node_spans.is_by_val(arg) {
             ctx.accept_by_val(arg);
         }
+        let computed = !by_place[i]
+            && !matches!(ty, VbaType::Array(_) | VbaType::Object)
+            && (needs_staging[i] || !is_plain_var_arg(ctx, expr_arena, arg, ty));
+        values.push(
+            computed
+                .then(|| {
+                    let tag = conversion_tag(ty);
+                    emit_coerced_expr_bytes(ctx, arg, tag, None, expr_arena)
+                })
+                .transpose()?,
+        );
+        places.push(if by_place[i] && !makes_no_parts(ctx, arg, expr_arena) {
+            let (before, locks) = (ctx.temps_taken(), ctx.listed_locks());
+            let address = byref_place(ctx, arg, ty, expr_arena)?;
+            if ctx.listed_locks() != locks {
+                of_locked += ctx.temps_taken() - before;
+            }
+            Some(address)
+        } else {
+            None
+        });
     }
+
+    // The temporaries arguments are passed in are then created in parameter
+    // order, the result's last. An array element passed by address takes one
+    // to lock its array with.
+    let mut arg_temps = Vec::with_capacity(plan.args.len());
     for (i, slot) in stage_slot.iter().enumerate() {
         arg_temps.push(slot.map(|(ctx_, _)| ctx.take_temp(ctx_, true)));
-        places.push(match by_place[i] {
-            true => Some(byref_place(ctx, plan.args[i], &plan.params[i].0, expr_arena)?),
-            false => None,
-        });
+        if by_place[i] && places[i].is_none() {
+            places[i] = Some(byref_place(ctx, plan.args[i], &plan.params[i].0, expr_arena)?);
+        }
+    }
+    // TODO(not implemented): where the temporaries of a locked element whose
+    // indices need some go, among those of other arguments.
+    if of_locked > 0 && ctx.temps_taken() - taken_before > of_locked {
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let result_temp = result_slot.map(|(ctx_, _)| {
         let off = ctx.take_temp(ctx_, true);
@@ -568,9 +632,16 @@ pub(super) fn lower_class_method_call(
             needs_staging: needs_staging[i],
             temp: arg_temps[i],
         };
-        match &places[i] {
-            Some(address) => out.append(address),
-            None => push_class_arg(ctx, expr_arena, &arg, &mut releases, out)?,
+        match (&places[i], values[i].take()) {
+            (Some(address), _) => out.append(address),
+            (None, Some(value)) => {
+                out.append(&value);
+                // A `ByVal` value is otherwise pushed as it is.
+                if arg.needs_staging {
+                    emit_arg_stage_store(&arg, &mut releases, out);
+                }
+            }
+            (None, None) => push_class_arg(ctx, expr_arena, &arg, &mut releases, out)?,
         }
     }
 
@@ -812,13 +883,8 @@ fn class_call_result_ctx(plan: &ClassCallPlan, is_value: bool) -> Result<Option<
     Ok(Some(crate::bridge::type_ctx(ty).ok_or(LowerErrorKind::UnsupportedType)?))
 }
 
-/// Push one class-member call argument. Several distinct shapes: a plain-
-/// variable source needing no staging needs no `lower_expr` call; an `Array`
-/// or specific-class `Object` source has dedicated sequences; any other
-/// source computes its value, then stages it when it needs a pool temp (a
-/// non-addressable ByVal-scalar source pushes its value directly, no staging
-/// at all — a ByVal literal costs neither a variable's own offset nor a pool
-/// temp).
+/// Push one class-member call argument that is not a computed scalar value: a
+/// plain variable needing no staging, an array, or an object.
 fn push_class_arg(
     ctx: &LowerCtx,
     expr_arena: &ExprArena,
@@ -836,16 +902,7 @@ fn push_class_arg(
     if matches!(arg.ty, VbaType::Object) {
         return push_object_arg(ctx, expr_arena, arg, releases, out);
     }
-    let coerce = conversion_tag(arg.ty);
-    out.extend(emit_coerced_expr_bytes(ctx, arg.node, coerce, None, expr_arena)?);
-
-    if !arg.needs_staging {
-        // ByVal, non-addressable source, scalar type: push the computed
-        // value directly — no staging.
-        return Ok(());
-    }
-    emit_arg_stage_store(arg, releases, out);
-    Ok(())
+    Err(LowerErrorKind::UnsupportedNode)
 }
 
 /// A plain same-type local-variable argument needing no staging: ByVal loads
@@ -1199,9 +1256,10 @@ fn runtime_argument_values(
     if arg_ids.len() != supplied.clone().count() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let mut values = Vec::with_capacity(arg_ids.len());
+    let mut values: Vec<(Option<Conversion>, Option<RuntimeValue>)> =
+        Vec::with_capacity(arg_ids.len());
     for (mode, &arg) in supplied.zip(arg_ids) {
-        values.push(match mode {
+        let value = match mode {
             RuntimeArg::ByVal(ty) => {
                 // A string that is made or converted for the call, and a value
                 // made from one, is passed as to a procedure's `ByVal`
@@ -1213,8 +1271,9 @@ fn runtime_argument_values(
                             || !is_plain_value(ctx, arg, expr_arena)))
                 {
                     let inner = unparenthesized(arg, expr_arena);
-                    let code = build_byval_arg(ctx, inner, ty, false, inner != arg, expr_arena)?;
-                    values.push(RuntimeValue::ByValue(code));
+                    let finish =
+                        start_byval_arg(ctx, inner, ty, false, inner != arg, expr_arena)?;
+                    values.push((Some(finish), None));
                     continue;
                 }
                 let mut a = NodeArena::new();
@@ -1233,9 +1292,17 @@ fn runtime_argument_values(
                 let vartype = vba_type_to_vartype(ty).ok_or(LowerErrorKind::UnsupportedType)?;
                 RuntimeValue::Variable { offset, vartype }
             }
-        });
+        };
+        values.push((None, Some(value)));
     }
-    Ok(values)
+    values
+        .into_iter()
+        .map(|(conversion, value)| match (conversion, value) {
+            (Some(finish), _) => Ok(RuntimeValue::ByValue(finish()?)),
+            (None, Some(value)) => Ok(value),
+            (None, None) => Err(LowerErrorKind::UnsupportedNode),
+        })
+        .collect()
 }
 
 /// Push the arguments of a runtime call, last first. Returns the number of

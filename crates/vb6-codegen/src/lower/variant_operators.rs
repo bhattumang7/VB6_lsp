@@ -5,6 +5,8 @@
 //! that owns a string is released after the statement, in the order in which
 //! the results are used.
 
+use super::arguments::Conversion;
+use super::condition::release;
 use vb6_sema::sema::operator_types;
 
 use super::assign::{emit_variant_copy, emit_variant_move, variable_slot, AssignSite, Slot};
@@ -1290,6 +1292,18 @@ pub(super) fn variant_argument(
     id: NodeId,
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerErrorKind> {
+    let (code, root) = start_variant_argument(ctx, id, expr_arena)?;
+    release_all(ctx, root);
+    Ok(code)
+}
+
+/// [`variant_argument`], with what holds the value itself not yet listed for
+/// release.
+pub(super) fn start_variant_argument(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<(Code, Releases), LowerErrorKind> {
     if ctx.statement_releases.borrow().is_none() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
@@ -1306,7 +1320,6 @@ pub(super) fn variant_argument(
     } else {
         lower_operand(ctx, id, expr_arena, &mut arena)?
     };
-    releases.variants.extend(value.owned);
     releases.strings.extend(value.strings);
     release_all(ctx, releases);
     let mut emitter = Emitter::new(&arena);
@@ -1316,7 +1329,7 @@ pub(super) fn variant_argument(
     if variant_instr(ctx, id, expr_arena).is_some() {
         emitter.emit_validate_type_operation(i32::from(VARIANT), 0, ARGUMENT);
     }
-    Ok(emitter.into_code())
+    Ok((emitter.into_code(), only_variants(value.owned)))
 }
 
 /// The `Variant` that stands for an omitted argument: an error value saying no
@@ -1423,44 +1436,51 @@ pub(super) fn variant_reference_argument(
     Ok(code)
 }
 
-/// The number of type `tag` converted from the `Variant` an operator or a call
-/// computes. What it keeps is released by the statement.
-pub(super) fn number_from_variant(
+/// The number of type `tag` had from the `Variant` an operator or a call
+/// computes. What it keeps is released by the statement, except what holds the
+/// value itself, which the last value returned lists.
+pub(super) fn start_number_from_variant(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
     tag: u16,
-) -> Result<(NodeArena, NodeRef), LowerErrorKind> {
+) -> Result<(NodeArena, NodeRef, Releases), LowerErrorKind> {
     if ctx.statement_releases.borrow().is_none() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let mut arena = NodeArena::new();
     let mut releases = Releases::default();
     let value = lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?;
-    releases.variants.extend(value.owned);
     releases.strings.extend(value.strings);
     release_all(ctx, releases);
+    let root = only_variants(value.owned);
     let node = NodeArena::node(CONVERSION, tag, value.node.0, u32::from(VARIANT), 0, 0);
     let node = arena.alloc(node);
-    Ok((arena, node))
+    Ok((arena, node, root))
+}
+
+fn only_variants(temps: impl IntoIterator<Item = i16>) -> Releases {
+    Releases { variants: temps.into_iter().collect(), ..Releases::default() }
 }
 
 /// The `String` a `ByVal` parameter takes from a `Variant`, pushed: the value
 /// is converted straight into a temporary (`fd fe`) which the statement
 /// releases, whether the `Variant` is a variable, a record field, an array
-/// element or computed. Returns `None` for a value of another type.
-pub(super) fn string_argument_from_variant(
-    ctx: &LowerCtx,
+/// element or computed. Returns `None` for a value of another type. The value
+/// is made here; what is returned takes the temporary.
+pub(super) fn start_string_from_variant<'a>(
+    ctx: &'a LowerCtx<'_>,
     id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Option<Code>, LowerErrorKind> {
+) -> Result<Option<Conversion<'a>>, LowerErrorKind> {
     let inner = unparenthesized(id, expr_arena);
     let mut arena = NodeArena::new();
     let mut releases = Releases::default();
+    let mut root = Releases::default();
     let held = ctx.module.types.get(&inner.0) == Some(&VbaType::Variant);
     let value = if is_computed_variant(ctx, id, expr_arena) {
         let value = lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?;
-        releases.variants.extend(value.owned);
+        root = only_variants(value.owned);
         releases.strings.extend(value.strings);
         Some(value.node)
     } else if held && (is_variable(ctx, inner, expr_arena) || variant_field(ctx, inner, expr_arena).is_some())
@@ -1478,50 +1498,54 @@ pub(super) fn string_argument_from_variant(
     if ctx.statement_releases.borrow().is_none() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
+    release_all(ctx, releases);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(value, 2);
     let mut code = emitter.into_code();
-    let temp = ctx.take_temp(5, true);
-    code.extend_from_slice(&[0xfd, 0xfe]);
-    code.extend_from_slice(&temp.to_le_bytes());
-    releases.strings.push(temp);
-    release_all(ctx, releases);
-    Ok(Some(code))
+    Ok(Some(Box::new(move || {
+        release_all(ctx, root);
+        let temp = ctx.take_temp(5, true);
+        code.extend_from_slice(&[0xfd, 0xfe]);
+        code.extend_from_slice(&temp.to_le_bytes());
+        release(ctx, vec![temp]);
+        Ok(code)
+    })))
 }
 
 /// The `String` made of the `Variant` an operator or a call computes, pushed.
-/// What it keeps is released by the statement.
-pub(super) fn string_from_variant(
+/// What it keeps is released by the statement, except what holds the value
+/// itself, which the second value returned lists.
+pub(super) fn start_string_from_computed(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
-    let (mut arena, root) = number_from_variant(ctx, id, expr_arena, STRING)?;
+) -> Result<(Code, Releases), LowerErrorKind> {
+    let (mut arena, root, held) = start_number_from_variant(ctx, id, expr_arena, STRING)?;
     let mut node = *arena.get(root);
     node.w[1] = FROM_TEMPORARY;
     let root = arena.alloc(node);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(root, 2);
-    Ok(emitter.into_code())
+    Ok((emitter.into_code(), held))
 }
 
 /// The address of the `Variant` an operator or a call computes, pushed. What it
-/// keeps is released by the statement.
-pub(super) fn computed_variant_address(
+/// keeps is released by the statement, except what holds the value itself,
+/// which the second value returned lists.
+pub(super) fn start_computed_variant_address(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
+) -> Result<(Code, Releases), LowerErrorKind> {
     if ctx.statement_releases.borrow().is_none() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let mut arena = NodeArena::new();
     let mut releases = Releases::default();
     let value = lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?;
-    releases.variants.extend(value.owned);
     releases.strings.extend(value.strings);
     release_all(ctx, releases);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(value.node, 2);
-    Ok(emitter.into_code())
+    Ok((emitter.into_code(), only_variants(value.owned)))
 }

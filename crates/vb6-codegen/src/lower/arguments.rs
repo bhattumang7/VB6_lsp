@@ -6,7 +6,7 @@
 //! is released by the statement.
 
 use super::*;
-use super::condition::{release, variant_variable_string};
+use super::condition::{release, release_all, variant_variable_string};
 use super::assign::{variable_slot, Slot};
 use super::project::{named_type, NamedType};
 use super::decl::*;
@@ -14,13 +14,15 @@ use super::expr::*;
 use super::file_io::fixed_length;
 use super::intrinsics::emit_coerced_expr_bytes;
 use super::variant_operators::{
-    computed_variant_address, converted_number, cvar_operand, emit_computed_string, variant_argument,
-    lower_variant_element_value, string_argument_from_variant, string_from_variant, variant_reference_argument, variant_field, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
-    string_bytes,
+    converted_number, cvar_operand, emit_computed_string, is_computed_string, is_computed_variant,
+    is_constant_name, is_variable, lower_variant_element_value, start_computed_variant_address,
+    start_number_from_variant, start_string_from_computed, start_string_from_variant,
+    start_variant_argument, string_bytes, variant_argument, variant_field,
+    variant_reference_argument, Releases,
 };
 use super::element::{is_array_element, lower_element_reference};
 use super::set::object_variable;
-use super::assign::{class_string_read, emit_class_string_read};
+use super::assign::{class_string_read, emit_class_string_read, join_parts};
 use super::stmt::{lower_converted, lower_expr_to_bytes};
 
 /// The instruction storing an address in a temporary and pushing the
@@ -33,12 +35,31 @@ const STATIC_ADDRESS: usize = 0x27c;
 /// The instruction passing the value of a `Static` `Variant` local.
 const STATIC_ARGUMENT_VARIANT: usize = 0x27d;
 
+/// What is still to be done for an argument once the values of all the
+/// arguments of the call are made. The temporaries holding what an argument is
+/// passed in are placed, and listed for release, by this step, after those the
+/// values of every argument needed.
+pub(super) type Conversion<'a> = Box<dyn FnOnce() -> Result<Code, LowerErrorKind> + 'a>;
+
+/// Nothing is left to do: `code` is what pushes the argument.
+pub(super) fn converted<'a>(code: Code) -> Conversion<'a> {
+    Box::new(move || Ok(code))
+}
+
+/// An argument whose value is made.
+pub(super) struct StartedArgument<'a> {
+    pub(super) finish: Conversion<'a>,
+    /// The number of argument bytes it contributes.
+    pub(super) size: u16,
+    /// Set where making the value and converting it are not told apart, so
+    /// that where the temporaries of the two go among those of other arguments
+    /// is not implemented.
+    pub(super) unsplit: bool,
+}
+
 /// The push bytes of argument `i`, and the number of argument bytes it
-/// contributes (a `ByRef` argument pushes a 4-byte address). `force_value`
-/// says the argument was bracketed by the statement itself (`Foo(x)`), which
-/// passes a copy. `ByVal` written at the argument makes a `Declare`'s `ByRef`
-/// parameter take the value; an `As Any` parameter takes the argument in its
-/// own type.
+/// contributes (a `ByRef` argument pushes a 4-byte address). See
+/// [`start_call_arg`].
 pub(super) fn build_call_arg(
     ctx: &LowerCtx,
     proc: &BoundProc,
@@ -47,11 +68,27 @@ pub(super) fn build_call_arg(
     force_value: bool,
     expr_arena: &ExprArena,
 ) -> Result<(Code, u16), LowerErrorKind> {
+    let started = start_call_arg(ctx, proc, i, arg, force_value, expr_arena)?;
+    Ok(((started.finish)()?, started.size))
+}
+
+/// Make the value of argument `i`. `force_value` says the argument was
+/// bracketed by the statement itself (`Foo(x)`), which passes a copy. `ByVal`
+/// written at the argument makes a `Declare`'s `ByRef` parameter take the
+/// value; an `As Any` parameter takes the argument in its own type.
+pub(super) fn start_call_arg<'a>(
+    ctx: &'a LowerCtx<'_>,
+    proc: &'a BoundProc,
+    i: usize,
+    arg: NodeId,
+    force_value: bool,
+    expr_arena: &'a ExprArena,
+) -> Result<StartedArgument<'a>, LowerErrorKind> {
     let param = proc.params.get(i).ok_or(LowerErrorKind::UnsupportedNode)?;
     let unwrapped = unparenthesized(arg, expr_arena);
     let bracketed = force_value || unwrapped != arg;
     let inner = named_by(ctx, unwrapped, expr_arena);
-    let ty = match &param.vba_type {
+    let ty: &'a VbaType = match &param.vba_type {
         VbaType::Any => any_argument_type(ctx, inner)?,
         declared => declared,
     };
@@ -67,22 +104,35 @@ pub(super) fn build_call_arg(
     }
     let place = !bracketed
         && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
+    let size = if by_val { call_arg_bytes(ty) } else { 4 };
+    let split = |finish| Ok(StartedArgument { finish, size, unsplit: false });
+    let unsplit = |code| Ok(StartedArgument { finish: converted(code), size, unsplit: true });
+    // A value made of nothing that needs temporaries of its own is made
+    // entirely when it is converted.
+    let pure = makes_no_parts(ctx, inner, expr_arena);
     if by_val {
         if matches!(ty, VbaType::Object) {
-            return Ok((object_by_value(ctx, inner, expr_arena)?, call_arg_bytes(ty)));
+            return split(Box::new(move || object_by_value(ctx, inner, expr_arena)));
         }
         if matches!(ty, VbaType::Variant) {
             // A `Variant` takes `CVar(x)` as it takes `x`.
             let inner = cvar_operand(ctx, inner, expr_arena).unwrap_or(inner);
-            let code = variant_by_value(ctx, inner, bracketed, expr_arena)?;
-            return Ok((code, call_arg_bytes(ty)));
+            if is_computed_variant(ctx, inner, expr_arena) {
+                let (code, root) = start_variant_argument(ctx, inner, expr_arena)?;
+                return split(release_when_converted(ctx, code, root));
+            }
+            if makes_no_parts(ctx, inner, expr_arena) {
+                return split(Box::new(move || {
+                    variant_by_value(ctx, inner, bracketed, expr_arena)
+                }));
+            }
+            return unsplit(variant_by_value(ctx, inner, bracketed, expr_arena)?);
         }
         // A record and an array are not a plain value load.
         if matches!(ty, VbaType::UserDefined(_) | VbaType::Array(_)) {
             return Err(LowerErrorKind::UnsupportedNode);
         }
-        let code = build_byval_arg(ctx, inner, ty, place, bracketed, expr_arena)?;
-        return Ok((code, call_arg_bytes(ty)));
+        return split(start_byval_arg(ctx, inner, ty, place, bracketed, expr_arena)?);
     }
     // The result of an own `Function` passed `ByRef` is not implemented.
     if super::class::is_own_value_call(ctx, inner, expr_arena) {
@@ -91,24 +141,103 @@ pub(super) fn build_call_arg(
     if let VbaType::UserDefined(sym) = *ty {
         // A record is passed by the address of the variable holding it.
         if !bracketed && !ctx.module.class_field_info.contains_key(&sym) {
-            return Ok((record_argument(ctx, proc, sym, inner)?, 4));
+            return split(converted(record_argument(ctx, proc, sym, inner)?));
         }
     }
     if !bracketed && is_place(ctx, inner, expr_arena) {
-        return Ok((byref_place(ctx, inner, ty, expr_arena)?, 4));
+        if pure {
+            return split(Box::new(move || byref_place(ctx, inner, ty, expr_arena)));
+        }
+        // An array locked for the call takes its temporary when the argument is
+        // converted; the rest of an address is part of the value.
+        let locks = ctx.listed_locks();
+        let code = byref_place(ctx, inner, ty, expr_arena)?;
+        if ctx.listed_locks() == locks {
+            return split(converted(code));
+        }
+        return unsplit(code);
     }
     if !bracketed && !is_value_expression(ctx, inner, expr_arena) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let code = match ty {
-        VbaType::String => string_by_ref(ctx, inner, expr_arena)?,
+    match ty {
+        VbaType::String => split(string_by_ref(ctx, inner, expr_arena)?),
         VbaType::Variant if is_computed_variant(ctx, inner, expr_arena) => {
-            computed_variant_address(ctx, inner, expr_arena)?
+            let (code, root) = start_computed_variant_address(ctx, inner, expr_arena)?;
+            split(release_when_converted(ctx, code, root))
         }
-        VbaType::Variant => variant_reference_argument(ctx, inner, expr_arena)?,
-        _ => number_by_ref(ctx, inner, ty, expr_arena)?,
+        VbaType::Variant if pure => split(Box::new(move || {
+            variant_reference_argument(ctx, inner, expr_arena)
+        })),
+        VbaType::Variant => unsplit(variant_reference_argument(ctx, inner, expr_arena)?),
+        _ => split(number_by_ref(ctx, inner, ty, expr_arena)?),
+    }
+}
+
+/// `code`, which leaves a computed `Variant`: what holds it is listed for
+/// release when the argument takes it.
+fn release_when_converted<'a>(ctx: &'a LowerCtx<'_>, code: Code, root: Releases) -> Conversion<'a> {
+    Box::new(move || {
+        release_all(ctx, root);
+        Ok(code)
+    })
+}
+
+/// Whether making the value of `id` needs no temporary for any part of it: a
+/// constant or a variable, an array element whose indices are such, or numbers
+/// operated on, or two strings joined, that are all such.
+pub(super) fn makes_no_parts(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let id = unparenthesized(id, expr_arena);
+    let ty = ctx.module.types.get(&id.0);
+    let number = |id: NodeId| {
+        !matches!(ctx.module.types.get(&id.0), Some(VbaType::String | VbaType::Variant))
+            && makes_no_parts(ctx, id, expr_arena)
     };
-    Ok((code, 4))
+    // A join makes its result in a temporary, so is no part of anything here.
+    let part = |id: NodeId| {
+        ctx.module.types.get(&id.0) == Some(&VbaType::String)
+            && join_parts(ctx, id, expr_arena).is_none()
+            && fixed_length(ctx, id).is_none()
+            && makes_no_parts(ctx, id, expr_arena)
+    };
+    if let Some((lhs, rhs)) = join_parts(ctx, id, expr_arena) {
+        return ty == Some(&VbaType::String) && part(lhs) && part(rhs);
+    }
+    match expr_arena.get(id) {
+        ExprNode::Literal { .. } => true,
+        ExprNode::BinOp { lhs, rhs, .. } => {
+            ty != Some(&VbaType::Variant) && number(*lhs) && number(*rhs)
+        }
+        ExprNode::UnOp { operand, .. } => ty != Some(&VbaType::Variant) && number(*operand),
+        ExprNode::Call { args, .. } => {
+            let ExprNode::ArgList { args } = expr_arena.get(*args) else {
+                return false;
+            };
+            if is_array_element(ctx, id, expr_arena) {
+                return args.iter().all(|&index| number(index));
+            }
+            // A conversion or `Len` with a number for its result works on the
+            // value where it is.
+            matches!(
+                ctx.module.builtins.get(&id.0),
+                Some(BuiltinCall::Convert(_) | BuiltinCall::Unary(_))
+            ) && !matches!(ty, Some(VbaType::String | VbaType::Variant | VbaType::Object) | None)
+                && args.iter().all(|&arg| part(arg) || number(arg))
+        }
+        // A record's field is where its record is.
+        ExprNode::MemberAccess { base, .. } if !is_variable(ctx, id, expr_arena) => {
+            is_constant_name(ctx, id)
+                || (class_string_read(ctx, id, expr_arena).is_none()
+                    && is_place(ctx, id, expr_arena)
+                    && makes_no_parts(ctx, *base, expr_arena))
+        }
+        _ => {
+            is_constant_name(ctx, id)
+                || (!names_procedure_call(ctx, id, expr_arena)
+                    && class_string_read(ctx, id, expr_arena).is_none()
+                    && is_variable(ctx, id, expr_arena))
+        }
+    }
 }
 
 /// Whether argument `arg` of parameter `i` of a `Declare`d procedure passes a
@@ -138,18 +267,23 @@ pub(super) struct DeclaredString {
     pub(super) copy_back: Option<Code>,
 }
 
+/// What makes a [`DeclaredString`] once the values of all the arguments are
+/// made.
+pub(super) type DeclaredConversion<'a> =
+    Box<dyn FnOnce() -> Result<DeclaredString, LowerErrorKind> + 'a>;
+
 /// The DLL is given an ANSI copy of the string, kept in a temporary which the
 /// statement releases: the copy itself with `ByVal`, else the temporary's
 /// address. A `String` variable or record field gets the characters back after
 /// the call.
-pub(super) fn declared_string_argument(
-    ctx: &LowerCtx,
-    proc: &BoundProc,
+pub(super) fn start_declared_string<'a>(
+    ctx: &'a LowerCtx<'_>,
+    proc: &'a BoundProc,
     i: usize,
     arg: NodeId,
     force_value: bool,
-    expr_arena: &ExprArena,
-) -> Result<DeclaredString, LowerErrorKind> {
+    expr_arena: &'a ExprArena,
+) -> Result<DeclaredConversion<'a>, LowerErrorKind> {
     const TO_ANSI: u8 = 0x34;
     const TO_UNICODE: [u8; 2] = [0xfc, 0x58];
     const LOAD: u8 = 0x6c;
@@ -178,33 +312,36 @@ pub(super) fn declared_string_argument(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let place = !bracketed && (element || is_variable(ctx, inner, expr_arena));
-    let mut push =
-        build_byval_arg(ctx, inner, &VbaType::String, place, bracketed, expr_arena)?;
-    let mut temp = 0;
-    keep(
-        ctx,
-        |out| {
-            temp = ctx.take_temp(5, true);
-            out.push(ADDRESS);
-            out.extend_from_slice(&temp.to_le_bytes());
-            out.push(TO_ANSI);
-            temp
-        },
-        &mut push,
-    )?;
-    push.push(if by_val { LOAD } else { ADDRESS });
-    push.extend_from_slice(&temp.to_le_bytes());
-    let copy_back = copied_back
-        .then(|| {
-            let mut code = Code::new();
-            code.push(LOAD);
-            code.extend_from_slice(&temp.to_le_bytes());
-            code.append(&byref_place(ctx, inner, &VbaType::String, expr_arena)?);
-            code.extend_from_slice(&TO_UNICODE);
-            Ok::<_, LowerErrorKind>(code)
-        })
-        .transpose()?;
-    Ok(DeclaredString { push, copy_back })
+    let source =
+        start_byval_arg(ctx, inner, &VbaType::String, place, bracketed, expr_arena)?;
+    Ok(Box::new(move || {
+        let mut push = source()?;
+        let mut temp = 0;
+        keep(
+            ctx,
+            |out| {
+                temp = ctx.take_temp(5, true);
+                out.push(ADDRESS);
+                out.extend_from_slice(&temp.to_le_bytes());
+                out.push(TO_ANSI);
+                temp
+            },
+            &mut push,
+        )?;
+        push.push(if by_val { LOAD } else { ADDRESS });
+        push.extend_from_slice(&temp.to_le_bytes());
+        let copy_back = copied_back
+            .then(|| {
+                let mut code = Code::new();
+                code.push(LOAD);
+                code.extend_from_slice(&temp.to_le_bytes());
+                code.append(&byref_place(ctx, inner, &VbaType::String, expr_arena)?);
+                code.extend_from_slice(&TO_UNICODE);
+                Ok::<_, LowerErrorKind>(code)
+            })
+            .transpose()?;
+        Ok(DeclaredString { push, copy_back })
+    }))
 }
 
 /// The type an argument of an `As Any` parameter is passed as.
@@ -542,18 +679,18 @@ fn names_procedure_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> b
 
 /// A `ByVal` argument. A variable of the parameter's type is pushed by its size;
 /// anything else is converted like an assigned value.
-pub(super) fn build_byval_arg(
-    ctx: &LowerCtx,
+pub(super) fn start_byval_arg<'a>(
+    ctx: &'a LowerCtx<'_>,
     id: NodeId,
-    ty: &VbaType,
+    ty: &'a VbaType,
     place: bool,
     bracketed: bool,
-    expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
+    expr_arena: &'a ExprArena,
+) -> Result<Conversion<'a>, LowerErrorKind> {
     let source = ctx.module.types.get(&id.0);
     if matches!(ty, VbaType::String) {
-        if let Some(code) = string_argument_from_variant(ctx, id, expr_arena)? {
-            return Ok(code);
+        if let Some(conversion) = start_string_from_variant(ctx, id, expr_arena)? {
+            return Ok(conversion);
         }
         // A field or element read where it is.
         let read_in_place = !bracketed
@@ -561,11 +698,15 @@ pub(super) fn build_byval_arg(
             && !is_value_expression(ctx, id, expr_arena)
             && class_string_read(ctx, id, expr_arena).is_none();
         if !(place && source == Some(ty) || read_in_place) {
-            let (mut code, made) = string_value(ctx, id, expr_arena)?;
-            if made {
-                keep(ctx, |out| alloc_concat_temp(ctx, out), &mut code)?;
-            }
-            return Ok(code);
+            let value = string_value(ctx, id, expr_arena)?;
+            return Ok(Box::new(move || {
+                release_all(ctx, value.listed);
+                let mut code = value.code;
+                if value.made {
+                    keep(ctx, |out| alloc_concat_temp(ctx, out), &mut code)?;
+                }
+                Ok(code)
+            }));
         }
     }
     if fixed_length(ctx, id).is_some() {
@@ -574,24 +715,27 @@ pub(super) fn build_byval_arg(
     if let (true, Some(off)) = (place && source == Some(ty), arg_var_offset(ctx, id)) {
         let mut code = Code::new();
         emit_sized_value_load(static_var_size(ty), off, &mut code);
-        return Ok(code);
+        return Ok(converted(code));
     }
     let tag = conversion_tag(ty);
     if is_made_elsewhere(ctx, id, expr_arena) {
-        let (arena, root) = number_from_made(ctx, id, ty, expr_arena)?;
-        let mut emitter = Emitter::new(&arena);
-        let on_stack = emitter.emit_expr(root, 2) & 1 == 0;
-        let mut code = emitter.into_code();
-        if !on_stack {
-            match ty {
-                VbaType::Single => code.push(0x37),
-                VbaType::Double | VbaType::Date => code.push(0x39),
-                _ => {}
+        let number = start_number_from_made(ctx, id, ty, expr_arena)?;
+        return Ok(Box::new(move || {
+            let (arena, root) = number()?;
+            let mut emitter = Emitter::new(&arena);
+            let on_stack = emitter.emit_expr(root, 2) & 1 == 0;
+            let mut code = emitter.into_code();
+            if !on_stack {
+                match ty {
+                    VbaType::Single => code.push(0x37),
+                    VbaType::Double | VbaType::Date => code.push(0x39),
+                    _ => {}
+                }
             }
-        }
-        return Ok(code);
+            Ok(code)
+        }));
     }
-    emit_coerced_expr_bytes(ctx, id, tag, Some(ty), expr_arena)
+    Ok(converted(emit_coerced_expr_bytes(ctx, id, tag, Some(ty), expr_arena)?))
 }
 
 /// Whether `id` is made in a temporary before a number can be had from it.
@@ -601,18 +745,27 @@ fn is_made_elsewhere(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool
         || class_string_read(ctx, id, expr_arena).is_some()
 }
 
+/// What converts a value to a number once the values of all the arguments are
+/// made.
+type NumberConversion<'a> =
+    Box<dyn FnOnce() -> Result<(NodeArena, NodeRef), LowerErrorKind> + 'a>;
+
 /// The number of type `ty` had from such a value.
-fn number_from_made(
-    ctx: &LowerCtx,
+fn start_number_from_made<'a>(
+    ctx: &'a LowerCtx<'_>,
     id: NodeId,
-    ty: &VbaType,
-    expr_arena: &ExprArena,
-) -> Result<(NodeArena, NodeRef), LowerErrorKind> {
+    ty: &'a VbaType,
+    expr_arena: &'a ExprArena,
+) -> Result<NumberConversion<'a>, LowerErrorKind> {
     if is_computed_variant(ctx, id, expr_arena) {
         let tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
-        number_from_variant(ctx, id, expr_arena, tag)
+        let (arena, node, root) = start_number_from_variant(ctx, id, expr_arena, tag)?;
+        Ok(Box::new(move || {
+            release_all(ctx, root);
+            Ok((arena, node))
+        }))
     } else {
-        number_from_string(ctx, id, ty, expr_arena)
+        start_number_from_string(ctx, id, ty, expr_arena)
     }
 }
 
@@ -631,20 +784,29 @@ fn keep(
     Ok(())
 }
 
-/// Push the `String` a value argument is, and say whether it was made here, so
-/// that no variable or constant holds it.
+/// The `String` a value argument is, pushed.
+struct StringValue {
+    code: Code,
+    /// Whether it was made here, so that no variable or constant holds it.
+    made: bool,
+    /// What is listed for release when the string is taken.
+    listed: Releases,
+}
+
+/// Push the `String` a value argument is.
 fn string_value(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<(Code, bool), LowerErrorKind> {
+) -> Result<StringValue, LowerErrorKind> {
     let mut code = Code::new();
+    let value = |code, made| StringValue { code, made, listed: Releases::default() };
     if is_computed_string(ctx, id, expr_arena) {
         if ctx.statement_releases.borrow().is_none() {
             return Err(LowerErrorKind::UnsupportedNode);
         }
         release(ctx, emit_computed_string(ctx, id, expr_arena, &mut code)?);
-        return Ok((code, true));
+        return Ok(value(code, true));
     }
     if let Some(read) = class_string_read(ctx, id, expr_arena) {
         // The temporary the field is read into is what gets released.
@@ -652,32 +814,33 @@ fn string_value(
             return Err(LowerErrorKind::UnsupportedNode);
         }
         let temp = emit_class_string_read(ctx, read, &mut code)?;
-        release(ctx, vec![temp]);
-        return Ok((code, false));
+        let listed = Releases { strings: vec![temp], ..Releases::default() };
+        return Ok(StringValue { code, made: false, listed });
     }
     // The string made of a `Variant` variable or field is a new one.
     let inner = unparenthesized(id, expr_arena);
     if ctx.module.types.get(&inner.0) == Some(&VbaType::Variant)
         && (is_variable(ctx, inner, expr_arena) || variant_field(ctx, inner, expr_arena).is_some())
     {
-        return Ok((variant_variable_string(ctx, inner, expr_arena)?, true));
+        return Ok(value(variant_variable_string(ctx, inner, expr_arena)?, true));
     }
     if is_computed_variant(ctx, id, expr_arena) {
-        return Ok((string_from_variant(ctx, id, expr_arena)?, true));
+        let (code, listed) = start_string_from_computed(ctx, id, expr_arena)?;
+        return Ok(StringValue { code, made: true, listed });
     }
     if ctx.module.types.get(&inner.0) == Some(&VbaType::Variant)
         && is_array_element(ctx, inner, expr_arena)
     {
-        return Ok((variant_element_string(ctx, inner, expr_arena)?, true));
+        return Ok(value(variant_element_string(ctx, inner, expr_arena)?, true));
     }
     if converted_number(ctx, id, expr_arena) {
-        let (value, _) = lower_converted(ctx, id, expr_arena, conversion_tag(&VbaType::String), 2)?;
-        return Ok((value, true));
+        let (code, _) = lower_converted(ctx, id, expr_arena, conversion_tag(&VbaType::String), 2)?;
+        return Ok(value(code, true));
     }
     if !is_held_string(ctx, id, expr_arena) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    Ok((lower_expr_to_bytes(ctx, id, expr_arena)?, false))
+    Ok(value(lower_expr_to_bytes(ctx, id, expr_arena)?, false))
 }
 
 /// The `String` made of the `Variant` array element `id`, pushed.
@@ -708,17 +871,20 @@ pub(super) fn is_held_string(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena)
 
 /// A string value passed `ByRef`: a made string is moved into the temporary, one
 /// held elsewhere is copied into it, and the temporary's address is pushed.
-fn string_by_ref(
-    ctx: &LowerCtx,
+fn string_by_ref<'a>(
+    ctx: &'a LowerCtx<'_>,
     id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
+) -> Result<Conversion<'a>, LowerErrorKind> {
     // A class's string is already in a temporary of its own.
     if class_string_read(ctx, id, expr_arena).is_some() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let (code, made) = string_value(ctx, id, expr_arena)?;
-    hold_string(ctx, code, made)
+    let value = string_value(ctx, id, expr_arena)?;
+    Ok(Box::new(move || {
+        release_all(ctx, value.listed);
+        hold_string(ctx, value.code, value.made)
+    }))
 }
 
 /// The address of the temporary that keeps the `String` `code` leaves, which
@@ -747,48 +913,55 @@ pub(super) fn hold_string(ctx: &LowerCtx, mut code: Code, made: bool) -> Result<
 
 /// The value of a computed string converted to a number of type `ty`. The
 /// string is kept in a temporary while it is converted.
-fn number_from_string(
-    ctx: &LowerCtx,
+fn start_number_from_string<'a>(
+    ctx: &'a LowerCtx<'_>,
     id: NodeId,
-    ty: &VbaType,
-    expr_arena: &ExprArena,
-) -> Result<(NodeArena, NodeRef), LowerErrorKind> {
+    ty: &'a VbaType,
+    expr_arena: &'a ExprArena,
+) -> Result<NumberConversion<'a>, LowerErrorKind> {
     let tag = conversion_tag(ty).ok_or(LowerErrorKind::UnsupportedType)?;
-    let (mut code, made) = string_value(ctx, id, expr_arena)?;
-    if made {
-        keep(ctx, |out| alloc_concat_temp(ctx, out), &mut code)?;
-    }
-    let mut arena = NodeArena::new();
-    let string = string_bytes(&code, &mut arena);
-    let root = coerce_assign_value(ctx, id, string, tag, &mut arena)?;
-    Ok((arena, root))
+    let value = string_value(ctx, id, expr_arena)?;
+    Ok(Box::new(move || {
+        release_all(ctx, value.listed);
+        let mut code = value.code;
+        if value.made {
+            keep(ctx, |out| alloc_concat_temp(ctx, out), &mut code)?;
+        }
+        let mut arena = NodeArena::new();
+        let string = string_bytes(&code, &mut arena);
+        let root = coerce_assign_value(ctx, id, string, tag, &mut arena)?;
+        Ok((arena, root))
+    }))
 }
 
 /// A number, date or `Boolean` passed `ByRef`: the value is stored in a
 /// temporary of the parameter's type and the temporary's address is pushed.
-fn number_by_ref(
-    ctx: &LowerCtx,
+fn number_by_ref<'a>(
+    ctx: &'a LowerCtx<'_>,
     id: NodeId,
-    ty: &VbaType,
-    expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
+    ty: &'a VbaType,
+    expr_arena: &'a ExprArena,
+) -> Result<Conversion<'a>, LowerErrorKind> {
     // Refused before the value is looked at.
     number_store(ty)?;
     let made = is_made_elsewhere(ctx, id, expr_arena);
     if !made && ctx.module.types.get(&id.0) == Some(&VbaType::Object) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let (arena, root) = if made {
-        number_from_made(ctx, id, ty, expr_arena)?
+    let number: NumberConversion<'a> = if made {
+        start_number_from_made(ctx, id, ty, expr_arena)?
     } else {
         let mut arena = NodeArena::new();
         let mut root = lower_expr(ctx, id, expr_arena, &mut arena)?;
         if let Some(tag) = conversion_tag(ty) {
             root = coerce_assign_value(ctx, id, root, tag, &mut arena)?;
         }
-        (arena, root)
+        Box::new(move || Ok((arena, root)))
     };
-    store_number_by_ref(ctx, ty, &arena, root)
+    Ok(Box::new(move || {
+        let (arena, root) = number()?;
+        store_number_by_ref(ctx, ty, &arena, root)
+    }))
 }
 
 /// The store instruction and the kind of temporary for a number of type `ty`.
