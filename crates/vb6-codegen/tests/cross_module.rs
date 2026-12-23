@@ -476,6 +476,26 @@ fn a_declare_of_another_module_is_called_by_its_declaration() {
 }
 
 #[test]
+fn byval_at_a_byref_parameter_of_another_module_is_refused() {
+    let result = lower(
+        "Sub S()\nDim l As Long\nPing ByVal l\nEnd Sub\n",
+        "Public Sub Ping(a As Long)\nEnd Sub\n",
+    );
+    assert_eq!(result.err(), Some(LowerErrorKind::UnsupportedNode));
+}
+
+#[test]
+fn a_declare_of_another_module_takes_a_value_for_a_marked_byref_parameter() {
+    let module = lower(
+        "Sub S()\nBeep ByVal 5&\nEnd Sub\n",
+        "Public Declare Sub Beep Lib \"kernel32\" (a As Long)\n",
+    )
+    .expect("lowers");
+    assert_eq!(module.constants, [Constant::Declare { module: Some(1), proc_idx: 0 }]);
+    assert_eq!(module.procs, [proc(&common::bytes("f5 05 00 00 00 0a 00 00 04 00 3c 14"), &[(6, 0)])]);
+}
+
+#[test]
 fn a_module_lowered_alone_cannot_reach_another() {
     let modules =
         [Source::parse("Main", true, "Sub S()\nPing\nEnd Sub\n"), Source::parse("Other", true, "Public Sub Ping()\nEnd Sub\n")];

@@ -11,7 +11,7 @@
 //! [`LowerErrorKind::UnsupportedType`] — never a silently wrong byte.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use vb6_sema::sema::{
     BoundModule, BoundProc, BoundVar, BuiltinCall, ExternalClass, RuntimeArg, UnaryIntrinsic, VbaType,
@@ -548,6 +548,7 @@ fn lower_body<'m>(
         string_receiver: Cell::new(None),
         released_strings: RefCell::new(None),
         statement_releases: RefCell::new(None),
+        accepted_by_val: RefCell::new(HashSet::new()),
         error_position: Cell::new(None),
         statement_position: Cell::new(None),
     };
@@ -570,6 +571,10 @@ fn lower_body<'m>(
     }
     lower_block(&ctx, NodeId(proc.body), expr_arena, &mut out)
         .map_err(|kind| ctx.locate(kind))?;
+    // A `ByVal` at an argument that no call took into account would be lost.
+    if let Some(id) = ctx.unaccepted_by_val(NodeId(proc.body), expr_arena) {
+        return Err(LowerErrorKind::UnsupportedNode.at(module.node_spans.get(id)));
+    }
     // …and closes with a trailer marker (delta 0).
     if ctx.line_tracking {
         ctx.line_markers.borrow_mut().push(out.len());
@@ -937,6 +942,8 @@ struct LowerCtx<'m> {
     /// temporaries of the strings its operators are given, released once it
     /// has its value.
     statement_releases: RefCell<Option<Releases>>,
+    /// The arguments written with `ByVal` that a call has passed accordingly.
+    accepted_by_val: RefCell<HashSet<NodeId>>,
 }
 
 impl<'m> LowerCtx<'m> {
@@ -983,6 +990,26 @@ impl<'m> LowerCtx<'m> {
         Ok(())
     }
     /// The error with the position noted for it.
+    fn accept_by_val(&self, id: NodeId) {
+        self.accepted_by_val.borrow_mut().insert(id);
+    }
+
+    /// The first argument under `root`, in source order, whose `ByVal` no call
+    /// accepted.
+    fn unaccepted_by_val(&self, root: NodeId, expr_arena: &ExprArena) -> Option<NodeId> {
+        let accepted = self.accepted_by_val.borrow();
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            if self.module.node_spans.is_by_val(id) && !accepted.contains(&id) {
+                return Some(id);
+            }
+            let first_child = stack.len();
+            expr_arena.get(id).for_each_child(&mut |child| stack.push(child));
+            stack[first_child..].reverse();
+        }
+        None
+    }
+
     fn locate(&self, kind: LowerErrorKind) -> LowerError {
         kind.reported_at(self.error_position.get().flatten())
     }

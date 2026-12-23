@@ -108,10 +108,10 @@ fn an_omitted_argument_of_a_declare_takes_its_default() {
 #[test]
 fn what_is_not_implemented_is_refused() {
     for (declare, statement) in [
-        ("Sub P Lib \"k\" (a As Long)", "P 1"),
-        ("Sub P Lib \"k\" (ByRef a As Long)", "P l"),
         ("Sub P Lib \"k\" (ByVal a As String)", "P \"x\""),
         ("Sub P Lib \"k\" (ByVal a As Any)", "P l"),
+        ("Sub P Lib \"k\" (a As String)", "P ByVal \"x\""),
+        ("Sub P Lib \"k\" (a As Variant)", "P l"),
         ("Sub P Lib \"k\" (ByVal a As Variant)", "P l"),
         ("Function P Lib \"k\" () As String", "P"),
         ("Function P Lib \"k\" () As Double", "P"),
@@ -121,4 +121,74 @@ fn what_is_not_implemented_is_refused() {
         let result = compile(&format!("Declare {declare}\n"), statement);
         assert_eq!(result.err(), Some(LowerErrorKind::UnsupportedNode), "{declare}");
     }
+}
+
+/// What the calls `P ...` of each case compile to, `P` having one parameter.
+fn check_calls(parameter: &str, cases: &[(&str, &str, u32)]) {
+    let declares = format!("Declare Sub P Lib \"k\" ({parameter})\n");
+    for &(statement, code, offset) in cases {
+        assert_eq!(
+            compile(&declares, statement),
+            Ok((bytes(code), vec![declared(0)], vec![ConstantUse { offset, index: 0 }])),
+            "{statement}"
+        );
+    }
+}
+
+#[test]
+fn a_byref_parameter_takes_the_address_and_with_byval_the_value() {
+    check_calls(
+        "a As Long",
+        &[
+            ("P l", "04 78 ff 0a 00 00 04 00 3c 14", 4),
+            ("P ByVal l", "6c 78 ff 0a 00 00 04 00 3c 14", 4),
+            ("Call P(ByVal l)", "6c 78 ff 0a 00 00 04 00 3c 14", 4),
+            ("P a:=ByVal l", "6c 78 ff 0a 00 00 04 00 3c 14", 4),
+            ("P ByVal 5", "f5 05 00 00 00 0a 00 00 04 00 3c 14", 6),
+            ("P ByVal i", "6b 76 ff e7 0a 00 00 04 00 3c 14", 5),
+        ],
+    );
+}
+
+#[test]
+fn an_as_any_parameter_takes_the_argument_in_its_own_type() {
+    check_calls(
+        "a As Any",
+        &[
+            ("P l", "04 78 ff 0a 00 00 04 00 3c 14", 4),
+            ("P i", "04 76 ff 0a 00 00 04 00 3c 14", 4),
+            ("P ByVal l", "6c 78 ff 0a 00 00 04 00 3c 14", 4),
+            ("P ByVal i", "6b 76 ff 0a 00 00 04 00 3c 14", 4),
+            ("P ByVal 0&", "f5 00 00 00 00 0a 00 00 04 00 3c 14", 6),
+            ("P ByVal -1", "f4 ff 0a 00 00 04 00 3c 14", 3),
+        ],
+    );
+}
+
+#[test]
+fn byval_on_a_byval_parameter_changes_nothing() {
+    check_calls("ByVal a As Long", &[("P ByVal l", "6c 78 ff 0a 00 00 04 00 3c 14", 4)]);
+    let own = "Sub P(ByVal a As Long)\nEnd Sub\nSub S()\nDim l As Long\n";
+    let with = lower(&format!("{own}P ByVal l\nEnd Sub\n"));
+    let without = lower(&format!("{own}P l\nEnd Sub\n"));
+    assert_eq!(with.module().procs, without.module().procs);
+}
+
+#[test]
+fn byval_that_no_call_takes_into_account_is_refused() {
+    for body in [
+        "Dim a(3) As Long\nl = a(ByVal 1)",
+        "MsgBox ByVal l",
+    ] {
+        let lowered = lower(&format!("Sub S()\nDim l As Long\n{body}\nEnd Sub\n"));
+        assert_eq!(lowered.result.as_ref().err(), Some(&LowerErrorKind::UnsupportedNode), "{body}");
+    }
+}
+
+#[test]
+fn byval_on_a_byval_parameter_given_a_runtime_string_changes_nothing() {
+    let own = "Sub P(ByVal a As String)\nEnd Sub\nSub S()\n";
+    let with = lower(&format!("{own}P ByVal Chr$(65)\nEnd Sub\n"));
+    let without = lower(&format!("{own}P Chr$(65)\nEnd Sub\n"));
+    assert_eq!(with.module().procs, without.module().procs);
 }

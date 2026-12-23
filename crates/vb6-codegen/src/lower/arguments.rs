@@ -36,7 +36,9 @@ const STATIC_ARGUMENT_VARIANT: usize = 0x27d;
 /// The push bytes of argument `i`, and the number of argument bytes it
 /// contributes (a `ByRef` argument pushes a 4-byte address). `force_value`
 /// says the argument was bracketed by the statement itself (`Foo(x)`), which
-/// passes a copy.
+/// passes a copy. `ByVal` written at the argument makes a `Declare`'s `ByRef`
+/// parameter take the value; an `As Any` parameter takes the argument in its
+/// own type.
 pub(super) fn build_call_arg(
     ctx: &LowerCtx,
     proc: &BoundProc,
@@ -46,16 +48,26 @@ pub(super) fn build_call_arg(
     expr_arena: &ExprArena,
 ) -> Result<(Code, u16), LowerErrorKind> {
     let param = proc.params.get(i).ok_or(LowerErrorKind::UnsupportedNode)?;
-    let ty = &param.vba_type;
     let unwrapped = unparenthesized(arg, expr_arena);
     let bracketed = force_value || unwrapped != arg;
     let inner = named_by(ctx, unwrapped, expr_arena);
+    let ty = match &param.vba_type {
+        VbaType::Any => any_argument_type(ctx, inner)?,
+        declared => declared,
+    };
+    let marked = ctx.module.node_spans.is_by_val(arg);
+    let by_val = param.flags.by_val || (marked && proc.import.is_some());
+    // Anywhere else the word changes nothing, unless the parameter is `ByRef`,
+    // which is left to be refused.
+    if marked && by_val {
+        ctx.accept_by_val(arg);
+    }
     if bracketed && is_object(ctx, inner) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let place = !bracketed
         && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
-    if param.flags.by_val {
+    if by_val {
         if matches!(ty, VbaType::Object) {
             return Ok((object_by_value(ctx, inner, expr_arena)?, call_arg_bytes(ty)));
         }
@@ -97,6 +109,24 @@ pub(super) fn build_call_arg(
         _ => number_by_ref(ctx, inner, ty, expr_arena)?,
     };
     Ok((code, 4))
+}
+
+/// The type an argument of an `As Any` parameter is passed as.
+fn any_argument_type<'m>(ctx: &LowerCtx<'m>, id: NodeId) -> Result<&'m VbaType, LowerErrorKind> {
+    match ctx.module.types.get(&id.0) {
+        Some(
+            ty @ (VbaType::Byte
+            | VbaType::Boolean
+            | VbaType::Integer
+            | VbaType::Long
+            | VbaType::Single
+            | VbaType::Double
+            | VbaType::Date
+            | VbaType::Currency),
+        ) => Ok(ty),
+        // TODO(not implemented): the other argument types.
+        _ => Err(LowerErrorKind::UnsupportedType),
+    }
 }
 
 /// The argument of a `ByVal Object` parameter: the reference an object variable

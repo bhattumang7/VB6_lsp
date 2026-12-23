@@ -5,6 +5,7 @@ use super::assign::Slot;
 use super::variant_operators::{is_computed_value, is_plain_value};
 use super::set::object_variable;
 use super::omitted::omitted_argument;
+use vb6_sema::sema::symbol::BoundParam;
 use super::arguments::{
     build_byval_arg, emit_object_temp_store, build_call_arg, byref_place, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
 };
@@ -210,8 +211,8 @@ fn lower_project_call(
     }
 }
 
-/// Which calls of a `Declare`d procedure are implemented: `ByVal` numbers as
-/// arguments, and as a result an `Integer`, `Boolean` or `Long` that is used,
+/// Which calls of a `Declare`d procedure are implemented: numbers and `As Any`
+/// as parameters, and as a result an `Integer`, `Boolean` or `Long` that is used,
 /// or one of those or a `Byte` that is discarded.
 fn check_declared_call(
     proc: &BoundProc,
@@ -231,10 +232,12 @@ fn check_declared_call(
                 | VbaType::Currency
         )
     };
-    // TODO(not implemented): `String`, `As Any`, `Variant`, record, object and
-    // array parameters. A `ByRef` parameter may be given `ByVal` at the call,
-    // which the expression tree does not record, so none is accepted.
-    if proc.params.iter().any(|p| !p.flags.by_val || p.flags.is_array || !number(&p.vba_type)) {
+    // TODO(not implemented): `String`, `Variant`, record, object and array
+    // parameters.
+    let accepted = |p: &BoundParam| {
+        number(&p.vba_type) || (p.vba_type == VbaType::Any && !p.flags.by_val)
+    };
+    if proc.params.iter().any(|p| p.flags.is_array || !accepted(p)) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     // TODO(not implemented): the other result types.
@@ -376,6 +379,9 @@ pub(super) fn lower_call_owned_string_arg(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let param = &proc.params[0];
+    if param.flags.by_val && ctx.module.node_spans.is_by_val(args[0]) {
+        ctx.accept_by_val(args[0]);
+    }
     if !param.flags.by_val || !matches!(param.vba_type, VbaType::String) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
@@ -483,6 +489,11 @@ pub(super) fn lower_class_method_call(
     // array element passed by address takes one to lock its array with.
     let mut arg_temps = Vec::with_capacity(plan.args.len());
     let mut places = Vec::with_capacity(plan.args.len());
+    for (&arg, (_, by_val)) in plan.args.iter().zip(&plan.params) {
+        if *by_val && ctx.module.node_spans.is_by_val(arg) {
+            ctx.accept_by_val(arg);
+        }
+    }
     for (i, slot) in stage_slot.iter().enumerate() {
         arg_temps.push(slot.map(|(ctx_, _)| ctx.take_temp(ctx_, true)));
         places.push(match by_place[i] {
