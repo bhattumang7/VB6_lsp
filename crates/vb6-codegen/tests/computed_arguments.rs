@@ -139,14 +139,13 @@ fn the_temporaries_of_nested_calls_are_released_after_the_statement() {
     ]);
 }
 
-/// A variable of another type cannot be passed `ByRef`. A string had from a
-/// `Variant` operator and a fixed-length string
-/// are not implemented.
+/// A variable of another type cannot be passed `ByRef`. A fixed-length string
+/// is not implemented.
 #[test]
 fn arguments_that_are_refused() {
     for statement in [
         "Rl v", "Rs l", "Dim w As String * 5: Rs w", "Dim w As String * 5: Ts w",
-        "Dim w As String * 5: Rs (w)", "Ts v + 1", "Rs v + 1",
+        "Dim w As String * 5: Rs (w)",
     ] {
         assert_eq!(compile(statement), Err(LowerErrorKind::UnsupportedNode), "{statement}");
     }
@@ -220,12 +219,12 @@ fn a_bracketed_object_is_refused() {
 #[test]
 fn a_string_made_of_a_variant_variable() {
     check(&[
-        ("Ts v", "04 44 ff fc 02 23 3c ff 0a 00 00 04 00 2f 3c ff 14"),
-        ("Ts (v)", "04 44 ff fc 02 23 3c ff 0a 00 00 04 00 2f 3c ff 14"),
+        ("Ts v", "04 44 ff fd fe 3c ff 0a 00 00 04 00 2f 3c ff 14"),
+        ("Ts (v)", "04 44 ff fd fe 3c ff 0a 00 00 04 00 2f 3c ff 14"),
         ("Rs (v)", "04 44 ff fc 02 fd c7 3c ff 0a 00 00 04 00 2f 3c ff 14"),
         (
             "s = Trim$(v)",
-            "04 44 ff fc 02 23 3c ff 0b 00 00 04 00 31 78 ff 2f 3c ff 14",
+            "04 44 ff fd fe 3c ff 0b 00 00 04 00 31 78 ff 2f 3c ff 14",
         ),
     ]);
 }

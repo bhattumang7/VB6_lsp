@@ -14,7 +14,7 @@ use super::expr::{
 use super::stmt::{lower_converted, negate_comparison};
 use super::variant_operators::{
     emit_computed_string, is_computed_string, is_variable, is_variant_value,
-    variant_field, variant_place,
+    variant_address, variant_field,
     lower_variant_truth,
     string_bytes, Releases,
 };
@@ -198,16 +198,14 @@ pub(super) fn variant_variable_string(
     id: NodeId,
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerErrorKind> {
-    let source = variant_place(ctx, id, expr_arena)?;
+    let mut arena = NodeArena::new();
+    let source = variant_address(ctx, id, expr_arena, &mut arena)?;
     let target = conversion_tag(&VbaType::String).ok_or(LowerErrorKind::UnsupportedType)?;
     let variant = conversion_tag(&VbaType::Variant).ok_or(LowerErrorKind::UnsupportedType)?;
-    let mut code = Code::new();
-    source.emit_address(ctx, &mut code);
-    let arena = NodeArena::new();
     let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(source, 2);
     emitter.emit_conversion(i32::from(target), i32::from(variant));
-    code.append(&emitter.into_code());
-    Ok(code)
+    Ok(emitter.into_code())
 }
 
 /// How a value of a `Case` clause of a `String` subject gets its string.

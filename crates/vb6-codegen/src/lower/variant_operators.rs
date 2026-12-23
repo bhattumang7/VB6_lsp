@@ -532,17 +532,18 @@ pub(super) fn variant_field(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) 
     resolve_udt_field(ctx, id, base, member).ok().map(|field| field.slot)
 }
 
-/// Where the `Variant` variable or record field `id` names is.
-pub(super) fn variant_place(
+/// The address of the `Variant` variable or record field `id` names, a
+/// `Static` variable included.
+pub(super) fn variant_address(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
-) -> Result<Slot, LowerErrorKind> {
-    if let Some(slot) = variant_field(ctx, id, expr_arena) {
-        return Ok(slot);
+    arena: &mut NodeArena,
+) -> Result<NodeRef, LowerErrorKind> {
+    match variant_field(ctx, id, expr_arena) {
+        Some(slot) => Ok(variant_variable(ctx, slot, arena)),
+        None => lower_expr(ctx, id, expr_arena, arena),
     }
-    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
-    Ok(variable_slot(ctx, resolution)?.0)
 }
 
 pub(super) fn is_constant_name(ctx: &LowerCtx, id: NodeId) -> bool {
@@ -1127,6 +1128,66 @@ pub(super) fn number_from_variant(
     let node = NodeArena::node(CONVERSION, tag, value.node.0, u32::from(VARIANT), 0, 0);
     let node = arena.alloc(node);
     Ok((arena, node))
+}
+
+/// The `String` a `ByVal` parameter takes from a `Variant`, pushed: the value
+/// is converted straight into a temporary (`fd fe`) which the statement
+/// releases, whether the `Variant` is a variable, a record field, an array
+/// element or computed. Returns `None` for a value of another type.
+pub(super) fn string_argument_from_variant(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Option<Code>, LowerErrorKind> {
+    let inner = unparenthesized(id, expr_arena);
+    let mut arena = NodeArena::new();
+    let mut releases = Releases::default();
+    let held = ctx.module.types.get(&inner.0) == Some(&VbaType::Variant);
+    let value = if is_computed_variant(ctx, id, expr_arena) {
+        let value = lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?;
+        releases.variants.extend(value.owned);
+        releases.strings.extend(value.strings);
+        Some(value.node)
+    } else if held && (is_variable(ctx, inner, expr_arena) || variant_field(ctx, inner, expr_arena).is_some())
+    {
+        Some(variant_address(ctx, inner, expr_arena, &mut arena)?)
+    } else if held && is_array_element(ctx, inner, expr_arena) {
+        // The element is read as an assignment of it reads it.
+        Some(lower_variant_element_value(ctx, inner, expr_arena, &mut arena)?)
+    } else {
+        None
+    };
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(value, 2);
+    let mut code = emitter.into_code();
+    let temp = ctx.take_temp(5, true);
+    code.extend_from_slice(&[0xfd, 0xfe]);
+    code.extend_from_slice(&temp.to_le_bytes());
+    releases.strings.push(temp);
+    release_all(ctx, releases);
+    Ok(Some(code))
+}
+
+/// The `String` made of the `Variant` an operator or a call computes, pushed.
+/// What it keeps is released by the statement.
+pub(super) fn string_from_variant(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let (mut arena, root) = number_from_variant(ctx, id, expr_arena, STRING)?;
+    let mut node = *arena.get(root);
+    node.w[1] = FROM_TEMPORARY;
+    let root = arena.alloc(node);
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(root, 2);
+    Ok(emitter.into_code())
 }
 
 /// The address of the `Variant` an operator or a call computes, pushed. What it

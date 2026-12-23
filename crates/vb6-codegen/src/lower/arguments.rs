@@ -15,7 +15,7 @@ use super::file_io::fixed_length;
 use super::intrinsics::emit_coerced_expr_bytes;
 use super::variant_operators::{
     computed_variant_address, converted_number, emit_computed_string, variant_argument,
-    variant_reference_argument, variant_field, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
+    lower_variant_element_value, string_argument_from_variant, string_from_variant, variant_reference_argument, variant_field, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
     string_bytes,
 };
 use super::element::{is_array_element, lower_element_reference};
@@ -386,6 +386,9 @@ pub(super) fn build_byval_arg(
 ) -> Result<Code, LowerErrorKind> {
     let source = ctx.module.types.get(&id.0);
     if matches!(ty, VbaType::String) {
+        if let Some(code) = string_argument_from_variant(ctx, id, expr_arena)? {
+            return Ok(code);
+        }
         // A field or element read where it is.
         let read_in_place = !bracketed
             && source == Some(ty)
@@ -493,6 +496,14 @@ fn string_value(
     {
         return Ok((variant_variable_string(ctx, inner, expr_arena)?, true));
     }
+    if is_computed_variant(ctx, id, expr_arena) {
+        return Ok((string_from_variant(ctx, id, expr_arena)?, true));
+    }
+    if ctx.module.types.get(&inner.0) == Some(&VbaType::Variant)
+        && is_array_element(ctx, inner, expr_arena)
+    {
+        return Ok((variant_element_string(ctx, inner, expr_arena)?, true));
+    }
     if converted_number(ctx, id, expr_arena) {
         let (value, _) = lower_converted(ctx, id, expr_arena, conversion_tag(&VbaType::String), 2)?;
         return Ok((value, true));
@@ -501,6 +512,22 @@ fn string_value(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     Ok((lower_expr_to_bytes(ctx, id, expr_arena)?, false))
+}
+
+/// The `String` made of the `Variant` array element `id`, pushed.
+fn variant_element_string(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let target = conversion_tag(&VbaType::String).ok_or(LowerErrorKind::UnsupportedType)?;
+    let source = conversion_tag(&VbaType::Variant).ok_or(LowerErrorKind::UnsupportedType)?;
+    let mut arena = NodeArena::new();
+    let element = lower_variant_element_value(ctx, id, expr_arena, &mut arena)?;
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(element, 2);
+    emitter.emit_conversion(i32::from(target), i32::from(source));
+    Ok(emitter.into_code())
 }
 
 /// Whether `id` is a `String` that a constant or a variable holds.
