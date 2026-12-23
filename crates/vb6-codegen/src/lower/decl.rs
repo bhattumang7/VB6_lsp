@@ -258,22 +258,6 @@ pub(super) fn class_method_param_is_supported(ty: &VbaType, by_val: bool) -> boo
     )
 }
 
-/// If `func_id` resolves to a local array, return its LdAddr frame offset, element
-/// type, and declared dimension count.
-pub(super) fn array_local_info(
-    ctx: &LowerCtx,
-    func_id: NodeId,
-) -> Option<(i16, VbaType, Option<u16>)> {
-    if let Some(NameResolution::Local { local_idx, .. }) = ctx.module.resolutions.get(&func_id.0) {
-        let var = &ctx.proc.locals[*local_idx];
-        if let VbaType::Array(elem) = &var.vba_type {
-            let offset = ctx.local_slot(*local_idx).ok()?.frame_offset;
-            return Some((offset, (**elem).clone(), var.array_dims));
-        }
-    }
-    None
-}
-
 /// The single subscript index of a 1-D array `Call`'s argument list.
 pub(super) fn single_index(args_id: NodeId, expr_arena: &ExprArena) -> Option<NodeId> {
     if let ExprNode::ArgList { args } = expr_arena.get(args_id) {

@@ -1054,3 +1054,42 @@ fn an_element_of_another_modules_dynamic_array_loads_the_array_first() {
         assert_eq!(module.procs, [proc(&code, &[(11, 0)])], "{statement}");
     }
 }
+
+#[test]
+fn an_element_of_another_modules_dynamic_array_is_read_from_the_loaded_array() {
+    let module = lower("Sub S()\nDim n As Long\nn = values(1)\nEnd Sub\n", "Public values() As Long\n")
+        .expect("load");
+    assert_eq!(module.constants, [variable(0)]);
+    let code = common::bytes("f5 01 00 00 00 76 00 00 9e 71 78 ff 14");
+    assert_eq!(module.procs, [proc(&code, &[(6, 0)])]);
+}
+
+/// The array is locked while the callee holds the element's address.
+#[test]
+fn an_element_of_another_modules_dynamic_array_is_locked_when_passed_by_reference() {
+    let module = lower(
+        "Sub R(x As Long)\nEnd Sub\nSub S()\nR values(1)\nEnd Sub\n",
+        "Public values() As Long\n",
+    )
+    .expect("ByRef");
+    let code = common::bytes("f5 01 00 00 00 76 00 00 2e 78 ff 40 0a 01 00 04 00 2d 78 ff 14");
+    assert_eq!(module.procs[1], proc(&code, &[(6, 0), (13, 1)]));
+}
+
+#[test]
+fn another_modules_dynamic_array_is_walked_from_the_loaded_array() {
+    let module = lower("Sub S()\nDim v\nFor Each v In values\nNext\nEnd Sub\n", "Public values() As Long\n")
+        .expect("For Each");
+    assert_eq!(module.constants, [variable(0)]);
+    let code = common::bytes(
+        "76 00 00 04 6c ff fe 76 64 ff 03 00 19 00 04 6c ff fe 77 64 ff 03 00 0e 00 14",
+    );
+    assert_eq!(module.procs, [proc(&code, &[(1, 0)])]);
+}
+
+#[test]
+fn another_modules_dynamic_array_is_erased_through_its_address() {
+    let module = lower("Sub S()\nErase values\nEnd Sub\n", "Public values() As Long\n").expect("Erase");
+    assert_eq!(module.constants, [variable(0)]);
+    assert_eq!(module.procs, [proc(&common::bytes("05 00 00 5a 14"), &[(1, 0)])]);
+}

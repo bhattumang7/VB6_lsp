@@ -40,9 +40,20 @@ fn a_longer_variable_is_refused() {
             format!("Sub S()\nDim s As String * {length}\nEnd Sub\n"),
             format!("Sub S()\nStatic s As String * {length}\nEnd Sub\n"),
             format!("Dim s As String * {length}\n"),
-            format!("Dim a(3) As String * {length}\n"),
         ] {
             assert_eq!(places(&source), Err(LowerErrorKind::UnsupportedType), "{source}");
+        }
+    }
+}
+
+/// An array variable holds a descriptor or a reference, not its elements, so
+/// the length of the elements does not limit it.
+#[test]
+fn an_array_of_long_strings_is_laid_out_as_any_array() {
+    for length in ["64", "65", "65000"] {
+        for (bounds, size) in [("(3)", 32), ("(3, 4)", 40), ("()", 8)] {
+            let source = format!("Dim a{bounds} As String * {length}\n");
+            assert_eq!(places(&source), Ok((None, size)), "{source}");
         }
     }
 }

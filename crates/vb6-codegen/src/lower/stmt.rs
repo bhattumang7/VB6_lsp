@@ -379,30 +379,53 @@ fn lower_mid_assign(
     Ok(())
 }
 
-/// Resolve a `ReDim` target to `(local index, element VARTYPE, element size)`.
-fn redim_target(ctx: &LowerCtx, name: u32) -> Result<(usize, u16, u16), LowerErrorKind> {
-    let local_idx = ctx
-        .proc
-        .locals
-        .iter()
-        .position(|v| v.sym_id == name)
-        .ok_or(LowerErrorKind::Unresolved)?;
-    let elem = match &ctx.proc.locals[local_idx].vba_type {
-        VbaType::Array(e) => (**e).clone(),
-        _ => return Err(LowerErrorKind::UnsupportedNode),
+/// The dynamic array a `ReDim` names, with its element's VARTYPE and size. The
+/// name is a local's, else a parameter's, else a variable of the module.
+fn redim_target(
+    ctx: &LowerCtx,
+    name: u32,
+) -> Result<(super::assign::Slot, u16, u16), LowerErrorKind> {
+    let resolution = if let Some(local_idx) = ctx.proc.locals.iter().position(|v| v.sym_id == name)
+    {
+        // An array declared by the `ReDim` itself (or declared only further
+        // down) has no frame layout yet.
+        if !ctx.is_placed(local_idx) {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        NameResolution::Local { proc_idx: 0, local_idx }
+    } else if let Some(param_idx) = ctx.proc.params.iter().position(|p| p.sym_id == name) {
+        NameResolution::Param { proc_idx: 0, param_idx }
+    } else {
+        let var_idx = ctx
+            .module
+            .module_vars
+            .iter()
+            .position(|v| v.sym_id == name)
+            .ok_or(LowerErrorKind::Unresolved)?;
+        if ctx.class.is_some() {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        NameResolution::ModuleVar(var_idx)
     };
-    let (vartype, size): (u16, u16) = match elem {
+    let (slot, VbaType::Array(element)) = super::assign::variable_slot(ctx, &resolution)? else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    // An array of declared size cannot be given new bounds.
+    if super::element::declared_dimensions(ctx, &resolution).is_some() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let (vartype, size) = match **element {
         VbaType::Long => (3, 4),
         VbaType::Integer => (2, 2),
         VbaType::Double => (5, 8),
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
-    Ok((local_idx, vartype, size))
+    Ok((slot, vartype, size))
 }
 
-/// `ReDim a(bounds)`: push each dimension's lower and upper bound (Long),
-/// LdAddr the array pointer, then the ReDim opcode (0xfe 0x8e) followed by
-/// dim-count, element VARTYPE, element size, and flags.
+/// `ReDim a(bounds)`: each dimension's lower and upper bound (Long), the
+/// array's address, then the ReDim opcode (0xfe 0x8e, or 0xfe 0x8f to keep the
+/// elements) followed by dim-count, element VARTYPE, element size and flags.
 fn lower_redim(
     ctx: &LowerCtx,
     name: u32,
@@ -411,31 +434,17 @@ fn lower_redim(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
-    let (local_idx, vartype, size) = redim_target(ctx, name)?;
-    // An array declared by the `ReDim` itself (or declared only further down)
-    // has no frame layout yet.
-    if !ctx.is_placed(local_idx) {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    let arr_off = ctx.local_slot(local_idx)?.frame_offset;
+    let (slot, vartype, size) = redim_target(ctx, name)?;
     let bounds_id = bounds.ok_or(LowerErrorKind::UnsupportedNode)?;
     let dim_ids = match expr_arena.get(bounds_id) {
         ExprNode::ArgList { args } => args.clone(),
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
-    // The FIRST `ReDim`/`ReDim Preserve` of a given array (textual
-    // order) is tracked separately from every later one — see
-    // `LowerCtx::redimmed_arrays`: a lone `ReDim Preserve` (no earlier ReDim of that
-    // array in this proc) omits the bare bound's explicit lower-bound-0 push.
-    let is_first_redim = ctx.redimmed_arrays.borrow_mut().insert(local_idx);
     for &d in &dim_ids {
-        lower_redim_dimension(ctx, d, preserve && is_first_redim, expr_arena, out)?;
+        lower_redim_dimension(ctx, d, expr_arena, out)?;
     }
-    out.push(0x04);
-    out.extend_from_slice(&arr_off.to_le_bytes());
+    slot.emit_address(ctx, out);
     out.push(0xfe);
-    // `ReDim Preserve` reallocates while copying existing elements: opcode
-    // 0x8f; a plain `ReDim` discards them: opcode 0x8e.
     out.push(if preserve { 0x8f } else { 0x8e });
     out.extend_from_slice(&(dim_ids.len() as u16).to_le_bytes());
     out.extend_from_slice(&vartype.to_le_bytes());
@@ -444,13 +453,10 @@ fn lower_redim(
     Ok(())
 }
 
-/// Push one `ReDim` dimension's bounds. A bare upper bound's lower bound
-/// defaults to 0, pushed explicitly except for a `Preserve` that is this
-/// array's very first `ReDim` in the proc (`skip_zero_lower`).
+/// Push one `ReDim` dimension's bounds; every dimension takes both.
 fn lower_redim_dimension(
     ctx: &LowerCtx,
     dim: NodeId,
-    skip_zero_lower: bool,
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
@@ -459,9 +465,13 @@ fn lower_redim_dimension(
         out.append(&lower_expr_to_bytes_coerced(ctx, *hi, expr_arena, Some(8))?);
         return Ok(());
     }
-    if !skip_zero_lower {
-        out.extend_from_slice(&[0xf5, 0x00, 0x00, 0x00, 0x00]);
+    // A bare upper bound under `Option Base 1` is not implemented.
+    let base_one = (0..expr_arena.len() as u32)
+        .any(|i| matches!(expr_arena.get(NodeId(i)), ExprNode::OptionBase { value: 1 }));
+    if base_one {
+        return Err(LowerErrorKind::UnsupportedNode);
     }
+    out.extend_from_slice(&[0xf5, 0x00, 0x00, 0x00, 0x00]);
     out.append(&lower_expr_to_bytes_coerced(ctx, dim, expr_arena, Some(8))?);
     Ok(())
 }
@@ -604,30 +614,55 @@ fn lower_call_expr_stmt(
     }
 }
 
-/// `Erase var1[, var2...]`: for each array, LdAddr the array slot then the
-/// erase opcode. A dynamic array is freed (0x5a); a fixed array is
-/// reinitialized in place, which needs its type-descriptor offset — gated.
+/// `Erase var1[, var2...]`: each array's address, then the erase opcode. A
+/// dynamic array is freed. An array of declared size is reinitialized in place:
+/// its address goes into a temporary, whose address the erase takes.
+///
+/// Arrays of records, objects and fixed-length strings are refused, as is a
+/// second array of declared size in one statement and a variable of a class.
 fn lower_erase(ctx: &LowerCtx, vars: &[NodeId], out: &mut Code) -> Result<(), LowerErrorKind> {
+    let mut held_fixed_array = false;
     for &v in vars {
-        let (arr_off, _elem, _dims) =
-            array_local_info(ctx, v).ok_or(LowerErrorKind::UnsupportedNode)?;
-        let is_dynamic = match ctx.module.resolutions.get(&v.0) {
-            Some(NameResolution::Local { local_idx, .. }) => {
-                ctx.proc.locals[*local_idx].array_dims.is_none()
-            }
-            _ => return Err(LowerErrorKind::UnsupportedNode),
+        let resolution = ctx.module.resolutions.get(&v.0).ok_or(LowerErrorKind::Unresolved)?;
+        let (slot, VbaType::Array(element)) = super::assign::variable_slot(ctx, resolution)? else {
+            return Err(LowerErrorKind::UnsupportedNode);
         };
-        out.push(0x04);
-        out.extend_from_slice(&arr_off.to_le_bytes());
-        if !is_dynamic {
-            // A fixed array is reinitialized in place: 0x59 with the array's
-            // data offset (the LdAddr target minus 8), then 0x5a.
+        if !is_plain_element(element)
+            || super::element::fixed_string_length(ctx, resolution).is_some()
+        {
+            return Err(LowerErrorKind::UnsupportedType);
+        }
+        if ctx.class.is_some() && matches!(slot, super::assign::Slot::Module(_)) {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        slot.emit_address(ctx, out);
+        if super::element::declared_dimensions(ctx, resolution).is_some() {
+            if std::mem::replace(&mut held_fixed_array, true) {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
             out.push(0x59);
-            out.extend_from_slice(&(arr_off - 8).to_le_bytes());
+            out.extend_from_slice(&ctx.take_temp(2, false).to_le_bytes());
         }
         out.push(0x5a);
     }
     Ok(())
+}
+
+/// Whether erasing an array of `element` needs no description of the type.
+fn is_plain_element(element: &VbaType) -> bool {
+    matches!(
+        element,
+        VbaType::Byte
+            | VbaType::Boolean
+            | VbaType::Integer
+            | VbaType::Long
+            | VbaType::Single
+            | VbaType::Double
+            | VbaType::Currency
+            | VbaType::Date
+            | VbaType::String
+            | VbaType::Variant
+    )
 }
 
 /// `On expr GoTo/GoSub label-list`: emit the selector coerced to Integer,

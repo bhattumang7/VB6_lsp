@@ -103,12 +103,16 @@ fn plan(
             return Err(LowerErrorKind::UnsupportedType);
         }
         let element = element_var_type(element).ok_or(LowerErrorKind::UnsupportedType)?;
-        let mut code = Code::default();
         let resolution = ctx
             .module
             .resolutions
             .get(&parts.collection_id.0)
             .ok_or(LowerErrorKind::Unresolved)?;
+        // `For Each` cannot walk fixed-length strings.
+        if super::element::fixed_string_length(ctx, resolution).is_some() {
+            return Err(LowerErrorKind::UnsupportedType);
+        }
+        let mut code = Code::default();
         super::element::emit_array(ctx, resolution, &mut code)?;
         let mut temps = ctx.temps.borrow_mut();
         temps.hold(LONG);

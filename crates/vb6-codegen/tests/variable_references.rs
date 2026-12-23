@@ -249,7 +249,7 @@ fn the_remaining_storage_kinds() {
 #[test]
 fn record_references_held_as_objects_and_arrays() {
     let object = RefDescriptor {
-        record_object: true,
+        dynamic_array: true,
         ..storage(1)
     };
     assert_eq!(emit(&object, VALUE, 0, RECORD), with_offset(&[0x6c]));

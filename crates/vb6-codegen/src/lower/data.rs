@@ -139,7 +139,7 @@ pub(super) fn record_layout<'m>(
 }
 
 /// The longest `String * n` whose characters are held where a variable is
-/// declared; a record member holds them whatever its length.
+/// declared; a record member or array element holds them whatever its length.
 pub(super) const LONGEST_INLINE_STRING: u16 = 64;
 
 struct Kinds<'a> {
@@ -156,8 +156,9 @@ impl Kinds<'_> {
         fixed_len: Option<u16>,
         dimensions: Option<u16>,
     ) -> Result<DataKind, LowerErrorKind> {
-        // A longer one is held elsewhere, which is not implemented.
-        if fixed_len.is_some_and(|length| length > LONGEST_INLINE_STRING) {
+        // A longer variable is held elsewhere, which is not implemented.
+        let long = fixed_len.is_some_and(|length| length > LONGEST_INLINE_STRING);
+        if long && !matches!(ty, VbaType::Array(_)) {
             return Err(LowerErrorKind::UnsupportedType);
         }
         match ty {

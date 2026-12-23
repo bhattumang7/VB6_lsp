@@ -241,6 +241,9 @@ fn unsupported_loops_are_refused() {
             LowerErrorKind::UnsupportedType,
         ),
         ("Sub S()\nStatic v\nDim c\nFor Each v In c\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        // Arrays of fixed-length strings.
+        ("Dim a(3) As String * 4\nSub S()\nDim v\nFor Each v In a\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        ("Dim a() As String * 100\nSub S()\nDim v\nFor Each v In a\nNext\nEnd Sub\n", LowerErrorKind::UnsupportedType),
     ] {
         assert_eq!(lower(source).result.expect_err(source), error, "{source}");
     }

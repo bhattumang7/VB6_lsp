@@ -75,7 +75,7 @@ impl<'a> Emitter<'a> {
         let mut n_type = n_type_in;
         let mut n_op = n_op_in;
         let mut target = Self::reference_base(desc, n_type);
-        if n_type == 0x12 && desc.record_object {
+        if n_type == 0x12 && desc.dynamic_array {
             n_type = 0x17;
         } else {
             Self::map_operator_type(n_type, &mut n_op);

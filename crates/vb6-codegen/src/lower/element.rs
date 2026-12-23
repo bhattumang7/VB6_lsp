@@ -64,10 +64,18 @@ pub(super) fn lower_variant_element_operand(
 
 /// The number of dimensions an array variable declares. A dynamic array and an
 /// array parameter declare none.
-fn declared_dimensions(ctx: &LowerCtx, resolution: &NameResolution) -> Option<u16> {
+pub(super) fn declared_dimensions(ctx: &LowerCtx, resolution: &NameResolution) -> Option<u16> {
     match resolution {
         NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].array_dims,
         other => ctx.module_variable(other).and_then(|(variable, _)| variable.array_dims),
+    }
+}
+
+/// The length an array of `String * n` declares for its elements.
+pub(super) fn fixed_string_length(ctx: &LowerCtx, resolution: &NameResolution) -> Option<u16> {
+    match resolution {
+        NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].fixed_string_len,
+        other => ctx.module_variable(other).and_then(|(variable, _)| variable.fixed_string_len),
     }
 }
 
@@ -116,11 +124,7 @@ pub(super) fn lower_element_reference(
         return Err(LowerErrorKind::UnsupportedNode);
     };
     let dimensions = declared_dimensions(ctx, resolution);
-    // The length, for `String * n`.
-    let fixed_length = match resolution {
-        NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].fixed_string_len,
-        other => ctx.module_variable(other).and_then(|(variable, _)| variable.fixed_string_len),
-    };
+    let fixed_length = fixed_string_length(ctx, resolution);
     // `a()` names the whole array.
     if args.is_empty() || dimensions.is_some_and(|d| usize::from(d) != args.len()) {
         return Err(LowerErrorKind::UnsupportedNode);

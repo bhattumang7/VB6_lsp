@@ -100,8 +100,9 @@ pub struct RefDescriptor {
     pub constant: Option<Constant>,
     /// The offset in the module of an own-module variable.
     pub second: u16,
-    /// A record-typed reference whose class holds it as an object.
-    pub record_object: bool,
+    /// An array variable that is dynamic: it holds a reference to the array, so
+    /// a load takes what it holds and not its address.
+    pub dynamic_array: bool,
     /// The referenced object is an array of records.
     pub array_of_records: bool,
 }

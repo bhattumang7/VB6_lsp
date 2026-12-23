@@ -531,7 +531,6 @@ fn lower_body<'m>(
         param_slots,
         global_offsets,
         temps: RefCell::new(temps::TempPool::new(ProcFrame::new())),
-        redimmed_arrays: RefCell::new(std::collections::HashSet::new()),
         labels: RefCell::new(Vec::new()),
         goto_patches: RefCell::new(Vec::new()),
         numeric_labels: RefCell::new(Vec::new()),
@@ -898,13 +897,6 @@ struct LowerCtx<'m> {
     global_offsets: Vec<Option<u16>>,
     /// The frame cursor past the locals and the temporaries taken from it.
     temps: RefCell<temps::TempPool>,
-    /// Array-local indices that have already had a `ReDim` (Preserve or not)
-    /// lowered earlier in this procedure (textual/tree-walk order). A
-    /// `ReDim Preserve` reaching the same local again pushes an explicit
-    /// lower-bound-0 literal for a bare upper bound; a first `ReDim Preserve`
-    /// omits the push. The behaviour across branches and loops follows textual
-    /// order.
-    redimmed_arrays: RefCell<std::collections::HashSet<usize>>,
     /// Label definitions: `(label, byte offset)`, filled as labels are emitted.
     labels: RefCell<Vec<(LabelRef, u16)>>,
     /// Pending `GoTo` jumps: `(target label, patch offset)`, patched at proc end.

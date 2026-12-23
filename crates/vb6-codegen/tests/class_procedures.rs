@@ -404,7 +404,7 @@ fn what_is_not_implemented_in_a_class_is_refused() {
         ("Sub S()\nStatic n As Long\nn = 1\nEnd Sub\n", UnsupportedNode),
         ("Function F() As Long()\nEnd Function\n", UnsupportedType),
         ("Private a(3) As Long\nSub S()\na(1) = 2\nEnd Sub\n", UnsupportedNode),
-        ("Private a() As Long\nSub S()\nReDim a(3)\nEnd Sub\n", LowerErrorKind::Unresolved),
+        ("Private a() As Long\nSub S()\nReDim a(3)\nEnd Sub\n", UnsupportedNode),
         (
             "Private Type R\nf As Long\nEnd Type\nPrivate r As R\nSub S()\nr.f = 1\nEnd Sub\n",
             UnsupportedType,
