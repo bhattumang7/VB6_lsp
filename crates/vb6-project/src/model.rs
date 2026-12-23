@@ -467,7 +467,7 @@ impl Selection {
                 session: sessions[i].take().expect("every project is analysed"),
                 dependencies: std::mem::take(&mut kept[i]),
                 type_libraries: d.type_libraries,
-                exported: exported[i].take().unwrap_or(Library { name: String::new(), types: Vec::new() }),
+                exported: exported[i].take().unwrap_or_default(),
                 conditional_compilation: d.vbp.compilation.conditional_compile,
             })
             .collect();

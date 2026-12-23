@@ -30,6 +30,9 @@ pub struct ImportRequest<'a> {
 
 pub trait ImportResolver {
     fn resolve(&self, request: &ImportRequest<'_>) -> Option<ImportedType>;
+
+    /// The names of the members of an imported interface and of the interfaces it derives from.
+    fn member_names(&self, request: &ImportRequest<'_>) -> Option<Vec<String>>;
 }
 
 /// A GUID as the comparison key: lower case, without braces.
@@ -69,34 +72,44 @@ impl SearchImports {
     }
 }
 
+impl SearchImports {
+    /// What `find` answers for the imported type, given its library and its index there.
+    fn in_file<T>(&self, request: &ImportRequest<'_>, find: impl FnOnce(&TypeLib<'_>, usize) -> Option<T>) -> Option<T> {
+        let (bytes, index) = self.find_file(request.file)?;
+        let lib = TypeLib::parse(type_library_bytes(&bytes, index).ok()?).ok()?;
+        find(&lib, index_in(&lib, request)?)
+    }
+}
+
 impl ImportResolver for SearchImports {
     fn resolve(&self, request: &ImportRequest<'_>) -> Option<ImportedType> {
-        if let Some((bytes, index)) = self.find_file(request.file) {
-            if let Ok(image) = type_library_bytes(&bytes, index) {
-                if let Ok(lib) = TypeLib::parse(image) {
-                    if let Some(found) = type_in(&lib, request) {
-                        return Some(found);
-                    }
-                }
-            }
+        if let Some(found) = self.in_file(request, super::msft::imported_type) {
+            return Some(found);
         }
         if request.library_guid == STDOLE_GUID {
             return super::stdole_table::stdole_type(request.type_guid, request.type_index);
         }
         None
     }
+
+    fn member_names(&self, request: &ImportRequest<'_>) -> Option<Vec<String>> {
+        let found = self.in_file(request, |lib, index| Some(super::msft::interface_member_names(lib, index, self)));
+        if found.is_none() && request.library_guid == STDOLE_GUID {
+            return super::stdole_table::stdole_member_names(request.type_guid, request.type_index);
+        }
+        found
+    }
 }
 
-fn type_in(lib: &TypeLib<'_>, request: &ImportRequest<'_>) -> Option<ImportedType> {
-    let index = match (request.type_guid, request.type_index) {
+/// The index in `lib` of the type `request` asks for.
+fn index_in(lib: &TypeLib<'_>, request: &ImportRequest<'_>) -> Option<usize> {
+    match (request.type_guid, request.type_index) {
         (Some(wanted), _) => (0..lib.typeinfo_count()).find(|&i| {
             lib.typeinfo(i)
                 .ok()
                 .and_then(|ti| lib.guid(ti.guid_offset()))
                 .is_some_and(|g| guid_key(&g.to_string()) == wanted)
-        })?,
-        (None, Some(i)) => i,
-        (None, None) => return None,
-    };
-    super::msft::imported_type(lib, index)
+        }),
+        (None, index) => index,
+    }
 }

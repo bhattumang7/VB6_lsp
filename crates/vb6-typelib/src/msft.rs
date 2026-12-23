@@ -6,7 +6,8 @@
 
 use super::imports::{guid_key, ImportRequest, ImportResolver, ImportedType};
 use super::names::*;
-use msft_typelib::{ConstValue, FuncRecord, ResolvedHreftype, TypeDescription, TypeInfoEntry, TypeKind, TypeLib};
+use std::collections::{BTreeSet, HashSet};
+use msft_typelib::{ImpFile, ImpInfo, ConstValue, FuncRecord, ResolvedHreftype, TypeDescription, TypeInfoEntry, TypeKind, TypeLib};
 use vb6_engine::session::{
     Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
     LibraryText, LibraryTypeKind, StoredDefault, StoredText,
@@ -36,8 +37,18 @@ pub fn read_library(data: &[u8], imports: &dyn ImportResolver) -> Result<(Librar
             types.push(t);
         }
     }
+    let names = reader.names().into_iter().collect();
     let unresolved = reader.unresolved.into_inner();
-    Ok((Library { name, types }, unresolved))
+    Ok((Library { name, types, names }, unresolved))
+}
+
+/// The names of the members of the interface `index` of the library and of all the interfaces it
+/// derives from, in whichever library.
+pub fn interface_member_names(lib: &TypeLib<'_>, index: usize, imports: &dyn ImportResolver) -> Vec<String> {
+    let reader = Reader { lib, library: String::new(), imports, unresolved: Default::default() };
+    let mut out = Vec::new();
+    reader.interface_names(index, 0, &mut out);
+    out
 }
 
 /// The GUID of the library `data` holds, lower case without braces.
@@ -67,6 +78,97 @@ impl Reader<'_, '_> {
         self.lib.name(ti.name_offset()).unwrap_or_default().to_string()
     }
 
+    /// Every name the library has: [`Library::names`].
+    fn names(&self) -> BTreeSet<String> {
+        // An entry no type is the owner of names the library itself or a parameter.
+        let mut names: BTreeSet<String> = self
+            .lib
+            .names()
+            .filter(|entry| entry.hreftype() != -1)
+            .filter_map(|entry| self.name_at(entry.offset() as i32))
+            .collect();
+        let mut inherited = Vec::new();
+        for ti in (0..self.lib.typeinfo_count()).filter_map(|i| self.lib.typeinfo(i).ok()) {
+            if ti.typekind() != TypeKind::CoClass || ti.flags() & TYPEFLAG_FAPPOBJECT as u32 == 0 {
+                continue;
+            }
+            let used_through = self.lib.impl_types(&ti).find(|i| i.is_default() && !i.is_source());
+            if let Some(interface) = used_through {
+                self.names_through(interface.reftype(), 0, &mut inherited);
+            }
+        }
+        let own: HashSet<String> = names.iter().map(|name| name.to_lowercase()).collect();
+        names.extend(inherited.into_iter().filter(|name| !own.contains(&name.to_lowercase())));
+        names
+    }
+
+    fn name_at(&self, offset: i32) -> Option<String> {
+        let (name, _, _) = encoding_rs::WINDOWS_1252.decode(self.lib.name_bytes(offset)?);
+        Some(name.into_owned()).filter(|name| !name.is_empty())
+    }
+
+    /// Adds the names of the members of an interface of this library and of its bases.
+    fn interface_names(&self, index: usize, depth: usize, out: &mut Vec<String>) {
+        let Ok(ti) = self.lib.typeinfo(index) else { return };
+        if !matches!(ti.typekind(), TypeKind::Interface | TypeKind::Dispatch) {
+            return;
+        }
+        let funcs = (0..ti.func_count() as usize).filter_map(|i| self.lib.func_name_offset(&ti, i));
+        let vars = (0..ti.var_count() as usize).filter_map(|i| self.lib.var_name_offset(&ti, i));
+        out.extend(funcs.chain(vars).filter_map(|offset| self.name_at(offset)));
+        if ti.cimpltypes() == 0 || depth >= DEPTH_LIMIT {
+            return;
+        }
+        let base = match (ti.typekind(), ti.datatype1()) {
+            // A dispatch interface that names no base derives from the library's `IDispatch`.
+            (TypeKind::Dispatch, -1) => self.lib.dispatchpos(),
+            (_, base) => base,
+        };
+        if base != -1 {
+            self.names_through(base, depth + 1, out);
+        }
+    }
+
+    /// As [`Self::interface_names`], for the interface reached through `hreftype`.
+    fn names_through(&self, hreftype: i32, depth: usize, out: &mut Vec<String>) {
+        match self.lib.resolve_hreftype_full(hreftype) {
+            Some(ResolvedHreftype::Internal(index)) => self.interface_names(index, depth, out),
+            Some(ResolvedHreftype::External { imp_info, imp_file: Some(file) }) => {
+                let found = self.import(&imp_info, &file, |request| self.imports.member_names(request));
+                out.extend(found.into_iter().flatten());
+            }
+            _ => {}
+        }
+    }
+
+    /// What `find` answers for a type of another library. The library's file is noted as missing
+    /// when it answers nothing.
+    fn import<T>(
+        &self,
+        imp_info: &ImpInfo<'_>,
+        file: &ImpFile<'_>,
+        find: impl FnOnce(&ImportRequest<'_>) -> Option<T>,
+    ) -> Option<T> {
+        let library_guid = guid_key(&self.lib.guid(file.guid_offset())?.to_string());
+        let by_guid = imp_info.flags() & 0x10000 != 0;
+        let type_guid = if by_guid { self.lib.guid(imp_info.guid_offset()).map(|g| guid_key(&g.to_string())) } else { None };
+        let type_index = if by_guid { None } else { usize::try_from(imp_info.guid_offset()).ok() };
+        let file_name = file.filename().unwrap_or_default();
+        let found = find(&ImportRequest {
+            file: file_name,
+            library_guid: &library_guid,
+            type_guid: type_guid.as_deref(),
+            type_index,
+        });
+        if found.is_none() {
+            let mut missing = self.unresolved.borrow_mut();
+            if !missing.iter().any(|m| m == file_name) {
+                missing.push(file_name.to_string());
+            }
+        }
+        found
+    }
+
     /// The type reached through `hreftype`, with aliases followed to what they stand for.
     fn resolve(&self, hreftype: i32, depth: usize) -> Option<Target> {
         match self.lib.resolve_hreftype_full(hreftype)? {
@@ -87,25 +189,7 @@ impl Reader<'_, '_> {
                 Some(Target { name: self.own_name(&ti), object, plain: false })
             }
             ResolvedHreftype::External { imp_info, imp_file } => {
-                let file = imp_file?;
-                let library_guid = guid_key(&self.lib.guid(file.guid_offset())?.to_string());
-                let by_guid = imp_info.flags() & 0x10000 != 0;
-                let type_guid = if by_guid { self.lib.guid(imp_info.guid_offset()).map(|g| guid_key(&g.to_string())) } else { None };
-                let type_index = if by_guid { None } else { usize::try_from(imp_info.guid_offset()).ok() };
-                let file_name = file.filename().unwrap_or_default();
-                let found = self.imports.resolve(&ImportRequest {
-                    file: file_name,
-                    library_guid: &library_guid,
-                    type_guid: type_guid.as_deref(),
-                    type_index,
-                });
-                let Some(found) = found else {
-                    let mut missing = self.unresolved.borrow_mut();
-                    if !missing.iter().any(|m| m == file_name) {
-                        missing.push(file_name.to_string());
-                    }
-                    return None;
-                };
+                let found = self.import(&imp_info, &imp_file?, |request| self.imports.resolve(request))?;
                 Some(self.qualified(found))
             }
         }
@@ -499,6 +583,10 @@ pub fn imported_type(lib: &TypeLib<'_>, index: usize) -> Option<ImportedType> {
     struct NoImports;
     impl ImportResolver for NoImports {
         fn resolve(&self, _: &ImportRequest<'_>) -> Option<ImportedType> {
+            None
+        }
+
+        fn member_names(&self, _: &ImportRequest<'_>) -> Option<Vec<String>> {
             None
         }
     }

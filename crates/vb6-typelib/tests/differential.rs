@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use vb6_engine::session::{Library, LibraryText, StoredText};
 use vb6_typelib::files::read_from_files_searching;
-use vb6_typelib::msft::exported_types;
+use msft_typelib::TypeLib;
+use vb6_typelib::imports::SearchImports;
+use vb6_typelib::msft::{exported_types, interface_member_names};
 use vb6_typelib::pe::type_library_bytes;
 use vb6_typelib::{load_library, TypeLibraryRequest};
 
@@ -46,6 +48,10 @@ fn request_for(path: &Path, bytes: &[u8]) -> Option<TypeLibraryRequest> {
 fn first_difference(file: &Library, system: &Library) -> Option<String> {
     if file == system {
         return None;
+    }
+    if file.names != system.names {
+        let only = |a: &Library, b: &Library| a.names.iter().filter(|n| !b.names.contains(n)).cloned().collect::<Vec<_>>();
+        return Some(format!("names of {}: only file {:?}, only system {:?}", file.name, only(file, system), only(system, file)));
     }
     if file.name != system.name || file.types.len() != system.types.len() {
         return Some(format!("library {} ({} types) against {} ({} types)", file.name, file.types.len(), system.name, system.types.len()));
@@ -134,6 +140,11 @@ fn the_built_in_description_of_the_automation_library_matches_the_installed_one(
                 let by_guid = vb6_typelib::stdole_type(Some(&guid), None).unwrap();
                 assert_eq!(by_guid, by_index, "guid {guid}");
             }
+            let lib = TypeLib::parse(image).unwrap();
+            let members = interface_member_names(&lib, index, &SearchImports { directories: vec![] });
+            // A property is listed once for each way it is reached.
+            let once: Vec<String> = members.iter().enumerate().filter(|(i, n)| !members[..*i].contains(n)).map(|(_, n)| n.clone()).collect();
+            assert_eq!(vb6_typelib::stdole_member_names(None, Some(index)).unwrap(), once, "members of index {index}");
         }
         return;
     }

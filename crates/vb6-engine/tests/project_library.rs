@@ -72,7 +72,7 @@ fn class_type(name: &str, instancing: Option<Instancing>, members: Vec<LibraryMe
 fn a_standard_exe_exposes_nothing() {
     let cls = public_class("clsA", "Public Sub Run()\nEnd Sub\n");
     let lib = export(&[("clsA.cls", &cls)], ProjectKind::Exe, project("App"));
-    assert_eq!(lib, Library { name: "App".into(), types: vec![] });
+    assert_eq!(lib, Library { name: "App".into(), ..Default::default() });
 }
 
 #[test]
@@ -91,6 +91,7 @@ fn only_exposed_classes_of_an_activex_dll_are_in_the_library() {
         Library {
             name: "Lib".into(),
             types: vec![class_type("clsPublic", Some(Instancing::MultiUse), vec![method("Run", None, vec![])])],
+            names: vec![],
         }
     );
 }
@@ -307,6 +308,7 @@ fn a_type_of_a_referenced_library_is_qualified_with_it() {
     let ado = Library {
         name: "ADODB".into(),
         types: vec![LibraryType { name: "Recordset".into(), kind: LibraryTypeKind::Class, ..Default::default() }],
+        ..Default::default()
     };
     let mut config = project("Data");
     config.libraries.push(ado);

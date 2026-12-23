@@ -9,9 +9,10 @@ use vb6_engine::session::{
     Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
     LibraryText, LibraryTypeKind, StoredDefault, StoredText,
 };
-use windows::core::{BSTR, GUID, HSTRING};
+use std::collections::BTreeSet;
+use windows::core::{BOOL, BSTR, GUID, HSTRING, PWSTR};
 use windows::Win32::System::Com::{
-    CoInitializeEx, CoUninitialize, ELEMDESC, FUNCDESC, ITypeInfo, ITypeLib, TYPEDESC,
+    CoInitializeEx, CoUninitialize, ELEMDESC, FUNCDESC, ITypeInfo, ITypeLib, TYPEATTR, TYPEDESC,
     COINIT_MULTITHREADED, INVOKE_FUNC, INVOKE_PROPERTYGET, INVOKE_PROPERTYPUT,
     INVOKE_PROPERTYPUTREF, TKIND_ALIAS, TKIND_COCLASS, TKIND_DISPATCH, TKIND_ENUM,
     TKIND_INTERFACE, TKIND_MODULE, TKIND_RECORD, TKIND_UNION, VAR_CONST,
@@ -118,7 +119,87 @@ unsafe fn describe(lib: &ITypeLib) -> windows::core::Result<Library> {
             types.push(t);
         }
     }
-    Ok(Library { name, types })
+    let names = names_in(lib)?;
+    Ok(Library { name, types, names })
+}
+
+/// Every name the library has: [`Library::names`].
+unsafe fn names_in(lib: &ITypeLib) -> windows::core::Result<Vec<String>> {
+    let mut candidates = BTreeSet::new();
+    for index in 0..lib.GetTypeInfoCount() {
+        let info = lib.GetTypeInfo(index)?;
+        candidates.extend(bstr(|p| info.GetDocumentation(-1, Some(p), None, std::ptr::null_mut(), None)));
+        let a = attributes(&info)?;
+        member_names(&info, &a, &mut candidates)?;
+        if a.typekind == TKIND_COCLASS && a.wTypeFlags & TYPEFLAG_FAPPOBJECT != 0 {
+            let mut next = default_interface(&info, a.cImplTypes)?;
+            let mut guard = 0;
+            while let Some(interface) = next.filter(|_| guard < 32) {
+                guard += 1;
+                let a = attributes(&interface)?;
+                member_names(&interface, &a, &mut candidates)?;
+                next = match a.cImplTypes {
+                    0 => None,
+                    _ => Some(interface.GetRefTypeInfo(interface.GetRefTypeOfImplType(0)?)?),
+                };
+            }
+        }
+    }
+    // An interface seen as a dispatch interface lists the members of its bases, which the library
+    // need not have: it says itself which of the names are its own, and how it spells them.
+    let mut names = BTreeSet::new();
+    for candidate in candidates {
+        let mut buffer: Vec<u16> = candidate.encode_utf16().chain([0]).collect();
+        let mut found = BOOL(0);
+        lib.IsName(PWSTR(buffer.as_mut_ptr()), 0, &mut found)?;
+        if found.as_bool() {
+            buffer.pop();
+            names.insert(String::from_utf16_lossy(&buffer));
+        }
+    }
+    Ok(names.into_iter().collect())
+}
+
+unsafe fn attributes(info: &ITypeInfo) -> windows::core::Result<TYPEATTR> {
+    let attr = info.GetTypeAttr()?;
+    let a = *attr;
+    info.ReleaseTypeAttr(attr);
+    Ok(a)
+}
+
+/// The interface a class is used through.
+unsafe fn default_interface(class: &ITypeInfo, count: u16) -> windows::core::Result<Option<ITypeInfo>> {
+    for i in 0..u32::from(count) {
+        let flags = class.GetImplTypeFlags(i)?.0;
+        if flags & IMPLTYPEFLAG_FDEFAULT != 0 && flags & IMPLTYPEFLAG_FSOURCE == 0 {
+            return Ok(Some(class.GetRefTypeInfo(class.GetRefTypeOfImplType(i)?)?));
+        }
+    }
+    Ok(None)
+}
+
+/// Adds the names of the members a type lists.
+unsafe fn member_names(info: &ITypeInfo, a: &TYPEATTR, out: &mut BTreeSet<String>) -> windows::core::Result<()> {
+    let mut ids = Vec::new();
+    for i in 0..u32::from(a.cFuncs) {
+        let desc = info.GetFuncDesc(i)?;
+        ids.push((*desc).memid);
+        info.ReleaseFuncDesc(desc);
+    }
+    for i in 0..u32::from(a.cVars) {
+        let desc = info.GetVarDesc(i)?;
+        ids.push((*desc).memid);
+        info.ReleaseVarDesc(desc);
+    }
+    for id in ids {
+        let mut name = [BSTR::new()];
+        let mut count = 0;
+        info.GetNames(id, &mut name, &mut count)?;
+        if count > 0 && !name[0].is_empty() {
+            out.insert(name[0].to_string());
+        }
+    }
+    Ok(())
 }
 
 /// What a reference type is, as far as parameter passing and spelling need.
@@ -286,7 +367,7 @@ impl Reader {
     unsafe fn members_of(
         &self,
         info: &ITypeInfo,
-        a: &windows::Win32::System::Com::TYPEATTR,
+        a: &TYPEATTR,
         kind: LibraryTypeKind,
         out: &mut Vec<LibraryMember>,
     ) -> windows::core::Result<()> {

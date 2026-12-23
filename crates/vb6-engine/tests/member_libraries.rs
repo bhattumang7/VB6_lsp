@@ -104,6 +104,7 @@ fn ado() -> Library {
                 members: vec![member("Value", LibraryMemberKind::Field, Some("Variant"))],
             },
         ],
+        names: vec![],
     }
 }
 
@@ -123,6 +124,7 @@ fn app() -> Library {
             instancing: None,
             members: vec![member("Path", LibraryMemberKind::PropertyGet, Some("String"))],
         }],
+        names: vec![],
     }
 }
 

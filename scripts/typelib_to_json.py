@@ -12,7 +12,8 @@ and members, and writes a JSON array of libraries.
 With no `--library`, every library found is written. The output is
 deterministic: types and members keep the order of the type library.
 
-Only what name resolution needs is kept: type kinds, the interface and
+Every name of the library is listed, for the spelling of names. Otherwise only
+what name resolution needs is kept: type kinds, the interface and
 coclass links, member names and kinds, result type names, parameter counts,
 the default member and the types and values of constants. Help strings and
 GUIDs are not.
@@ -213,6 +214,39 @@ def read_library(data, base):
     return tl.name(tl.name_offset), types
 
 
+# The members of the interfaces every other derives from.
+BASE_MEMBERS = {
+    "IUnknown": ["AddRef", "QueryInterface", "Release"],
+    "IDispatch": ["AddRef", "GetIDsOfNames", "GetTypeInfo", "GetTypeInfoCount", "Invoke",
+                  "QueryInterface", "Release"],
+}
+
+
+def read_names(data, base, types):
+    """Every name a library has: those of its types and of all their members,
+    and those its global objects take from interfaces of other libraries."""
+    tl = TypeLib(data, base)
+    off, length = tl.seg["nametab"]
+    names, o = set(), 0
+    while o + 12 <= length:
+        # An entry no type is the owner of names the library or a parameter.
+        if tl.i32(off + o) != -1:
+            names.add(tl.name(o))
+        o += 12 + ((tl.u32(off + o + 8) & 0xFF) + 3 & ~3)
+    own = {n.lower() for n in names}
+    by_name = {t["name"]: t for t in types}
+    for t in types:
+        if t["kind"] != TKIND_COCLASS or not t["flags"] & TYPEFLAG_APPOBJECT:
+            continue
+        ref = next(n for n, fl in t["impl"] if fl & 3 == IMPLTYPE_DEFAULT)
+        while ref in by_name:
+            t = by_name[ref]
+            ref = t["impl"][0][0] if t["impl"] else "IDispatch" if t["kind"] == TKIND_DISPATCH else None
+        if ref is not None:
+            names.update(n for n in BASE_MEMBERS[ref] if n.lower() not in own)
+    return sorted(names)
+
+
 # ── engine schema ───────────────────────────────────────────────────────────
 
 IGNORED_BASES = {"IUnknown", "IDispatch"}
@@ -309,7 +343,8 @@ def main():
         name, types = read_library(data, base)
         if wanted and name.lower() not in wanted:
             continue
-        libs.append({"name": name, "types": [e for e in map(engine_type, types) if e]})
+        libs.append({"name": name, "types": [e for e in map(engine_type, types) if e],
+                     "names": read_names(data, base, types)})
     text = json.dumps(libs, indent=1, ensure_ascii=True) + "\n"
     if args.out:
         open(args.out, "w").write(text)

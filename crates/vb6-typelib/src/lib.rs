@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use vb6_engine::session::Library;
 
 pub use name_hash::{name_hash, name_hash_ansi};
-pub use stdole_table::stdole_type;
+pub use stdole_table::{stdole_member_names, stdole_type};
 
 /// A library a project references.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

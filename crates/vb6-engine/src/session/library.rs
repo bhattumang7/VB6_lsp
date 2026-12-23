@@ -17,11 +17,18 @@ use crate::sema::project::{ConstantValue, KnownConstant};
 use crate::sema::types::VbaType;
 
 /// One external library.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct Library {
     /// The name VB6 code qualifies the library's types with (`ADODB`, `VB`).
     pub name: String,
     pub types: Vec<LibraryType>,
+    /// Every name the library has, as it spells them, which is how a project that references it
+    /// spells the names it does not declare: those of all types and members, the hidden and
+    /// restricted ones that `types` leaves out included, and those its global objects take from
+    /// interfaces of other libraries. Not the library's own name, nor those of parameters. Empty
+    /// for a library that is a project, which gives no spelling.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub names: Vec<String>,
 }
 
 /// The kind of a library type.

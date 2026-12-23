@@ -42,7 +42,7 @@ impl Session {
                 self.export_module(mi, m, kind, &mut types);
             }
         }
-        Library { name: self.config.project_name.clone().unwrap_or_default(), types }
+        Library { name: self.config.project_name.clone().unwrap_or_default(), types, names: Vec::new() }
     }
 
     fn export_module(&self, mi: usize, m: &ModuleData, kind: ProjectKind, out: &mut Vec<LibraryType>) {

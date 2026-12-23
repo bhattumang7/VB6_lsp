@@ -64,3 +64,45 @@ pub fn stdole_type(type_guid: Option<&str>, type_index: Option<usize>) -> Option
             object: *object,
         })
 }
+
+/// (index in the library, index of the interface it derives from, names of its own members).
+const INTERFACE_MEMBERS: &[(usize, Option<usize>, &[&str])] = &[
+    (3, None, &["QueryInterface", "AddRef", "Release"]),
+    (4, Some(3), &["GetTypeInfoCount", "GetTypeInfo", "GetIDsOfNames", "Invoke"]),
+    (5, Some(3), &["Next", "Skip", "Reset", "Clone"]),
+    (
+        30,
+        Some(3),
+        &[
+            "Name", "Size", "Bold", "Italic", "Underline", "Strikethrough", "Weight", "Charset", "hFont", "Clone",
+            "IsEqual", "SetRatio", "AddRefHfont", "ReleaseHfont",
+        ],
+    ),
+    (31, Some(4), &["Name", "Size", "Bold", "Italic", "Underline", "Strikethrough", "Weight", "Charset"]),
+    (
+        34,
+        Some(3),
+        &[
+            "Handle", "hPal", "Type", "Width", "Height", "Render", "CurDC", "SelectPicture", "KeepOriginalFormat",
+            "PictureChanged", "SaveAsFile", "Attributes", "SetHdc",
+        ],
+    ),
+    (35, Some(4), &["Render", "Handle", "hPal", "Type", "Width", "Height"]),
+    (40, Some(4), &["FontChanged"]),
+];
+
+/// The names of the members of the interface of `stdole` with the given GUID or index, and of
+/// the interfaces it derives from. A type that is no interface has none.
+pub fn stdole_member_names(type_guid: Option<&str>, type_index: Option<usize>) -> Option<Vec<String>> {
+    let (index, ..) = STDOLE_TYPES.iter().find(|(index, guid, ..)| match type_guid {
+        Some(wanted) => *guid == Some(wanted),
+        None => Some(*index) == type_index,
+    })?;
+    let mut names = Vec::new();
+    let mut next = Some(*index);
+    while let Some((_, base, own)) = INTERFACE_MEMBERS.iter().find(|(index, ..)| Some(*index) == next) {
+        names.extend(own.iter().map(|name| name.to_string()));
+        next = *base;
+    }
+    Some(names)
+}

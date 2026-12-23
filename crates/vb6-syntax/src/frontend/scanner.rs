@@ -16,6 +16,7 @@
 //! `intern_keywords` interns the standard set of keywords.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::double_byte::CodePage;
 use super::keyword_table::KEYWORD_TABLE;
@@ -72,6 +73,32 @@ impl NameSpellings {
     }
 }
 
+/// How the libraries a project references spell their names, which is how VB6 spells a name that
+/// the project uses and does not declare. See [`ScannerContext::set_library_names`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LibraryNames {
+    /// By [`ScannerContext::name_key`].
+    names: HashMap<String, String>,
+}
+
+impl LibraryNames {
+    /// The names of the libraries, those of the library referenced first first: where several
+    /// have a name, the first gives its spelling. `lcid` is that of the project's modules.
+    pub fn new<S: AsRef<str>>(names: impl IntoIterator<Item = S>, lcid: u32) -> Self {
+        let mut spelled = HashMap::new();
+        for name in names {
+            let name = name.as_ref();
+            spelled.entry(name_key_in(lcid, name)).or_insert_with(|| name.to_string());
+        }
+        Self { names: spelled }
+    }
+
+    /// The spelling of the name whose key is `key`, if a library has the name.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.names.get(key).map(String::as_str)
+    }
+}
+
 /// The scanner context — contains the symbol table and keyword mapping.
 pub struct ScannerContext {
     /// LCID used for name hashing.
@@ -103,6 +130,8 @@ pub struct ScannerContext {
     by_key: HashMap<String, SymId>,
     /// The names of the modules read before this one.
     earlier: NameSpellings,
+    /// The names of the libraries the module sees.
+    libraries: Arc<LibraryNames>,
     /// Id-ordered name table (the slot array); only grown when
     /// `mode_flags != 0`. Index `k` holds the symbol with id `(k + 1) << 1`.
     name_index: Vec<SymId>,
@@ -145,6 +174,7 @@ impl ScannerContext {
             symbols: Vec::new(),
             by_key: HashMap::new(),
             earlier: NameSpellings::default(),
+            libraries: Arc::default(),
             name_index: Vec::new(),
             token_table: vec![None; n],
             keyword_len: vec![0u8; n],
@@ -167,12 +197,7 @@ impl ScannerContext {
     /// The code page the module's language implies when it is a double-byte one (Japanese 932,
     /// Chinese 936 or 950, Korean 949).
     pub fn dbcs_code_page(&self) -> Option<u16> {
-        match self.lcid & 0x3ff {
-            0x11 => Some(932),
-            0x12 => Some(949),
-            0x04 => Some(if matches!(self.lcid, 0x0804 | 0x1004) { 936 } else { 950 }),
-            _ => None,
-        }
+        dbcs_code_page_of(self.lcid)
     }
 
     /// Whether `b` leads a two-byte character in the module's code page.
@@ -221,10 +246,7 @@ impl ScannerContext {
 
     /// What `name` is looked up by: names with the same key are the same name.
     pub fn name_key(&self, name: &str) -> String {
-        match self.dbcs_code_page().and_then(CodePage::from_number) {
-            Some(page) => page.name_key(&ansi_bytes(name)).into_iter().map(ansi_char).collect(),
-            None => fold_name(name),
-        }
+        name_key_in(self.lcid, name)
     }
 
     /// Look up `name` returning the existing symbol, or allocate and link a new one.
@@ -347,11 +369,7 @@ impl ScannerContext {
     pub fn intern_ident(&mut self, name: &str) -> Option<SymId> {
         let key = self.name_key(name);
         if let Some(&existing) = self.by_key.get(&key) {
-            // A name written again in other letter case takes the new spelling, which every use
-            // of the name then shows, until a declaration has settled it.
-            if self.symbols[existing].flags & DECLARED == 0 {
-                self.respell(existing, name);
-            }
+            self.use_name(existing, &key, name);
             return Some(existing);
         }
         if self.mode_flags != 0 && self.counter + HOST_SYMBOLS > 0x7ffe {
@@ -361,26 +379,47 @@ impl ScannerContext {
         if self.mode_flags != 0 {
             self.counter += 1;
         }
-        let earlier = self.earlier.names.get(&key).cloned();
+        // A name no module has had so far starts as the libraries spell it.
+        let (spelled, declared) = match self.earlier.names.get(&key) {
+            Some(earlier) => earlier.clone(),
+            None => (self.libraries.get(&key).unwrap_or(name).to_string(), false),
+        };
         let sym = Symbol {
             value: 0,
             dispid: 0,
             token: 0,        // token = 0 → identifier
             id: (self.counter as u16) << 1,
-            flags: if matches!(earlier, Some((_, true))) { DECLARED } else { 0 },
+            flags: if declared { DECLARED } else { 0 },
             attr: 0x3ff,
-            name: earlier.map_or_else(|| name.to_string(), |(spelled, _)| spelled),
+            name: spelled,
         };
         let id = self.symbols.len();
         self.symbols.push(sym);
-        self.by_key.insert(key, id);
+        self.by_key.insert(key.clone(), id);
         if self.mode_flags != 0 {
             self.name_index.push(id);
         }
-        if self.symbols[id].flags & DECLARED == 0 {
-            self.respell(id, name);
-        }
+        self.use_name(id, &key, name);
         Some(id)
+    }
+
+    /// Notes that the module writes the name `id` as `written`. A name written in other letter
+    /// case than it has takes the spelling of the first library that has it, else the written
+    /// one, which every use of the name then shows, until a declaration has settled it.
+    fn use_name(&mut self, id: SymId, key: &str, written: &str) {
+        let sym = &self.symbols[id];
+        if sym.flags & DECLARED != 0 || sym.name == written || written.chars().count() > sym.name.chars().count() {
+            return;
+        }
+        let libraries = Arc::clone(&self.libraries);
+        self.respell(id, libraries.get(key).unwrap_or(written));
+    }
+
+    /// Gives the names of the libraries the module sees: those referenced before it in the
+    /// project. Called before the module is read. The words of the language are names like
+    /// others, and take a library's spelling only where the module writes them.
+    pub fn set_library_names(&mut self, libraries: Arc<LibraryNames>) {
+        self.libraries = libraries;
     }
 
     /// Reads the module as one that follows those `earlier` comes from. Called once the words of
@@ -454,6 +493,23 @@ impl ScannerContext {
     /// Returns the name of a keyword by its index.
     pub fn keyword_string(index: usize) -> &'static str {
         KEYWORD_TABLE[index].name
+    }
+}
+
+fn dbcs_code_page_of(lcid: u32) -> Option<u16> {
+    match lcid & 0x3ff {
+        0x11 => Some(932),
+        0x12 => Some(949),
+        0x04 => Some(if matches!(lcid, 0x0804 | 0x1004) { 936 } else { 950 }),
+        _ => None,
+    }
+}
+
+/// [`ScannerContext::name_key`] for a module of the language `lcid`.
+fn name_key_in(lcid: u32, name: &str) -> String {
+    match dbcs_code_page_of(lcid).and_then(CodePage::from_number) {
+        Some(page) => page.name_key(&ansi_bytes(name)).into_iter().map(ansi_char).collect(),
+        None => fold_name(name),
     }
 }
 

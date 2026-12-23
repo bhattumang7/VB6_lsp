@@ -393,6 +393,36 @@ fn everything_reads_back() {
     );
 }
 
+#[test]
+fn a_library_lists_the_names_of_its_types_and_members_once_and_no_parameters() {
+    let (library, _) = vb6_typelib::msft::read_library(&sample(), &Other).unwrap();
+    let mut described: Vec<&str> = Vec::new();
+    for ty in &library.types {
+        described.push(&ty.name);
+        described.extend(ty.members.iter().map(|m| m.name.as_str()));
+    }
+    described.sort_unstable();
+    described.dedup();
+    // Nothing in this library is hidden from its description.
+    assert_eq!(library.names, described);
+    assert!(!library.names.iter().any(|name| name == "Lib" || name == "names"));
+}
+
+#[test]
+fn the_interfaces_of_the_automation_library_have_the_members_of_their_bases() {
+    use vb6_typelib::stdole_member_names;
+    let unknown = ["QueryInterface", "AddRef", "Release"];
+    let dispatch = ["GetTypeInfoCount", "GetTypeInfo", "GetIDsOfNames", "Invoke"];
+    let by_guid = |guid| stdole_member_names(Some(guid), None).unwrap();
+    assert_eq!(by_guid("00000000-0000-0000-c000-000000000046"), unknown);
+    assert_eq!(by_guid("00020400-0000-0000-c000-000000000046"), [&dispatch[..], &unknown].concat());
+    assert_eq!(stdole_member_names(None, Some(40)).unwrap(), [&["FontChanged"], &dispatch[..], &unknown].concat());
+    // A record, and a type there is none of.
+    assert_eq!(stdole_member_names(None, Some(0)).unwrap(), Vec::<String>::new());
+    assert_eq!(stdole_member_names(None, Some(99)), None);
+    assert_eq!(stdole_member_names(None, None), None);
+}
+
 /// Names the types of the other library by their GUIDs.
 struct Other;
 
@@ -417,6 +447,10 @@ impl ImportResolver for Other {
             name: name.into(),
             object: !matches!(name, "OtherEnum" | "OtherRecord"),
         })
+    }
+
+    fn member_names(&self, request: &ImportRequest<'_>) -> Option<Vec<String>> {
+        SearchImports { directories: vec![] }.member_names(request)
     }
 }
 
