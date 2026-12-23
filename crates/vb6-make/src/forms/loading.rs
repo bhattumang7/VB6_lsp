@@ -136,7 +136,7 @@ fn is_windowless_type(control_type: &str) -> bool {
 
 /// The settings a control keeps when it is read again: what its first block set
 /// stays, unless the second block sets it too.
-const KEPT_WHEN_READ_AGAIN: [&str; 2] = ["DataMember", "DragMode"];
+const KEPT_WHEN_READ_AGAIN: [&str; 3] = ["DataMember", "DragMode", "RightToLeft"];
 
 fn sets(block: &BeginBlock, property: &str) -> bool {
     block
@@ -147,14 +147,7 @@ fn sets(block: &BeginBlock, property: &str) -> bool {
 
 /// Make `later`, which reads the control of `earlier` again, describe the control
 /// as it ends up. Everything else `earlier` set is lost.
-fn read_again(later: &mut BeginBlock, earlier: &BeginBlock) -> Result<(), FormError> {
-    // Whether a Label keeps this one depends on the system's languages.
-    if sets(earlier, "RightToLeft")
-        && !sets(later, "RightToLeft")
-        && later.control_type.eq_ignore_ascii_case("VB.Label")
-    {
-        return Err(FormError::RightToLeftReadAgain(later.name.clone()));
-    }
+fn read_again(later: &mut BeginBlock, earlier: &BeginBlock) {
     for kept in KEPT_WHEN_READ_AGAIN {
         if !sets(later, kept) {
             let lines = earlier.properties.iter();
@@ -162,7 +155,6 @@ fn read_again(later: &mut BeginBlock, earlier: &BeginBlock) -> Result<(), FormEr
             later.properties.extend(lines.cloned());
         }
     }
-    Ok(())
 }
 
 struct Loader<'a> {
@@ -280,7 +272,7 @@ impl Loader<'_> {
                         completed_at,
                     });
                     if let (Some(_), Some(p)) = (completed_at, previous) {
-                        read_again(&mut control, p)?;
+                        read_again(&mut control, p);
                         loaded.push(control);
                     } else {
                         loaded.extend(self.blocks(&block.children, level + 1, below_menu)?);

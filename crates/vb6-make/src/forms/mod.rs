@@ -153,9 +153,6 @@ pub enum FormError {
     /// element, after another control with a window: which controls VB6 stores
     /// then depends on the values of the window handles.
     HandleDependent(String),
-    /// A Label written twice, only the first time with `RightToLeft`: whether VB6
-    /// stores it depends on the languages of the system.
-    RightToLeftReadAgain(String),
 }
 
 impl fmt::Display for FormError {
@@ -230,9 +227,6 @@ impl fmt::Display for FormError {
             }
             FormError::HandleDependent(name) => {
                 write!(f, "{name} is written twice: the result depends on window handles")
-            }
-            FormError::RightToLeftReadAgain(name) => {
-                write!(f, "{name} is written twice: RightToLeft depends on the system")
             }
             FormError::LoadNeverEnds(name) => {
                 write!(f, "loading never ends: the last control, {name}, is written twice")

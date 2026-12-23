@@ -3,7 +3,7 @@
 mod form_support;
 
 use form_support::*;
-use vb6_make::forms::FormError;
+use vb6_make::forms::{Environment, FormError};
 
 const TIMER: [u8; 10] = [7, 120, 0, 0, 0, 8, 240, 0, 0, 0];
 
@@ -504,15 +504,24 @@ fn a_data_member_and_a_drag_mode_outlive_the_second_reading() {
 }
 
 #[test]
-fn a_right_to_left_label_read_again_without_the_line_depends_on_the_system() {
+fn a_right_to_left_label_read_again_keeps_it_on_a_system_that_has_it() {
     let line = "RightToLeft = -1 'True";
+    let system = Environment {
+        right_to_left: true,
+        ..environment()
+    };
+    let load = |blocks: &[String]| encode_on(&system, &form(&blocks.join("\n")), &[]);
+    let once = load(&[control("Label", "T", line), plain("Shape", "U")]);
+    let twice = load(&[
+        control("Label", "T", line),
+        plain("Label", "T"),
+        plain("Shape", "U"),
+    ]);
+    assert_eq!(twice, once);
+    // Without the support the line changes nothing, in either reading.
     assert_eq!(
         read_twice("Label", line, ""),
-        Err(FormError::RightToLeftReadAgain("T".into()))
-    );
-    assert_eq!(
-        read_twice("Label", line, line),
-        Ok(read_once("Label", line))
+        Ok(read_once("Label", ""))
     );
 }
 

@@ -49,6 +49,9 @@ pub struct Environment {
     pub half_width: Option<Vec<HalfWidth>>,
     /// The number of the system's ANSI code page, which the text of the program is in.
     pub code_page: u16,
+    /// Whether the system has right-to-left language support. Without it a
+    /// `RightToLeft` line changes nothing.
+    pub right_to_left: bool,
     /// For each byte of the code page the system calls a letter, its capital.
     pub capitals: Box<[Option<u8>; 256]>,
     /// The current directory of each of the system's drives, `C:\work`. A companion

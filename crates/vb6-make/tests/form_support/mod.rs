@@ -52,6 +52,7 @@ pub fn environment() -> Environment {
         character_size: (7, 16),
         half_width: None,
         code_page: 1252,
+        right_to_left: false,
         capitals: latin_capitals(),
         external_controls: Vec::new(),
         drive_directories: vec!["A:\\".to_string(), "C:\\current".to_string()],
@@ -89,9 +90,17 @@ pub fn class_identifier(first: u32) -> [u8; 16] {
 }
 
 pub fn encode_with(source: &str, companion: &[u8]) -> Result<Vec<u8>, FormError> {
+    encode_on(&environment(), source, companion)
+}
+
+pub fn encode_on(
+    environment: &Environment,
+    source: &str,
+    companion: &[u8],
+) -> Result<Vec<u8>, FormError> {
     let form = parse_frm(source).unwrap();
     let files = |name: &str| (name == "F.frx").then(|| companion.to_vec());
-    encode_form(&form, &identity(), &environment(), &files)
+    encode_form(&form, &identity(), environment, &files)
 }
 
 pub fn encode(source: &str) -> Vec<u8> {

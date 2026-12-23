@@ -651,6 +651,12 @@ fn write_property(
         | Kind::Y
         | Kind::Width
         | Kind::Height => match line {
+            // Without the support the value is read and dropped.
+            Some(v)
+                if property.name == "RightToLeft" && !context.environment.right_to_left =>
+            {
+                v.boolean()?;
+            }
             Some(v) => match (context.moved, property.name) {
                 (Some(_), "Left" | "Top" | "IconLeft" | "IconTop") => {
                     let (side, per_pixel) = if line_name == "Left" {
