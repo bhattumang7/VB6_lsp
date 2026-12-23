@@ -3,10 +3,10 @@
 mod common;
 
 use vb6_codegen::{
-    lower_module, lower_module_in_project, Constant, ConstantUse, LowerErrorKind,
+    lower_class_module_in_project, lower_module, lower_module_in_project, ClassPlaces, Constant, ConstantUse, LowerErrorKind,
     ModuleCode, ProcCode, ProcedureFrame,
 };
-use vb6_codegen::module_data::DataKind;
+use vb6_codegen::module_data::{DataItem, DataKind};
 use vb6_sema::frontend::ast::{ExprArena, NodeId, NodeSpans, ProcKind};
 use vb6_sema::frontend::parser::Parser;
 use vb6_sema::frontend::scanner::ScannerContext;
@@ -876,4 +876,34 @@ fn a_field_of_a_record_named_through_its_own_module_is_refused() {
         let source = format!("{declared}{body}\nEnd Sub\n");
         assert_eq!(lower(&source, "").err(), Some(LowerErrorKind::Unresolved), "{body}");
     }
+}
+
+#[test]
+fn a_class_calls_and_reads_a_standard_module_as_any_module_does() {
+    let main = Source::parse("Thing", false, "Private n As Long\nSub S()\nG v + n\nEnd Sub\n");
+    let other = Source::parse(
+        "Other",
+        true,
+        "Public v As Long\nPublic Sub G(ByVal p As Long)\nEnd Sub\n",
+    );
+    let modules = [main, other];
+    let bound: Vec<BoundModule> = modules
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            bind_in_project(&m.ctx, &m.arena, &m.top, &m.spans, &m.visibility, i, &Scope(&modules))
+        })
+        .collect();
+    let project: Vec<Option<&BoundModule>> = bound.iter().map(Some).collect();
+    let layout = |_: &[DataItem]| Ok(vec![(0, 0x34)]);
+    let class = ClassPlaces { instance_layout: &layout, method_slots: &[Some(0x1c)] };
+    let module = lower_class_module_in_project(&project, 0, &modules[0].arena, class).unwrap();
+    assert_eq!(module.constants, [variable(0), called(0)]);
+    assert_eq!(
+        module.procs,
+        [proc(
+            &common::bytes("76 00 00 94 08 00 34 00 aa 0a 01 00 04 00 13"),
+            &[(1, 0), (10, 1)]
+        )]
+    );
 }

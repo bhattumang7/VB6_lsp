@@ -4,6 +4,7 @@ use vb6_sema::sema::{ArrayBound, BoundModule, BoundTypeDecl, BoundVar, VbaType};
 
 use crate::module_data::{layout_module_data, DataBlock, DataItem, DataKind, LayoutError};
 
+use super::class::ClassPlaces;
 use super::project::{named_type, NamedType};
 use super::{LowerError, LowerErrorKind};
 
@@ -56,12 +57,14 @@ pub struct StaticData {
 pub(super) fn module_data<'m>(
     module: &'m BoundModule,
     project: &[Option<&'m BoundModule>],
+    class: Option<ClassPlaces>,
 ) -> Result<ModuleData, LowerError> {
     let mut indices = Vec::new();
     let mut items = Vec::new();
     for (var_idx, var) in module.module_vars.iter().enumerate() {
         if !var.is_const {
-            // A standard module cannot declare `WithEvents`.
+            // A standard module cannot declare `WithEvents`; in a class it is
+            // not implemented.
             if var.with_events {
                 return Err(LowerErrorKind::UnsupportedNode.at(var.name_span));
             }
@@ -70,14 +73,17 @@ pub(super) fn module_data<'m>(
             items.push(DataItem { kind, is_public: var.is_public });
         }
     }
-    let layout = layout_module_data(&items).map_err(|error| {
+    let place = |items: &[DataItem]| match class {
+        Some(class) => (class.instance_layout)(items).map(|placements| (placements, 0)),
+        None => layout_module_data(items).map(|layout| (layout.placements, layout.size)),
+    };
+    let (placements, size) = place(&items).map_err(|error| {
         // The variable at fault is the first whose addition cannot be laid out.
-        let at_fault = (1..=items.len()).find(|&n| layout_module_data(&items[..n]).is_err());
+        let at_fault = (1..=items.len()).find(|&n| place(&items[..n]).is_err());
         let kind = LowerErrorKind::from(error);
         at_fault.map_or(kind.into(), |n| kind.at(module.module_vars[indices[n - 1]].name_span))
     })?;
-    let variables = layout
-        .placements
+    let variables = placements
         .iter()
         .map(|&(item, offset)| {
             let var_idx = indices[item];
@@ -89,7 +95,7 @@ pub(super) fn module_data<'m>(
             }
         })
         .collect();
-    Ok(ModuleData { variables, size: layout.size })
+    Ok(ModuleData { variables, size })
 }
 
 /// The storage kind of a `Dim`/`Static` declaration.

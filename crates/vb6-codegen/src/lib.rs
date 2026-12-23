@@ -45,7 +45,7 @@ pub use constants::{Constant, ConstantUse};
 pub use emit::{Emitter, RefDescriptor, SymbolContext};
 pub use heap::{HeapContext, NIL};
 pub use lower::{
-    lower_module_in_project,
+    lower_class_module_in_project, lower_module_in_project, ClassPlaces, InstancePlacements,
     lower_proc, lower_proc_with_classes, lower_module, lower_module_with_classes,
     FrameInfo, FrameVariable, LineLabel, LowerError, LowerErrorKind, ModuleCode, ProcCode, TemporaryKind, TemporaryList,
     ProcedureFrame, ModuleData, ModuleVariable, StaticData, StaticVariable,

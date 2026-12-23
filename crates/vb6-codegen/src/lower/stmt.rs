@@ -313,8 +313,7 @@ fn lower_exit(ctx: &LowerCtx, kind: &ExitKind, out: &mut Code) -> Result<(), Low
         ExitKind::For => exit_loop(ctx, LoopKind::For, out),
         ExitKind::Do => exit_loop(ctx, LoopKind::Do, out),
         ExitKind::Sub | ExitKind::Function | ExitKind::Property => {
-            let result = ResultKind::of(ctx.module, ctx.proc)?;
-            out.extend_from_slice(exit_code(result));
+            out.extend_from_slice(&ctx.exit);
             Ok(())
         }
     }

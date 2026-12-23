@@ -29,6 +29,7 @@ use crate::node::{NodeArena, NodeRef};
 
 mod arguments;
 mod assign;
+mod class;
 mod coerce;
 mod condition;
 mod data;
@@ -48,6 +49,7 @@ mod temps;
 mod variant_operators;
 
 pub use temps::{TemporaryKind, TemporaryList};
+pub use class::{ClassPlaces, InstancePlacements};
 mod set;
 mod stmt;
 
@@ -55,7 +57,7 @@ use stmt::*;
 use variant_operators::Releases;
 use for_each::{lower_for_each, ForEachParts};
 use coerce::{coerce_assign_value, conversion_tag};
-use result::{exit_code, ResultKind};
+use result::ResultKind;
 pub use data::{ModuleData, ModuleVariable, StaticData, StaticVariable};
 use project::{names_procedure, Home};
 pub use frame::{FrameInfo, FrameVariable, LineLabel, ProcedureFrame};
@@ -293,7 +295,8 @@ pub fn lower_module_in_project(
         .copied()
         .flatten()
         .ok_or(LowerErrorKind::ProcIndexOutOfRange)?;
-    let place = Place { project: &project, module_index: Some(index), module_desc };
+    let project = &project[..];
+    let place = Place { project, module_index: Some(index), module_desc, class: None };
     lower_all(module, expr_arena, place)
 }
 
@@ -303,11 +306,13 @@ struct Place<'m> {
     project: &'m [Option<&'m BoundModule>],
     module_index: Option<usize>,
     module_desc: u16,
+    /// Set when the module being lowered is a class.
+    class: Option<ClassPlaces<'m>>,
 }
 
 impl Place<'_> {
     fn alone(module_desc: u16) -> Self {
-        Place { project: &[], module_index: None, module_desc }
+        Place { project: &[], module_index: None, module_desc, class: None }
     }
 }
 
@@ -332,7 +337,7 @@ fn lower_all(
     place: Place,
 ) -> Result<ModuleCode, LowerError> {
     let mut table = ConstantTable::default();
-    let data = data::module_data(module, place.project)?;
+    let data = data::module_data(module, place.project, place.class)?;
     let mut static_block = DataBlock::default();
     let mut statics = Vec::new();
     let mut procs = Vec::with_capacity(module.procs.len());
@@ -358,6 +363,38 @@ fn lower_all(
     }
     let statics = StaticData { variables: statics, size: static_block.size() };
     Ok(ModuleCode { constants: table.into_entries(), procs, frames, data, statics })
+}
+
+/// Lower every procedure of class module `index` of a project. The arguments
+/// are those of [`lower_module_in_project`], with the class itself at `index`.
+/// In the returned data, each variable is at its offset in an instance and the
+/// size is zero: a class has no data of its own.
+///
+/// A procedure of a class must be lowered by this and not as one of a standard
+/// module, which returns and reaches its variables differently.
+pub fn lower_class_module_in_project(
+    standard_modules: &[Option<&BoundModule>],
+    index: usize,
+    expr_arena: &ExprArena,
+    class: ClassPlaces,
+) -> Result<ModuleCode, LowerError> {
+    let rewritten: Vec<_> = standard_modules
+        .iter()
+        .map(|module| module.map(|module| enumerations::as_long(module, standard_modules)))
+        .collect();
+    let project: Vec<Option<&BoundModule>> = rewritten.iter().map(|m| m.as_deref()).collect();
+    let module = project
+        .get(index)
+        .copied()
+        .flatten()
+        .ok_or(LowerErrorKind::ProcIndexOutOfRange)?;
+    let place = Place {
+        project: &project,
+        module_index: Some(index),
+        module_desc: class::INSTANCE_WORD,
+        class: Some(class),
+    };
+    lower_all(module, expr_arena, place)
 }
 
 /// Lower one procedure as if it were the only one of its module: its constant
@@ -459,12 +496,26 @@ fn lower_body<'m>(
     let at_procedure = |kind: LowerErrorKind| kind.at(proc.name_span);
     let (mut param_slots, mut parameters_end) = param_frame_from_types(&param_types, &param_byref)
         .map_err(|e| at_procedure(e.into()))?;
-    if result_kind.is_some_and(result::ResultKind::by_reference) {
-        param_slots.iter_mut().for_each(|slot| slot.frame_offset += 4);
-        parameters_end += 4;
-    }
+    let exit = match place.class {
+        Some(_) => {
+            class::check_procedure(proc, expr_arena)?;
+            // The result pointer follows the declared parameters.
+            let exit = class::exit_code(result_kind, parameters_end).map_err(at_procedure)?;
+            if result_kind.is_some() {
+                parameters_end += 4;
+            }
+            exit
+        }
+        None => {
+            if result_kind.is_some_and(result::ResultKind::by_reference) {
+                param_slots.iter_mut().for_each(|slot| slot.frame_offset += 4);
+                parameters_end += 4;
+            }
+            result::exit_code(result_kind).to_vec()
+        }
+    };
     let mut global_offsets = vec![None; module.module_vars.len()];
-    for variable in data::module_data(module, place.project)?.variables {
+    for variable in data::module_data(module, place.project, place.class)?.variables {
         global_offsets[variable.var_idx] = Some(variable.offset);
     }
 
@@ -487,6 +538,8 @@ fn lower_body<'m>(
         module_desc: place.module_desc,
         project: place.project,
         module_index: place.module_index,
+        class: place.class,
+        exit,
         static_offsets,
         line_tracking: proc_needs_line_tracking(NodeId(proc.body), expr_arena),
         line_markers: RefCell::new(Vec::new()),
@@ -520,7 +573,7 @@ fn lower_body<'m>(
         ctx.line_markers.borrow_mut().push(out.len());
         out.extend_from_slice(&[0x00, 0x00]);
     }
-    if out.len() + result::exit_code(result_kind).len() > PROCEDURE_CODE_LIMIT {
+    if out.len() + ctx.exit.len() > PROCEDURE_CODE_LIMIT {
         return Err(LowerErrorKind::ProcedureTooLarge.into());
     }
     // The whole marker set is backpatched into a forward-delta chain.
@@ -532,7 +585,7 @@ fn lower_body<'m>(
     // Every procedure's p-code ends with the instruction that leaves it,
     // whatever the last statement is: after an explicit `Exit Sub` there are
     // two (`Sub Main() : Exit Sub : End Sub` is `14 14`).
-    out.extend_from_slice(result::exit_code(result_kind));
+    out.extend_from_slice(&ctx.exit);
 
     // A variable read before the statement that declares it has no slot.
     if ctx.used_before_placed.get() {
@@ -856,6 +909,10 @@ struct LowerCtx<'m> {
     loops: RefCell<Vec<LoopScope>>,
     /// Compiled module-object descriptor word (used to address module globals and
     /// per-procedure static storage).
+    /// Set when the module being lowered is a class.
+    class: Option<ClassPlaces<'m>>,
+    /// The instruction that leaves the procedure being lowered.
+    exit: Vec<u8>,
     module_desc: u16,
     /// Byte offset of each local within the procedure's static block; meaningful
     /// only for entries whose `BoundVar.is_static` is set.
@@ -948,8 +1005,12 @@ impl<'m> LowerCtx<'m> {
     fn param_type(&self, idx: usize) -> &VbaType {
         &self.proc.params[idx].vba_type
     }
-    /// The data offset of a module variable.
+    /// The offset of a module variable in the module's data, or of a class's
+    /// variable in an instance.
     fn global_offset(&self, idx: usize) -> Result<u16, LowerErrorKind> {
+        if self.class.is_some() && !class::variable_supported(self.module, idx) {
+            return Err(LowerErrorKind::UnsupportedType);
+        }
         self.global_offsets[idx].ok_or(LowerErrorKind::Unresolved)
     }
 

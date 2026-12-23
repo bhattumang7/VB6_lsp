@@ -1,4 +1,5 @@
 use crate::constants::{Code, Constant};
+use vb6_sema::frontend::ast::ProcKind;
 use super::*;
 use super::assign::Slot;
 use super::variant_operators::{is_computed_value, is_plain_value};
@@ -63,6 +64,13 @@ pub(super) fn lower_call_with(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let result = ResultKind::of(ctx.module, proc)?;
+    // Of a class's own procedures, only a call of a `Sub` is implemented.
+    if ctx.class.is_some()
+        && matches!(callee, Constant::Procedure(_))
+        && proc.kind != ProcKind::Sub
+    {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     // A discarded string, object or array has to be released, which is not
     // implemented.
     if !is_value
@@ -102,7 +110,7 @@ pub(super) fn lower_call_with(
     let opcode = result
         .filter(|_| is_value)
         .map_or(&[0x0a][..], ResultKind::call_opcode);
-    emit_call_op(opcode, callee, arg_bytes, out);
+    emit_call_op(ctx, opcode, callee, arg_bytes, out)?;
     if let (false, Some(temp)) = (is_value, result_temp) {
         emit_variant_temp_free(out, &[temp]);
         return Ok(None);
@@ -119,11 +127,23 @@ fn call_arg_list(expr_arena: &ExprArena, args_id: NodeId) -> Vec<NodeId> {
 }
 
 /// Emit a call of a standard module's procedure with its
-/// `<constant-index><arg-bytes>` operands.
-fn emit_call_op(opcode: &[u8], callee: Constant, arg_bytes: u16, out: &mut Code) {
+/// `<constant-index><arg-bytes>` operands, or of a class's own procedure.
+fn emit_call_op(
+    ctx: &LowerCtx,
+    opcode: &[u8],
+    callee: Constant,
+    arg_bytes: u16,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    if let (Some(class), &Constant::Procedure(index)) = (ctx.class, &callee) {
+        let slot = class.method_slots.get(index).copied().flatten();
+        class::emit_own_call(slot.ok_or(LowerErrorKind::Unresolved)?, out);
+        return Ok(());
+    }
     out.extend_from_slice(opcode);
     out.push_constant(callee);
     out.extend_from_slice(&arg_bytes.to_le_bytes());
+    Ok(())
 }
 
 /// Lower `expr` through the coercing pipeline (coerced literals, then the
@@ -183,7 +203,7 @@ fn lower_call_owned_string_arg(
     let copy_temp = alloc_owned_copy_temp(ctx);
     out.extend_from_slice(&[0xfd, 0xfe]);
     out.extend_from_slice(&copy_temp.to_le_bytes());
-    emit_call_op(&[0x0a], callee, 4, out);
+    emit_call_op(ctx, &[0x0a], callee, 4, out)?;
     out.push(0x2f);
     out.extend_from_slice(&copy_temp.to_le_bytes());
     emit_variant_temp_free(out, &free);

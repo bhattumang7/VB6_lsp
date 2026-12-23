@@ -32,6 +32,9 @@ pub enum Constant {
     /// The create descriptor of a class (`New`, an `As New` variable), by the
     /// class name's symbol.
     ClassDescriptor(u32),
+    /// The interface of the class being lowered, which a call of one of its
+    /// own procedures names.
+    OwnInterface,
     /// A class's interface, by the class name's symbol.
     Interface(u32),
     /// The interface of `As Object` (IDispatch).
