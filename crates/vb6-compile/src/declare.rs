@@ -33,11 +33,11 @@ pub(crate) struct DeclaredImport {
 }
 
 /// The `Declare` statements of a module in the order they are written.
-pub(crate) fn declarations<'a>(arena: &'a ExprArena, top: &[NodeId]) -> Vec<&'a ExprNode> {
-    fn collect<'a>(arena: &'a ExprArena, nodes: &[NodeId], found: &mut Vec<&'a ExprNode>) {
+pub(crate) fn declarations(arena: &ExprArena, top: &[NodeId]) -> Vec<NodeId> {
+    fn collect(arena: &ExprArena, nodes: &[NodeId], found: &mut Vec<NodeId>) {
         for &node in nodes {
             match arena.get(node) {
-                node @ ExprNode::DeclareDecl { .. } => found.push(node),
+                ExprNode::DeclareDecl { .. } => found.push(node),
                 ExprNode::Block { stmts } => collect(arena, stmts, found),
                 _ => {}
             }
@@ -55,9 +55,8 @@ fn text(arena: &ExprArena, node: NodeId) -> Option<&str> {
     }
 }
 
-/// Refuses a project in which a library name, or the name of a function declared without an
-/// `Alias`, is also written with other letter case: which spelling the program then holds is not
-/// implemented.
+/// Refuses a project in which a library name is also written with other letter case: which
+/// spelling the program then holds is not implemented.
 pub(crate) fn check_spellings(
     project_name: &str,
     modules: &[ModuleSource],
@@ -65,12 +64,8 @@ pub(crate) fn check_spellings(
     let mut written: Vec<&str> = Vec::new();
     for module in modules {
         for node in declarations(module.arena, module.top) {
-            let ExprNode::DeclareDecl { name, lib, alias, .. } = *node else { continue };
-            let name = module.context.sym_name(name as usize);
+            let ExprNode::DeclareDecl { lib, .. } = *module.arena.get(node) else { continue };
             written.extend(text(module.arena, lib));
-            if alias.and_then(|alias| text(module.arena, alias)).is_none_or(|alias| alias == name) {
-                written.push(name);
-            }
         }
     }
     let Some(context) = modules.first().map(|module| module.context) else { return Ok(()) };
@@ -101,14 +96,14 @@ pub(crate) fn check_spellings(
 /// What one `Declare` statement imports.
 pub(crate) fn import(
     source: &ModuleSource,
-    node: &ExprNode,
+    node: NodeId,
     code_page: &'static encoding_rs::Encoding,
 ) -> Result<DeclaredImport, CompileError> {
     let module = || source.name.to_owned();
-    let ExprNode::DeclareDecl { name, lib, alias, .. } = *node else {
+    let ExprNode::DeclareDecl { lib, alias, .. } = *source.arena.get(node) else {
         unreachable!("a Declare statement");
     };
-    let name = source.context.sym_name(name as usize);
+    let name = source.spans.import_name(node).expect("a Declare has the name it imports");
     let library = text(source.arena, lib).unwrap_or_default();
     let library = encode(library, code_page)?;
     let written = alias.and_then(|alias| text(source.arena, alias)).unwrap_or(name);

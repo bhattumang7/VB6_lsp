@@ -120,10 +120,106 @@ fn a_name_written_with_two_spellings_is_refused() {
     assert_eq!(refusal(&[("Module1", &variable)]), spelling("user32"));
     assert_eq!(refusal(&[("Module1", &declare("module1"))]), spelling("module1"));
     assert_eq!(refusal(&[("Module1", &declare("PROJECT1"))]), spelling("PROJECT1"));
-    // The declared name is what is imported only without an `Alias`.
-    let other = "Private Declare Sub Beep Lib \"kernel32\" ()\n";
-    let local = "Sub S()\n    Dim beep As Long\nEnd Sub\n";
-    assert_eq!(refusal(&[("Module1", other), ("Module2", local)]), spelling("Beep"));
+}
+
+/// The relocation targets of one import's records, by the offset from its library text; the
+/// places in uninitialised data are named by their section.
+fn import_pointers(object: &Object, start: u32) -> Vec<(u32, &str)> {
+    pointers(object, start..start + 0x50)
+        .into_iter()
+        .map(|(at, target)| {
+            (at - start, if target.starts_with(".bss+") { ".bss" } else { target })
+        })
+        .collect()
+}
+
+/// Checks that the program of `text` holds the records of one import of `name` from `kernel32`
+/// by name, `name` being its counted and filled bytes.
+fn check_imports_name(text: &str, name: &str) {
+    let object = compiled(&[("Module1", text)]).unwrap();
+    let library = hex("09 00 00 00 6b 65 72 6e 65 6c 33 32 00 00 00 00");
+    let data = &object.section(".text").data;
+    let found: Vec<usize> =
+        (0..data.len()).filter(|&at| data[at..].starts_with(&library)).collect();
+    assert_eq!(found.len(), 1, "{text}");
+    let start = found[0];
+    let expected = joined(&[
+        (0x00, library),
+        (0x10, hex(name)),
+        (0x1C, hex("00 00 00 00  00 00 00 00  00 00 04 00  00 00 00 00  00 00 00 00")),
+        (0x30, vec![0; 4]),
+        (0x34, hex("a1 00 00 00 00 0b c0 74 02 ff e0 68 00 00 00 00")),
+        (0x44, hex("b8 00 00 00 00 ff d0 ff e0 00 00 00")),
+    ]);
+    assert_eq!(data[start..start + 0x50], expected[..], "{text}");
+    let start = start as u32;
+    let target = |offset: u32| format!(".text+{:#x}", start + offset);
+    let (library, function, record) = (target(4), target(0x14), target(0x1C));
+    let pointers = import_pointers(&object, start);
+    assert_eq!(
+        pointers,
+        [
+            (0x1C, library.as_str()),
+            (0x20, function.as_str()),
+            (0x28, ".bss"),
+            (0x35, ".bss"),
+            (0x40, record.as_str()),
+            (0x45, ".text+0x0"),
+        ],
+        "{text}"
+    );
+}
+
+#[test]
+fn a_name_declared_again_later_in_other_case_is_imported_as_its_declare_spells_it() {
+    let declare = "Declare Sub Beep Lib \"kernel32\" ()\n";
+    for later in [
+        "Sub S()\n    Dim BEEP As Long\nEnd Sub\n",
+        "Sub S(ByVal BEEP As Long)\nEnd Sub\n",
+    ] {
+        check_imports_name(&format!("{declare}{later}"), "05 00 00 00 42 65 65 70 00 00 00 00");
+    }
+}
+
+/// A parameter of the statement itself is on its line, and settles how the name is spelled there.
+#[test]
+fn a_parameter_of_the_declare_spells_the_name_it_imports() {
+    check_imports_name(
+        "Declare Sub Beep Lib \"kernel32\" (ByVal bEEP As Long)\n",
+        "05 00 00 00 62 45 45 50 00 00 00 00",
+    );
+}
+
+#[test]
+fn an_alias_is_imported_whatever_spells_the_name() {
+    for (alias, name) in [
+        ("Beep", "05 00 00 00 42 65 65 70 00 00 00 00"),
+        ("bEEp", "05 00 00 00 62 45 45 70 00 00 00 00"),
+    ] {
+        check_imports_name(
+            &format!(
+                "Declare Sub Beep Lib \"kernel32\" Alias \"{alias}\" (ByVal BEEP As Long)\n\
+                 Sub S()\n    Dim beeP As Long\nEnd Sub\n"
+            ),
+            name,
+        );
+    }
+}
+
+/// Export names differ by letter case, so these are two imports of one library.
+#[test]
+fn declares_of_names_that_differ_in_letter_case_are_two_imports() {
+    let object = compiled(&[
+        ("Module1", "Private Declare Sub Beep Lib \"kernel32\" ()\n"),
+        ("Module2", "Private Declare Sub BEEP Lib \"kernel32\" ()\n"),
+    ])
+    .unwrap();
+    let names = [
+        hex("05 00 00 00 42 65 65 70 00 00 00 00"),
+        hex("05 00 00 00 42 45 45 50 00 00 00 00"),
+    ];
+    assert_eq!(occurrences(&object, &names), [1, 1]);
+    assert_eq!(occurrences(&object, &[hex("a1 00 00 00 00")]), [2]);
 }
 
 #[test]

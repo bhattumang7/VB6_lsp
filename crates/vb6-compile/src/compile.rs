@@ -113,7 +113,7 @@ pub enum Unsupported {
     DeclareOrdinal { module: String, alias: String },
     /// A `Declare` with no library name, or with a name longer than is supported.
     DeclareText { module: String },
-    /// A name a `Declare` puts in the program that is also written with other letter case.
+    /// A library name of a `Declare` that is also written with other letter case.
     DeclareSpelling { name: String },
     /// A variable of a type whose frame or data entry cannot be described.
     VariableType { module: String, vba_type: VbaType },
@@ -276,7 +276,7 @@ fn declare_records(
     code_page: &'static encoding_rs::Encoding,
 ) -> Result<(), CompileError> {
     for node in declarations(source.arena, source.top) {
-        let ExprNode::DeclareDecl { name, .. } = *node else {
+        let ExprNode::DeclareDecl { name, .. } = *source.arena.get(node) else {
             unreachable!("a Declare statement");
         };
         let procedure = bound.procs.iter().position(|proc| proc.sym_id == name);
