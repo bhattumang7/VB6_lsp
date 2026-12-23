@@ -10,7 +10,7 @@ use vb6_typelib::write::{
     build_project_library, write_msft, Class, ClassDeclarations, ClassSettings, CompatibilityInput,
     CompatibleFile, DataBinding, Guid, ImportedLibraries, Instancing, InterfaceRecord,
     LibraryReference, ModuleKind, MsftError, ProcedureDeclaration, Project, ProjectLibraryError,
-    VariableDeclaration,
+    UserType, VariableDeclaration,
 };
 
 /// What the project file says of the library.
@@ -39,6 +39,8 @@ pub struct LibraryClass<'a> {
     pub variables: &'a [VariableDeclaration],
     /// All its procedures, private ones included, in declaration order.
     pub procedures: &'a [ProcedureDeclaration],
+    /// Its `Public Enum`s, in declaration order.
+    pub types: &'a [UserType],
 }
 
 /// The library file and what each class records of its identifiers.
@@ -159,7 +161,7 @@ fn plain_class(class: &LibraryClass, interface_id: Guid) -> Class {
         procedures: Vec::new(),
         events: None,
         implements: Vec::new(),
-        types: Vec::new(),
+        types: class.types.to_vec(),
     }
 }
 

@@ -1,16 +1,18 @@
-//! The variables a public class declares, as its type library lists them.
+//! What a public class declares, as its type library lists it.
 
 use vb6_sema::frontend::ast::{ExprNode, NodeId};
 use vb6_sema::sema::{bind, BoundModule, BoundVar, VbaType};
 use vb6_typelib::write::{
-    Attributes, ClassDeclarations, NamedType, TypeDesc, VariableDeclaration, Visibility,
+    ProcedureKind,
+    Attributes, ClassDeclarations, NamedType, ProcedureDeclaration, TypeDesc, UserType,
+    UserTypeBody, VariableDeclaration, Visibility,
 };
 
 use crate::class_method::procedure_declaration;
 use crate::class_procedures::ClassMethods;
 
 use crate::compile::{CompileError, ModuleSource, Unsupported};
-use crate::public_variable::public_type;
+use crate::member_type::{member_type, own_names, TypeNames};
 
 /// The automation type of a `String`, of a fixed length or not.
 const BSTR: u16 = 8;
@@ -22,7 +24,11 @@ const BSTR: u16 = 8;
 pub fn class_variable_declarations(
     source: &ModuleSource,
 ) -> Result<Vec<VariableDeclaration>, CompileError> {
-    declarations(source, &bound_module(source)?)
+    let bound = bound_module(source)?;
+    let names = own_names(source, &bound);
+    let result = declarations(source, &bound, &names);
+    drop(names);
+    result
 }
 
 /// The variables, as [`class_variable_declarations`] lists them, and the procedures a public
@@ -34,10 +40,86 @@ pub fn class_member_declarations(
     qualified: bool,
 ) -> Result<ClassDeclarations, CompileError> {
     let bound = bound_module(source)?;
-    let variables = declarations(source, &bound)?;
-    let methods = ClassMethods::of(source, &bound, qualified)?;
-    let procedures = methods.subs.iter().map(procedure_declaration).collect();
+    let names = own_names(source, &bound);
+    let variables = declarations(source, &bound, &names)?;
+    let methods = ClassMethods::of(source, &bound, qualified, &names)?;
+    let procedures: Vec<_> = methods.subs.iter().map(procedure_declaration).collect();
+    refuse_private_enums(source, &bound, &variables, &procedures)?;
     Ok(ClassDeclarations { variables, procedures, events: Vec::new() })
+}
+
+/// The `Public Enum`s of a public class, in declaration order. A `Public Type` is refused, as
+/// is a member whose value is not known.
+pub fn class_enum_types(source: &ModuleSource) -> Result<Vec<UserType>, CompileError> {
+    let bound = bound_module(source)?;
+    let refused = || {
+        let module = source.name.to_owned();
+        CompileError::from(Unsupported::ClassMember { module })
+    };
+    if bound.type_decls.iter().any(|record| record.is_public) {
+        return Err(refused());
+    }
+    bound
+        .enum_decls
+        .iter()
+        .filter(|declared| declared.is_public)
+        .map(|declared| {
+            let members = declared
+                .members
+                .iter()
+                .map(|member| {
+                    let name = source.context.sym_name(member.sym_id as usize).to_owned();
+                    Some((name, member.value?))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(refused)?;
+            Ok(UserType {
+                name: source.context.sym_name(declared.sym_id as usize).to_owned(),
+                id: None,
+                body: UserTypeBody::Enum(members),
+            })
+        })
+        .collect()
+}
+
+/// A `Private Enum` cannot be the type of what other programs see.
+fn refuse_private_enums(
+    source: &ModuleSource,
+    bound: &BoundModule,
+    variables: &[VariableDeclaration],
+    procedures: &[ProcedureDeclaration],
+) -> Result<(), CompileError> {
+    let private: Vec<&str> = bound
+        .enum_decls
+        .iter()
+        .filter(|declared| !declared.is_public)
+        .map(|declared| source.context.sym_name(declared.sym_id as usize))
+        .collect();
+    let is_private = |ty: &TypeDesc<NamedType>| {
+        let ty = match ty {
+            TypeDesc::SafeArray(element) => element,
+            ty => ty,
+        };
+        matches!(ty, TypeDesc::Named(NamedType::Enum(name)) if private.contains(&name.as_str()))
+    };
+    let variables = variables
+        .iter()
+        .filter(|variable| variable.visibility == Visibility::Public)
+        .map(|variable| &variable.ty);
+    let procedures =
+        procedures.iter().filter(|procedure| procedure.visibility == Visibility::Public);
+    let used = procedures.flat_map(|procedure| {
+        let result = match &procedure.kind {
+            ProcedureKind::Function(ty) | ProcedureKind::PropertyGet(ty) => Some(ty),
+            _ => None,
+        };
+        procedure.params.iter().map(|parameter| &parameter.ty).chain(result)
+    });
+    if variables.chain(used).any(is_private) {
+        let module = source.name.to_owned();
+        return Err(Unsupported::ClassMember { module }.into());
+    }
+    Ok(())
 }
 
 fn bound_module(source: &ModuleSource) -> Result<BoundModule, CompileError> {
@@ -54,6 +136,7 @@ fn bound_module(source: &ModuleSource) -> Result<BoundModule, CompileError> {
 pub(crate) fn declarations(
     source: &ModuleSource,
     bound: &BoundModule,
+    names: &TypeNames,
 ) -> Result<Vec<VariableDeclaration>, CompileError> {
     // The types a `DefType` statement gives module variables are not implemented.
     if !bound.module_vars.is_empty() && has_def_type(source) {
@@ -65,7 +148,7 @@ pub(crate) fn declarations(
         .iter()
         .map(|var| {
             let name = source.context.sym_name(var.sym_id as usize).to_owned();
-            let Some(ty) = description(var) else {
+            let Some(ty) = description(var, names) else {
                 let module = source.name.to_owned();
                 return Err(if var.is_public {
                     Unsupported::PublicClassVariable { module, name }
@@ -86,7 +169,7 @@ pub(crate) fn declarations(
 }
 
 /// `None` for a variable a public class cannot yet declare.
-fn description(var: &BoundVar) -> Option<TypeDesc<NamedType>> {
+fn description(var: &BoundVar, names: &TypeNames) -> Option<TypeDesc<NamedType>> {
     if var.is_new {
         return None;
     }
@@ -94,12 +177,20 @@ fn description(var: &BoundVar) -> Option<TypeDesc<NamedType>> {
         VbaType::Array(element) => (element.as_ref(), true),
         other => (other, false),
     };
-    let automation = public_type(element)?.automation;
+    let (ty, named) = member_type(element, names)?;
+    // Arrays of a class, and private variables of one, are not implemented.
+    if matches!(named, Some(NamedType::Class(_))) && (is_array || !var.is_public) {
+        return None;
+    }
     let fixed_string = var.fixed_string_len.is_some();
     if var.is_public && (is_array || fixed_string) {
         return None;
     }
-    let element = TypeDesc::Simple(if fixed_string { BSTR } else { automation });
+    let element = match named {
+        // Only what other programs see is described by its name.
+        Some(named) if var.is_public => TypeDesc::Named(named),
+        _ => TypeDesc::Simple(if fixed_string { BSTR } else { ty.automation }),
+    };
     Some(if is_array { TypeDesc::SafeArray(Box::new(element)) } else { element })
 }
 

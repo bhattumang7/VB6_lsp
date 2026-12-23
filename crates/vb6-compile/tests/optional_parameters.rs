@@ -108,7 +108,7 @@ fn a_function_counts_the_optional_variants_beside_its_result() {
 fn parameter(ty: VbaType, default: Option<Value>) -> MethodParameter {
     let ty = public_type(&ty).unwrap();
     let shape = ParameterShape::Single;
-    MethodParameter { name: "p".to_owned(), ty, shape, by_value: true, optional: true, default }
+    MethodParameter { name: "p".to_owned(), ty, shape, named: None, by_value: true, optional: true, default }
 }
 
 #[test]

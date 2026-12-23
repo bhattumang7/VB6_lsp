@@ -4,11 +4,11 @@
 use std::cell::Cell;
 use std::fs;
 
-use vb6_compile::{class_member_declarations, CompileError, ModuleSource};
+use vb6_compile::{class_enum_types, class_member_declarations, CompileError, ModuleSource};
 use vb6_formats::res::{ResourceEntry, ResourceId, ResourceType};
 use vb6_formats::vbp::CompatibilityMode;
 use vb6_typelib::write::{
-    CompatibleFile, Guid, ImportedLibraries, LibraryReference, Visibility,
+    CompatibleFile, Guid, ImportedLibraries, LibraryReference, UserTypeBody, Visibility,
 };
 
 use super::compatibility::Compatible;
@@ -79,6 +79,16 @@ pub(super) fn header_says_multi_use(source: &[u8]) -> bool {
             line.split_once('=')
                 .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("MultiUse"))
         })
+}
+
+/// Binding errors of a module are reported as those of its source.
+fn compile_error(error: CompileError) -> BuildError {
+    match error {
+        CompileError::Binding { module, diagnostics } => {
+            BuildError::Source { module, errors: diagnostics }
+        }
+        other => BuildError::Compile(other),
+    }
 }
 
 /// The one class of the DLL.
@@ -153,12 +163,8 @@ pub(super) fn server(
     };
     let qualified = class.friend_procedures || class.static_procedures;
     let members = class_member_declarations(&module, qualified)
-    .map_err(|error| match error {
-        CompileError::Binding { module, diagnostics } => {
-            BuildError::Source { module, errors: diagnostics }
-        }
-        other => BuildError::Compile(other),
-    })?;
+    .map_err(compile_error)?;
+    let types = class_enum_types(&module).map_err(compile_error)?;
     let text_of_class = input.code_page.decode_without_bom_handling(&source).0;
     // The names other programs see: those of the `Public` members and of their parameters.
     let variables = members
@@ -176,6 +182,13 @@ pub(super) fn server(
         });
     let respelled = variables
         .chain(procedures)
+        .chain(types.iter().flat_map(|declared| {
+            let members = match &declared.body {
+                UserTypeBody::Enum(members) => members.iter().map(|(name, _)| name).collect(),
+                UserTypeBody::Record(_) => Vec::new(),
+            };
+            std::iter::once(&declared.name).chain(members)
+        }))
         .find(|name| !name_spelling::written_only_as(&text_of_class, name));
     if let Some(name) = respelled {
         return refuse(Unsupported::ServerNameSpelling, name);
@@ -216,6 +229,7 @@ pub(super) fn server(
             help_context: help.help_context,
             variables: &members.variables,
             procedures: &members.procedures,
+            types: &types,
         }],
         input.code_page,
         compatible_file,

@@ -25,7 +25,7 @@ const CREATING_STUB_LEN: u32 = 26;
 pub(crate) const DISPATCH: u16 = 9;
 pub(crate) const CREATING: u16 = 10;
 /// The type element of a class of the project, which a pointer to the class follows.
-const CLASS_ELEMENT: u8 = 0x13;
+pub(crate) const CLASS_ELEMENT: u8 = 0x13;
 /// Where the element starts in a description, and where the pointer of a class element is.
 const ELEMENT: usize = 0x18;
 const CLASS_POINTER: usize = 0x1C;

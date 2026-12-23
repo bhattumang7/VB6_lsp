@@ -13,15 +13,20 @@ fn ty(vba: VbaType) -> PublicType {
 
 fn sub(name: &str, public: bool, parameters: Vec<MethodParameter>) -> ClassProcedure {
     let (kind, result) = (ProcedureKind::Sub, None);
-    ClassProcedure { name: name.to_owned(), public, handles: None, kind, result, parameters }
+    ClassProcedure { name: name.to_owned(), public, handles: None, kind, result, result_named: None, parameters }
 }
 
 fn parameter(name: &str, vba: VbaType, by_value: bool) -> MethodParameter {
-    MethodParameter { name: name.to_owned(), ty: ty(vba), by_value, shape: ParameterShape::Single, optional: false, default: None }
+    MethodParameter { name: name.to_owned(), ty: ty(vba), by_value, shape: ParameterShape::Single, named: None, optional: false, default: None }
 }
 
 fn variable(name: &str, vba: VbaType, position: u16) -> PublicMember {
     PublicMember { name: name.to_owned(), ty: ty(vba), position, offset: 0x34, class: None }
+}
+
+/// For a procedure that names no class.
+fn no_class(name: &str) -> Ref {
+    panic!("no class is named, but {name} was asked for")
 }
 
 fn at(record: usize) -> Ref {
@@ -67,7 +72,7 @@ fn an_object_parameter_has_its_element_marked_when_passed_by_reference() {
         parameter("b", VbaType::Object, false),
     ];
     let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
-    let method = method_description(&sub("Go", true, parameters), place, &[at(1), at(2)]).unwrap();
+    let method = method_description(&sub("Go", true, parameters), place, &[at(1), at(2)], &no_class).unwrap();
 
     let mut expected = vec![0; 0x20];
     expected[0x00] = 2 << 2;
@@ -89,7 +94,7 @@ fn a_private_procedure_of_a_class_without_variables_takes_the_first_entry() {
 #[test]
 fn the_description_of_a_public_sub_without_parameters() {
     let place = MethodPlace { id: 0x6003_0001, slot: 0x20 };
-    let method = method_description(&sub("Go", true, Vec::new()), place, &[]).unwrap();
+    let method = method_description(&sub("Go", true, Vec::new()), place, &[], &no_class).unwrap();
 
     let mut expected = vec![0; 0x21];
     expected[0x02] = 0x21; // the entry's place, and that it is public
@@ -126,7 +131,7 @@ fn parameters_have_one_element_each_marked_when_passed_by_reference() {
             .collect();
         let names: Vec<Ref> = (0..types.len()).map(at).collect();
         let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
-        let method = method_description(&sub("Go", true, parameters), place, &names).unwrap();
+        let method = method_description(&sub("Go", true, parameters), place, &names, &no_class).unwrap();
 
         let flag = if by_value { 0 } else { 0x20 };
         let mut expected = vec![0; 0x21];
@@ -144,7 +149,7 @@ fn parameters_have_one_element_each_marked_when_passed_by_reference() {
 #[test]
 fn a_private_sub_has_no_description() {
     let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
-    assert!(method_description(&sub("Go", false, Vec::new()), place, &[]).is_none());
+    assert!(method_description(&sub("Go", false, Vec::new()), place, &[], &no_class).is_none());
 }
 
 #[test]
@@ -152,7 +157,7 @@ fn a_private_sub_has_no_description() {
 fn a_parameter_without_a_name_record_is_refused() {
     let parameters = vec![parameter("a", VbaType::Long, true)];
     let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
-    method_description(&sub("Go", true, parameters), place, &[]);
+    method_description(&sub("Go", true, parameters), place, &[], &no_class);
 }
 
 #[test]
@@ -195,7 +200,7 @@ fn described(function: bool, parameters: Vec<MethodParameter>) -> Vec<u8> {
         procedure.result = Some(ty(VbaType::Long));
     }
     let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
-    method_description(&procedure, place, &names).unwrap().data
+    method_description(&procedure, place, &names, &no_class).unwrap().data
 }
 
 fn header(count: u8, variants: u8) -> Vec<u8> {
@@ -255,10 +260,11 @@ fn a_result_is_one_more_parameter_without_a_name() {
         let procedure = ClassProcedure {
             kind,
             result: Some(ty(VbaType::Variant)),
+            result_named: None,
             ..sub("Go", true, vec![parameter("i", VbaType::Long, true)])
         };
         let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
-        let method = method_description(&procedure, place, &[at(1)]).unwrap();
+        let method = method_description(&procedure, place, &[at(1)], &no_class).unwrap();
 
         let mut expected = vec![0; 0x20];
         expected[0x00] = first;

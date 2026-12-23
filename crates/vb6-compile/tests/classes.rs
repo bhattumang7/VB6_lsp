@@ -224,7 +224,6 @@ fn a_class_that_declares_anything_is_refused() {
     for text in [
         "Const C = 1\n",
         "Private Type T\n    a As Long\nEnd Type\n",
-        "Enum E\n    A\nEnd Enum\n",
         "Private Declare Sub S Lib \"l\" ()\n",
     ] {
         let module = "Class1".to_owned();

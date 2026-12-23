@@ -12,7 +12,7 @@ use vb6_make::build::{
 use vb6_make::options::Rejection;
 use vb6_typelib::write::{
     Attributes, Guid, Parameter, Passing, ProcedureDeclaration, ProcedureKind, ProjectLibraryError,
-    ProjectType, TypeDesc, VariableDeclaration, Visibility,
+    NamedType, ProjectType, TypeDesc, UserType, UserTypeBody, VariableDeclaration, Visibility,
 };
 
 const PROJECT: &str = "Type=OleDll\r\nClass=Class1; Class1.cls\r\nStartup=\"(None)\"\r\n\
@@ -111,6 +111,7 @@ fn a_dll_of_one_class_is_built() {
             help_context: 0,
             variables: &[],
             procedures: &[],
+            types: &[],
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -172,6 +173,7 @@ fn what_describes_a_dll_is_in_its_library_and_registration() {
             help_context: 9,
             variables: &[],
             procedures: &[],
+            types: &[],
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -248,6 +250,15 @@ fn library_with(
     variables: &[VariableDeclaration],
     procedures: &[ProcedureDeclaration],
 ) -> Vec<u8> {
+    library_declaring(variables, procedures, &[])
+}
+
+/// [`library_with`] for a class that also has the `Public Enum`s `types`.
+fn library_declaring(
+    variables: &[VariableDeclaration],
+    procedures: &[ProcedureDeclaration],
+    types: &[UserType],
+) -> Vec<u8> {
     let mut made = 0xA1u8;
     plain_class_library(
         &LibraryProject {
@@ -264,6 +275,7 @@ fn library_with(
             help_context: 0,
             variables,
             procedures,
+            types,
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -344,7 +356,7 @@ fn a_public_array_or_fixed_length_string_is_a_compile_error() {
 
 #[test]
 fn a_public_class_variable_of_another_type_is_refused() {
-    let text = class("Class1", "True", "True") + "Public x As Class1\r\n";
+    let text = class("Class1", "True", "True") + "Public x As New Class1\r\n";
     let error = failure("dll_var_class", PROJECT, &[("Class1.cls", &text)]);
     let expected = CompileUnsupported::PublicClassVariable {
         module: "Class1".to_owned(),
@@ -751,6 +763,76 @@ fn a_procedure_a_class_cannot_yet_have_is_refused_in_a_public_one() {
                     CompileUnsupported::ClassMember { module }
                 )) if module == "Class1"
             ),
+            "{test}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn enums_and_the_class_itself_are_types_of_the_library() {
+    let text = class("Class1", "True", "True")
+        + "Public Enum Colour\r\n    Red\r\n    Green = 5\r\nEnd Enum\r\n\
+           Private Enum Hidden\r\n    Off\r\nEnd Enum\r\n\
+           Public Tint As Colour\r\n\
+           Public Following As Class1\r\n\
+           Private state As Hidden\r\n\
+           Public Function Mix(ByVal other As Colour, peer As Class1) As Class1\r\n\
+           End Function\r\n";
+    let folder = folder("dll_enums", PROJECT, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+
+    let colour = || TypeDesc::Named(NamedType::Enum("Colour".to_owned()));
+    let own = || TypeDesc::Named(NamedType::Class("Class1".to_owned()));
+    let parameter = |name: &str, ty, passing| Parameter {
+        name: name.to_owned(),
+        ty,
+        passing,
+        optional: false,
+        default: None,
+        param_array: false,
+    };
+    let variables = [
+        variable("Tint", Visibility::Public, colour()),
+        variable("Following", Visibility::Public, own()),
+        variable("state", Visibility::Private, TypeDesc::Simple(3)),
+    ];
+    let procedures = [ProcedureDeclaration {
+        name: "Mix".to_owned(),
+        kind: ProcedureKind::Function(own()),
+        visibility: Visibility::Public,
+        params: vec![
+            parameter("other", colour(), Passing::ByVal),
+            parameter("peer", own(), Passing::ByRef),
+        ],
+        attributes: Attributes::default(),
+    }];
+    let types = [UserType {
+        name: "Colour".to_owned(),
+        id: None,
+        body: UserTypeBody::Enum(vec![("Red".to_owned(), 0), ("Green".to_owned(), 5)]),
+    }];
+    let library = library_declaring(&variables, &procedures, &types);
+    let resources = Image::read(&file).resources();
+    let libraries = resources.iter().filter(|(_, _, data)| *data == library).count();
+    assert_eq!(libraries, 1);
+}
+
+#[test]
+fn a_public_type_or_a_private_enum_in_what_is_public_is_refused() {
+    for (test, body) in [
+        ("dll_public_type", "Public Type Pair\r\n    a As Long\r\nEnd Type\r\n"),
+        (
+            "dll_private_enum",
+            "Private Enum E\r\n    A\r\nEnd Enum\r\nPublic Sub Go(x As E)\r\nEnd Sub\r\n",
+        ),
+    ] {
+        let text = class("Class1", "True", "True") + body;
+        let folder = folder(test, PROJECT, &[("Class1.cls", &text)]);
+        let error = build(&folder.input("p.vbp")).unwrap_err();
+        let module = "Class1".to_owned();
+        let expected = CompileUnsupported::ClassMember { module };
+        assert!(
+            matches!(&error, BuildError::Compile(CompileError::Unsupported(part)) if *part == expected),
             "{test}: {error:?}"
         );
     }

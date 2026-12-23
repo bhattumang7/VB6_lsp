@@ -6,7 +6,7 @@ use common::*;
 use vb6_compile::*;
 use vb6_typelib::write::{
     Attributes, ClassDeclarations, Parameter, Passing, ProcedureDeclaration, ProcedureKind,
-    TypeDesc, VariableDeclaration, Visibility,
+    NamedType, TypeDesc, UserType, UserTypeBody, VariableDeclaration, Visibility,
 };
 
 fn declarations(body: &str) -> Result<Vec<VariableDeclaration>, CompileError> {
@@ -80,7 +80,7 @@ fn all_variables_are_listed_in_declaration_order() {
 #[test]
 fn a_public_variable_of_another_type_is_refused() {
     for declaration in [
-        "x As Class1",
+        "x() As Class1",
         "x As New Class1",
         "x As New Collection",
         "x As Colour",
@@ -277,4 +277,124 @@ fn array_parameters_are_declared_as_safe_arrays_passed_by_reference() {
     let params = vec![array("a", 3, false), array("rest", 12, true)];
     let expected = procedure("Go", ProcedureKind::Sub, Visibility::Public, params);
     assert_eq!(declared.procedures, [expected]);
+}
+
+const ENUMS: &str = "Public Enum Colour\n    Red\n    Green = 5\n    Blue\nEnd Enum\n\
+                     Enum Size\n    Small = -1\nEnd Enum\n\
+                     Private Enum Hidden\n    Off\nEnd Enum\n";
+
+fn named(name: NamedType) -> TypeDesc<NamedType> {
+    TypeDesc::Named(name)
+}
+
+#[test]
+fn enum_and_own_class_types_are_listed_by_name_where_other_programs_see_them() {
+    let body = format!(
+        "{ENUMS}Public c As Colour\nPrivate s As Size\nPrivate h() As Hidden\nPublic o As Class1\n\
+         Public Function Turn(ByVal a As Colour, s As Size, o As Class1, l() As colour) As Class1\n\
+         End Function\n\
+         Public Property Get Tone() As Size\nEnd Property\n\
+         Private Sub Inner(h As Hidden, c As Colour)\nEnd Sub\n"
+    );
+    let colour = || named(NamedType::Enum("Colour".to_owned()));
+    let size = || named(NamedType::Enum("Size".to_owned()));
+    let own = || named(NamedType::Class("Class1".to_owned()));
+    let typed = |name: &str, ty, passing| Parameter { ty, ..parameter(name, 3, passing) };
+
+    let listed = members(&body, false).unwrap();
+
+    assert_eq!(
+        listed.variables,
+        [
+            VariableDeclaration { ty: colour(), ..variable("c", Visibility::Public, 3) },
+            variable("s", Visibility::Private, 3),
+            VariableDeclaration {
+                ty: TypeDesc::SafeArray(Box::new(TypeDesc::Simple(3))),
+                ..variable("h", Visibility::Private, 3)
+            },
+            VariableDeclaration { ty: own(), ..variable("o", Visibility::Public, 9) },
+        ]
+    );
+    assert_eq!(
+        listed.procedures,
+        [
+            procedure(
+                "Turn",
+                ProcedureKind::Function(own()),
+                Visibility::Public,
+                vec![
+                    typed("a", colour(), Passing::ByVal),
+                    typed("s", size(), Passing::ByRef),
+                    typed("o", own(), Passing::ByRef),
+                    typed("l", TypeDesc::SafeArray(Box::new(colour())), Passing::ByRef),
+                ],
+            ),
+            procedure("Tone", ProcedureKind::PropertyGet(size()), Visibility::Public, vec![]),
+            procedure(
+                "Inner",
+                ProcedureKind::Sub,
+                Visibility::Private,
+                vec![
+                    parameter("h", 3, Passing::ByRef),
+                    parameter("c", 3, Passing::ByRef),
+                ],
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_private_enum_is_refused_as_the_type_of_what_is_public() {
+    let module = "Class1".to_owned();
+    for declaration in [
+        "Public h As Hidden\n",
+        "Public Sub Go(h As Hidden)\nEnd Sub\n",
+        "Public Sub Go(h() As Hidden)\nEnd Sub\n",
+        "Public Function Go() As Hidden\nEnd Function\n",
+        "Public Property Get Go() As Hidden\nEnd Property\n",
+    ] {
+        let found = members(&format!("{ENUMS}{declaration}"), false);
+        let module = module.clone();
+        assert!(
+            matches!(
+                &found,
+                Err(CompileError::Unsupported(part))
+                    if *part == Unsupported::ClassMember { module: module.clone() }
+            ),
+            "{declaration}: {found:?}"
+        );
+    }
+}
+
+fn enum_types(body: &str) -> Result<Vec<UserType>, CompileError> {
+    let class = parse("Class1", &format!("Attribute VB_Name = \"Class1\"\n{body}"));
+    class_enum_types(&class.module())
+}
+
+#[test]
+fn the_public_enums_are_declared_in_order_with_their_values() {
+    let declared = |name: &str, members: &[(&str, i32)]| UserType {
+        name: name.to_owned(),
+        id: None,
+        body: UserTypeBody::Enum(
+            members.iter().map(|&(name, value)| (name.to_owned(), value)).collect(),
+        ),
+    };
+    assert_eq!(
+        enum_types(ENUMS).unwrap(),
+        [
+            declared("Colour", &[("Red", 0), ("Green", 5), ("Blue", 6)]),
+            declared("Size", &[("Small", -1)]),
+        ]
+    );
+    assert_eq!(enum_types("").unwrap(), []);
+}
+
+#[test]
+fn a_public_type_in_a_class_is_refused() {
+    let found = enum_types("Public Type Pair\n    a As Long\nEnd Type\n");
+    assert!(matches!(
+        found,
+        Err(CompileError::Unsupported(Unsupported::ClassMember { .. }))
+    ));
 }

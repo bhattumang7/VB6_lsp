@@ -34,6 +34,8 @@ pub(crate) fn check_class(
             | ExprNode::OptionBase { .. }
             | ExprNode::OptionCompare { .. }
             | ExprNode::DefType { .. }
+            // An `Enum` is no member of the class: it adds nothing to the program.
+            | ExprNode::EnumDecl { .. }
             // What a procedure may be is checked once the module is bound.
             | ExprNode::ProcDecl { .. } => {}
             ExprNode::Attribute { target: None, name, values } => {

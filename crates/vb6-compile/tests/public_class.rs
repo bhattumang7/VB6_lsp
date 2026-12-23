@@ -189,7 +189,10 @@ const PROCEDURES: &str = "Public Total As Long\n\
 #[test]
 fn the_procedures_of_a_public_class_are_compiled_as_those_of_a_private_one() {
     let arrays = "Public Sub Take(a() As Long, b() As Object)\nEnd Sub\n";
-    for body in ["Public Sub Plain()\nEnd Sub\n", PROCEDURES, arrays] {
+    let own = "Public Enum E\n    A\nEnd Enum\n\
+               Public Function Go(ByVal a As E, b As Class1, c() As Class1) As Class1\n\
+               End Function\n";
+    for body in ["Public Sub Plain()\nEnd Sub\n", PROCEDURES, arrays, own] {
         let private = compiled(&class_text("True", "False", body), true).unwrap();
         let public = compiled(&class_text("True", "True", body), true).unwrap();
         let changed = differences(&private, &public);
@@ -214,7 +217,7 @@ fn the_procedures_of_a_public_class_are_compiled_as_those_of_a_private_one() {
 fn what_a_private_class_refuses_of_a_procedure_a_public_one_refuses_too() {
     for body in [
         "Public Sub Go(Optional ByVal a As Byte = 1)\nEnd Sub\n",
-        "Public Function Go() As Class1\nEnd Function\n",
+        "Public Sub Go()\nDim o As Class1\nEnd Sub\n",
         "Public Sub Class_Initialize()\nEnd Sub\n",
         "Public Sub Go()\nAttribute Go.VB_UserMemId = 0\nEnd Sub\n",
     ] {

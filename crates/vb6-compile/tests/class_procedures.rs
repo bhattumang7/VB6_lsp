@@ -150,13 +150,11 @@ fn a_class_with_only_private_subs_lists_no_names() {
 fn what_is_not_implemented_for_a_procedure_of_a_class_is_refused() {
     let module = "Class1".to_owned();
     for body in [
-        "Public Sub Go(a() As Class1)\nEnd Sub\n",
-        "Public Sub Go(a As Class1)\nEnd Sub\n",
         "Public Function Go() As Long()\nEnd Function\n",
-        "Public Function Go() As Class1\nEnd Function\n",
-        "Public Property Get Go() As Class1\nEnd Property\n",
+        "Public Sub Go()\nDim o As Class1\nEnd Sub\n",
+        "Public Sub Go(a As Class1)\nDim o() As Class1\nEnd Sub\n",
+        "Public Sub Go(a As Unknown)\nEnd Sub\n",
         "Public Function Main() As Long\nEnd Function\n",
-        "Private Sub Go(a As Class1)\nEnd Sub\n",
         "Public Sub Class_Initialize()\nEnd Sub\n",
         "Sub Class_Terminate()\nEnd Sub\n",
         "Private Sub Class_Initialize(ByVal a As Long)\nEnd Sub\n",

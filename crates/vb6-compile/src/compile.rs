@@ -29,6 +29,7 @@ use crate::class_declarations;
 use crate::libraries::{Libraries, ReferencedLibrary};
 use crate::class_method::sink_entry;
 use crate::class_procedures::{stub_and_entry, ClassMethods};
+use crate::member_type::{member_classes, project_names};
 use crate::class_object::{CLASS_STORAGE, CONSTANT_TABLE};
 use crate::public_variable::{
     accessors, description, entries as member_entries, member_places, public_type, ClassTarget,
@@ -472,6 +473,7 @@ pub fn compile_project_with_classes(
                 VbaType::UserDefined(written) => Some(written),
                 _ => None,
             })
+            .chain(member_classes(module.context, &bound[index], &class_names[index]))
             .collect();
         for written in types {
             let class = ExternalClass { members: Vec::new() };
@@ -518,7 +520,16 @@ pub fn compile_project_with_classes(
     for (index, module) in project.modules.iter().enumerate() {
         let class = checked.get(&index).copied();
         let methods = match class {
-            Some(class) => ClassMethods::of(module, &bound[index], class.qualified)?,
+            Some(class) => {
+                let names = project_names(&typed[index], &project.modules);
+                let methods = ClassMethods::of(module, &bound[index], class.qualified, &names)?;
+                // A class of a module that comes later has no records to point to yet.
+                if methods.classes().any(|name| later(&project.modules, index, name)) {
+                    let module = module.name.to_owned();
+                    return Err(Unsupported::ModuleOrder { module }.into());
+                }
+                methods
+            }
             None => ClassMethods::default(),
         };
         let code = if methods.subs.is_empty() {
@@ -802,7 +813,8 @@ fn compile_module(
         (facts, class.attributes)
     });
     if own.class.is_some_and(|class| class.attributes.public) {
-        class_declarations::declarations(source, bound)?;
+        let names = project_names(&typed[index], sources);
+        class_declarations::declarations(source, bound, &names)?;
     }
     // A class's variables are in its instances, everything else's in the module's data.
     let (instance, places, size) = match class {
@@ -974,7 +986,10 @@ fn compile_module(
             let at = Ref { arena: private, record: 0, offset: 0 };
             table.sort_by_key(|&(slot, _)| slot);
             entries.extend(table.into_iter().map(|(_, entry)| Some(entry)));
-            let methods = own.methods.descriptions(&method_names);
+            let methods = own.methods.descriptions(&method_names, &|name| {
+                let class = sources.iter().position(|module| module.name == name);
+                object_info_of(&modules[class.expect("a class of the project")])
+            });
             let object =
                 ClassFacts::private_object(info, attributes.creatable, layout, descriptions, methods);
             let body = Body::PrivateObject(Box::new(object));
@@ -1256,6 +1271,11 @@ fn class_references(
             Some(ClassReference { var_idx, class, creating: var.is_new })
         })
         .collect()
+}
+
+/// Whether the module `name` comes after module `index`.
+fn later(modules: &[ModuleSource], index: usize, name: &str) -> bool {
+    modules.iter().skip(index + 1).any(|module| module.name == name)
 }
 
 /// The object information record of a module.

@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use vb6_image::{Body, Method, ProcCode, Record, Ref};
 use vb6_typelib::write::{
-    member_signatures, Attributes, Parameter, Passing, ProcedureDeclaration,
-    ProcedureKind as DeclaredKind, SignatureError, TypeDesc, Value, VariableDeclaration,
-    Visibility,
+    member_signatures, Attributes, NamedType, Parameter, Passing, ProcedureDeclaration,
+    ProcedureKind as DeclaredKind, ProjectType, SignatureError, TypeDesc, Value,
+    VariableDeclaration, Visibility,
 };
 
 use crate::optional_default::optional_variants;
@@ -64,6 +64,8 @@ pub struct MethodParameter {
     /// The type of the value, or of each element of an array.
     pub ty: PublicType,
     pub shape: ParameterShape,
+    /// The `Enum` or class of the project `ty` comes from.
+    pub named: Option<NamedType>,
     pub by_value: bool,
     pub optional: bool,
     /// Only an `Optional` parameter has one.
@@ -80,6 +82,8 @@ pub struct ClassProcedure {
     pub kind: ProcedureKind,
     /// What a `Function` or `Property Get` returns.
     pub result: Option<PublicType>,
+    /// The `Enum` or class of the project `result` comes from.
+    pub result_named: Option<NamedType>,
     pub parameters: Vec<MethodParameter>,
 }
 
@@ -163,13 +167,16 @@ pub(crate) fn procedure_declaration(sub: &ClassProcedure) -> ProcedureDeclaratio
         name: sub.name.clone(),
         kind: declared_kind(sub),
         visibility: visibility(sub.public),
-        params: sub.parameters.iter().map(declared).collect(),
+        params: sub.parameters.iter().map(|parameter| declared(parameter, sub.public)).collect(),
         attributes: Attributes::default(),
     }
 }
 
 fn declared_kind(sub: &ClassProcedure) -> DeclaredKind {
-    let result = || TypeDesc::Simple(sub.result.expect("a result for what returns one").automation);
+    let result = || {
+        let ty = sub.result.expect("a result for what returns one");
+        declared_type(ty, sub.result_named.as_ref(), sub.public)
+    };
     match sub.kind {
         ProcedureKind::Sub => DeclaredKind::Sub,
         ProcedureKind::Function => DeclaredKind::Function(result()),
@@ -190,14 +197,21 @@ fn call_kind(kind: ProcedureKind) -> u8 {
     }
 }
 
-fn declared(parameter: &MethodParameter) -> Parameter {
+/// A type by its name where it has one and other programs see it.
+fn declared_type(ty: PublicType, named: Option<&NamedType>, public: bool) -> ProjectType {
+    match named {
+        Some(named) if public => TypeDesc::Named(named.clone()),
+        _ => TypeDesc::Simple(ty.automation),
+    }
+}
+
+fn declared(parameter: &MethodParameter, public: bool) -> Parameter {
+    let ty = declared_type(parameter.ty, parameter.named.as_ref(), public);
     Parameter {
         name: parameter.name.clone(),
         ty: match parameter.shape {
-            ParameterShape::Single => TypeDesc::Simple(parameter.ty.automation),
-            ParameterShape::Array | ParameterShape::ParamArray => {
-                TypeDesc::SafeArray(Box::new(TypeDesc::Simple(parameter.ty.automation)))
-            }
+            ParameterShape::Single => ty,
+            ParameterShape::Array | ParameterShape::ParamArray => TypeDesc::SafeArray(Box::new(ty)),
         },
         passing: if parameter.by_value { Passing::ByVal } else { Passing::ByRef },
         optional: parameter.optional,
@@ -207,14 +221,20 @@ fn declared(parameter: &MethodParameter) -> Parameter {
 }
 
 /// The description of `sub`, which only a `Public` one has. `names` are the records holding
-/// the names of its parameters, and are not looked at for one that is not `Public`. The
+/// the names of its parameters, and are not looked at for one that is not `Public`.
+/// `object_info` gives the object information of a class of the project by its name. The
 /// description has no constants; those of the defaults are [`crate::default_constants`].
 ///
 /// # Panics
 ///
 /// If there is not one name for each parameter, or there are more parameters than a class
 /// member can have, the result counting as one.
-pub fn method_description(sub: &ClassProcedure, place: MethodPlace, names: &[Ref]) -> Option<Method> {
+pub fn method_description(
+    sub: &ClassProcedure,
+    place: MethodPlace,
+    names: &[Ref],
+    object_info: &dyn Fn(&str) -> Ref,
+) -> Option<Method> {
     if !sub.public {
         return None;
     }
@@ -230,10 +250,21 @@ pub fn method_description(sub: &ClassProcedure, place: MethodPlace, names: &[Ref
     data[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
     data[0x0C..0x10].copy_from_slice(&place.id.to_le_bytes());
     data.push(STATUS_ELEMENT);
+    let mut element_links = BTreeMap::new();
+    let class = |named: &Option<NamedType>| match named {
+        Some(NamedType::Class(name)) => Some(object_info(name)),
+        _ => None,
+    };
     for parameter in &sub.parameters {
-        push_element(parameter, &mut data);
+        let link = push_element(parameter, class(&parameter.named), &mut data);
+        element_links.extend(link);
     }
-    data.extend(sub.result.map(|result| result.element | BY_REFERENCE));
+    if let Some(result) = sub.result {
+        // The result is passed by reference.
+        let element = result.element | BY_REFERENCE;
+        let link = push_type(element, false, class(&sub.result_named), &mut data);
+        element_links.extend(link);
+    }
     Some(Method {
         data,
         constants: None,
@@ -245,26 +276,45 @@ pub fn method_description(sub: &ClassProcedure, place: MethodPlace, names: &[Ref
             .collect(),
         link_14: None,
         link_18: None,
-        element_links: BTreeMap::new(),
+        element_links,
     })
 }
 
-/// Adds the type element of `parameter` to a description.
-fn push_element(parameter: &MethodParameter, data: &mut Vec<u8>) {
+/// Adds the type element of `parameter` to a description, and says where it points to the
+/// parameter's class.
+fn push_element(
+    parameter: &MethodParameter,
+    class: Option<Ref>,
+    data: &mut Vec<u8>,
+) -> Option<(u32, Ref)> {
     let reference = if parameter.by_value { 0 } else { BY_REFERENCE };
     let optional = if parameter.optional { OPTIONAL } else { 0 };
     let element = parameter.ty.element | reference | optional;
-    match parameter.shape {
-        ParameterShape::Single => data.push(element),
-        ParameterShape::Array | ParameterShape::ParamArray => {
-            let at = data.len();
-            data.push(element | ARRAY);
-            // The number of dimensions, none being declared, is the next word of the
-            // description that starts after the element.
-            let dimensions = (at + 2) & !1;
-            data.resize(dimensions + 2, 0);
-        }
+    push_type(element, parameter.shape != ParameterShape::Single, class, data)
+}
+
+/// Adds a type element, of an array or not, with what follows it.
+fn push_type(
+    element: u8,
+    array: bool,
+    class: Option<Ref>,
+    data: &mut Vec<u8>,
+) -> Option<(u32, Ref)> {
+    let at = data.len();
+    data.push(if array { element | ARRAY } else { element });
+    if array {
+        // The number of dimensions, none being declared, is the next word of the
+        // description that starts after the element.
+        let dimensions = (at + 2) & !1;
+        data.resize(dimensions + 2, 0);
     }
+    class.map(|class| {
+        // The pointer to the class is the next doubleword after the element and, for an
+        // array, its number of dimensions.
+        let pointer = (at + if array { 6 } else { 4 }) & !3;
+        data.resize(pointer + 4, 0);
+        (pointer as u32, class)
+    })
 }
 
 /// The stub record of `sub`, registered under its decorated name. `module` and `spelled` are

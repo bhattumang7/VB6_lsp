@@ -30,6 +30,7 @@ fn thing() -> LibraryClass<'static> {
         help_context: 0,
         variables: &[],
         procedures: &[],
+        types: &[],
     }
 }
 
@@ -81,6 +82,7 @@ fn each_plain_class_is_published_under_its_own_identifiers() {
             help_context: 0,
             variables: &[],
             procedures: &[],
+            types: &[],
         },
         LibraryClass {
             name: "Other",
@@ -89,6 +91,7 @@ fn each_plain_class_is_published_under_its_own_identifiers() {
             help_context: 0,
             variables: &[],
             procedures: &[],
+            types: &[],
         },
     ];
     let library = build(&PROJECT, &classes).unwrap();
