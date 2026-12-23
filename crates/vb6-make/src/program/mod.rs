@@ -8,6 +8,7 @@ mod components;
 mod entry;
 mod header;
 mod objects;
+mod plain_form;
 mod record;
 mod registration;
 
@@ -29,6 +30,7 @@ pub use header::{
 pub use objects::{
     object_table, DesignedModule, Guid, ModuleKind, ToolboxBitmap, UserControl, OBJECT_RECORD_LENGTH,
 };
+pub use plain_form::PlainFormError;
 pub use record::{Fixup, Record, Reference};
 pub use registration::{header_help_file, registration_data, Registration, TypeLibrary};
 
