@@ -319,8 +319,6 @@ fn what_an_own_property_is_not_implemented_for_is_refused() {
         ("P = 2", format!("{get}{let_}")),
         ("Set P(1) = Nothing", let_.to_string()),
         ("Set Q = Nothing", set.to_string()),
-        // A read where the name stands for the `Property Let` declared first.
-        ("n = P(1)", format!("{let_}{get}")),
         // Passed by reference.
         ("G P(1)", get.to_string()),
     ] {
@@ -328,6 +326,29 @@ fn what_an_own_property_is_not_implemented_for_is_refused() {
             "Sub S()\nDim n As Long\n{statement}\nEnd Sub\nSub G(p As Long)\nEnd Sub\n{accessors}"
         );
         assert_eq!(refused(&source), LowerErrorKind::UnsupportedNode, "{statement} {accessors}");
+    }
+}
+
+#[test]
+fn an_own_property_is_read_and_assigned_whichever_accessor_is_declared_first() {
+    let get = "Property Get P(ByVal a As Long) As Long\nEnd Property\n";
+    let let_ = "Property Let P(ByVal a As Long, ByVal v As Long)\nEnd Property\n";
+    let read = "Sub S()\nDim n As Long\nn = P(1)\nEnd Sub\n";
+    let assigned = "Sub S()\nP(1) = 2\nEnd Sub\n";
+    // Only the slot of the accessor depends on the order.
+    for (accessors, get_slot, let_slot) in
+        [(format!("{get}{let_}"), "20", "24"), (format!("{let_}{get}"), "24", "20")]
+    {
+        assert_eq!(
+            caller(&format!("{read}{accessors}")),
+            bytes(&format!("04 74 ff f5 01 00 00 00 10 {get_slot} 00 00 00 6c 74 ff 71 78 ff 13")),
+            "{accessors}"
+        );
+        assert_eq!(
+            caller(&format!("{assigned}{accessors}")),
+            bytes(&format!("f5 02 00 00 00 f5 01 00 00 00 10 {let_slot} 00 00 00 13")),
+            "{accessors}"
+        );
     }
 }
 

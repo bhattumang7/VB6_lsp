@@ -106,3 +106,17 @@ fn bare_property_name_inside_the_class_follows_the_context() {
     assert_eq!(s.declaration_at(0, at(cls, "Title = \"t\"", "Title")), proc(0));
     assert_eq!(s.declaration_at(0, at(cls, "s = Title", "Title")), proc(1));
 }
+
+#[test]
+fn a_property_uses_its_other_accessors_by_its_own_name() {
+    let src = "Property Let P(ByVal v As Variant)\n    v = P 'read\n    P = v 'let\nEnd Property\n\
+Property Set P(ByVal v As Object)\n    P = 1 'other\n    Set P = v 'set\nEnd Property\n\
+Property Get P() As Variant\nEnd Property\n";
+    let s = session(&[("modMain.bas", src)]);
+    let used = |ctx: &str| s.declaration_at(0, at(src, ctx, "P"));
+    let own = |idx: usize| Some(DeclId::Proc { module: 0, idx });
+    assert_eq!(used("P 'read"), own(2));
+    assert_eq!(used("P = v 'let"), own(0));
+    assert_eq!(used("P = 1 'other"), own(0));
+    assert_eq!(used("P = v 'set"), own(1));
+}

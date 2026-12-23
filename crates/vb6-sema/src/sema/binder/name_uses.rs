@@ -190,7 +190,7 @@ impl Binder<'_> {
     fn has_meaning_outside(&self, sym: u32) -> bool {
         let resolution = match self.project {
             Some(_) => self.resolve_in_project(None, sym, Access::Get, false).0,
-            None => self.resolve(None, sym),
+            None => self.resolve(None, sym, Access::Get),
         };
         resolution != NameResolution::Unresolved
     }

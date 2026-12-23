@@ -2078,10 +2078,10 @@ impl<'a> Binder<'a> {
         sym_id: u32,
         dollar: bool,
     ) -> (NameResolution, Option<SemType>) {
-        if self.project.is_none() {
-            return (self.resolve(scope, sym_id), None);
-        }
         let access = self.access_ctx.get(&id.0).copied().unwrap_or(Access::Get);
+        if self.project.is_none() {
+            return (self.resolve(scope, sym_id, access), None);
+        }
         let (res, mut sem, params) = self.resolve_in_project(scope, sym_id, access, dollar);
         if let Some(arity) = params {
             self.callable.insert(id.0, arity);
@@ -2171,7 +2171,14 @@ impl<'a> Binder<'a> {
                 .get(proc_idx)
                 .is_some_and(|p| matches!(p.kind, ProcKind::Function | ProcKind::PropGet));
             if has_result {
-                self.resolutions.insert(func.0, NameResolution::Proc(proc_idx));
+                // An assignment to a property with arguments calls its `Let` or `Set`.
+                let access = self.access_ctx.get(&func.0).copied().unwrap_or(Access::Get);
+                let name = self.name_of(self.procs[proc_idx].sym_id);
+                let called = match access {
+                    Access::Get => proc_idx,
+                    Access::Let | Access::Set => self.pick_proc(&name, access, false).unwrap_or(proc_idx),
+                };
+                self.resolutions.insert(func.0, NameResolution::Proc(called));
             }
         }
     }
@@ -2477,7 +2484,7 @@ impl<'a> Binder<'a> {
 
     /// Resolve `sym_id` in `scope` (`None` = module scope, used for module-level
     /// declaration expressions such as array bounds and `Const`/enum values).
-    fn resolve(&self, scope: Option<usize>, sym_id: u32) -> NameResolution {
+    fn resolve(&self, scope: Option<usize>, sym_id: u32, access: Access) -> NameResolution {
         let name = self.name_of(sym_id);
         if name.is_empty() {
             return NameResolution::Unresolved;
@@ -2485,9 +2492,9 @@ impl<'a> Binder<'a> {
 
         // Scope chain, innermost first. Each step returns `Some` on a hit; the
         // first hit wins, matching VB6's lookup order.
-        self.resolve_in_proc(scope, &name)
+        self.resolve_in_proc(scope, &name, access)
             .or_else(|| self.resolve_module_var(&name))
-            .or_else(|| self.resolve_proc(&name))
+            .or_else(|| self.pick_proc(&name, access, false).map(NameResolution::Proc))
             .or_else(|| self.resolve_enum_member(&name))
             .or_else(|| self.resolve_builtin(&name))
             .unwrap_or(NameResolution::Unresolved)
@@ -2495,7 +2502,7 @@ impl<'a> Binder<'a> {
 
     /// Procedure scope: locals, parameters, then the return variable (the proc's
     /// own name). `None` at module scope, which has no enclosing procedure.
-    fn resolve_in_proc(&self, scope: Option<usize>, name: &str) -> Option<NameResolution> {
+    fn resolve_in_proc(&self, scope: Option<usize>, name: &str, access: Access) -> Option<NameResolution> {
         let proc_idx = scope?;
         let proc = &self.procs[proc_idx];
 
@@ -2513,9 +2520,9 @@ impl<'a> Binder<'a> {
             }
         }
 
-        // 3. The function/sub return variable (same name as the proc itself)
+        // 3. The procedure's own name; of a property, the accessor the use needs.
         if self.name_of(proc.sym_id) == name {
-            return Some(NameResolution::Proc(proc_idx));
+            return self.pick_proc(name, access, false).map(NameResolution::Proc);
         }
 
         None
@@ -2567,14 +2574,6 @@ impl<'a> Binder<'a> {
             .copied()
             .find(|&i| wanted(self.procs[i].kind))
             .or_else(|| named.first().copied())
-    }
-
-    /// 5. Other procs in this module.
-    fn resolve_proc(&self, name: &str) -> Option<NameResolution> {
-        self.procs
-            .iter()
-            .position(|p| self.name_of(p.sym_id) == name)
-            .map(NameResolution::Proc)
     }
 
     /// 6. Enum members.
@@ -2742,7 +2741,7 @@ impl<'a> Binder<'a> {
             return unresolved;
         }
         scope
-            .and_then(|proc_idx| self.resolve_in_proc_scope(proc_idx, &name))
+            .and_then(|proc_idx| self.resolve_in_proc_scope(proc_idx, &name, access))
             .or_else(|| self.resolve_module_var_sem(&name))
             .or_else(|| self.resolve_proc_sem(&name, access))
             .or_else(|| {
@@ -2781,6 +2780,7 @@ impl<'a> Binder<'a> {
         &self,
         proc_idx: usize,
         name: &str,
+        access: Access,
     ) -> Option<(NameResolution, SemType, Option<Arity>)> {
         let proc = &self.procs[proc_idx];
         if let Some(li) = proc.locals.iter().position(|l| self.name_of(l.sym_id) == name) {
@@ -2792,8 +2792,7 @@ impl<'a> Binder<'a> {
             return Some((NameResolution::Param { proc_idx, param_idx: pi }, sem, None));
         }
         if self.name_of(proc.sym_id) == name {
-            let arity = Arity::Known(proc.params.len());
-            return Some((NameResolution::Proc(proc_idx), self.ret_sem[proc_idx].clone(), Some(arity)));
+            return self.resolve_proc_sem(name, access);
         }
         None
     }
