@@ -671,8 +671,15 @@ fn compile_module(
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let variables = variables(source, bound, &places, &mut kinds)?;
     let data = shared.data.intern(&mut shared.arenas, size, &variables)?;
+    // Where the classes `As New` variables make stand among the constants of code that has
+    // some of its own is not implemented.
+    if !creations.is_empty() && !code.constants.is_empty() {
+        let module = source.name.to_owned();
+        return Err(Unsupported::ClassMember { module }.into());
+    }
     // What the module declares has its records ahead of what its procedures' code refers to.
-    enter_constants(&mut constants, shared, source, modules, own)?;
+    let interface = class.as_ref().map(|(facts, _)| facts.interface);
+    enter_constants(&mut constants, shared, source, modules, own, interface)?;
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let procedures = procedures(source, bound, code, place, &mut kinds)?
@@ -698,6 +705,24 @@ fn compile_module(
     let mut records = Vec::new();
     let mut outputs = Vec::new();
     let mut flagged = 0;
+    // The stubs of a class's `Public` variables are ahead of those of its procedures, and so
+    // are their places in its function table.
+    let mut entries = Vec::new();
+    let mut descriptions = Vec::new();
+    if let Some((_, public)) = &instance {
+        let mut described = members.iter().zip(member_places(&members)).zip(spelled);
+        for variable in public {
+            descriptions.push(variable.as_ref().map(|_| {
+                let ((member, place), name) =
+                    described.next().expect("every public variable was listed");
+                // The object information goes ahead of these records.
+                let record = Ref { arena, record: records.len() + 1, offset: 0 };
+                records.push(accessors(member));
+                entries.extend(member_entries(member, record).map(Some));
+                description(member, place, name)
+            }));
+        }
+    }
     // Where in a class's function table each procedure's entry goes.
     let mut table = Vec::new();
     let mut procedures = procedures.into_iter();
@@ -739,23 +764,8 @@ fn compile_module(
     }
     .object_info();
     let object_info = match (&class, private, &instance) {
-        (Some((class, attributes)), Some(private), Some((layout, public))) => {
+        (Some((class, attributes)), Some(private), Some((layout, _))) => {
             let at = Ref { arena: private, record: 0, offset: 0 };
-            let mut described = members.iter().zip(member_places(&members)).zip(spelled);
-            let mut entries = Vec::new();
-            let variables = public
-                .iter()
-                .map(|variable| {
-                    variable.as_ref()?;
-                    let ((member, place), name) =
-                        described.next().expect("every public variable was listed");
-                    // The object information goes ahead of these records.
-                    let record = Ref { arena, record: records.len() + 1, offset: 0 };
-                    records.push(accessors(member));
-                    entries.extend(member_entries(member, record).map(Some));
-                    Some(description(member, place, name))
-                })
-                .collect();
             table.sort_by_key(|&(slot, _)| slot);
             entries.extend(table.into_iter().map(|(_, entry)| Some(entry)));
             let methods = own
@@ -767,7 +777,7 @@ fn compile_module(
                 .map(|((sub, &place), names)| method_description(sub, place, names))
                 .collect();
             let object =
-                ClassFacts::private_object(info, attributes.creatable, layout, variables, methods);
+                ClassFacts::private_object(info, attributes.creatable, layout, descriptions, methods);
             let body = Body::PrivateObject(Box::new(object));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
             let mut object_info = class.object_info(object_info, at, entries, [None, None]);
@@ -810,13 +820,15 @@ fn enter_constants(
     source: &ModuleSource,
     modules: &[Laid],
     own: &Laid,
+    interface: Option<Ref>,
 ) -> Result<(), CompileError> {
     let code = &own.code;
     let mut entries = Vec::with_capacity(code.constants.len());
     for constant in &code.constants {
         entries.push(match constant {
             Operand::Str(value) => shared.literals.intern(&mut shared.arenas, value).into(),
-            Operand::Procedure(index) => own.stub(*index).into(),
+            // A class calls its procedures through its function table, not by their stubs.
+            Operand::Procedure(index) if own.class.is_none() => own.stub(*index).into(),
             Operand::ModuleProcedure { module, proc_idx } => {
                 modules[*module].stub(*proc_idx).into()
             }
@@ -825,6 +837,10 @@ fn enter_constants(
                 let variable = other.code.data.variables.iter().find(|v| v.var_idx == *var_idx);
                 let variable = variable.expect("a variable that is named is laid out");
                 ConstantEntry::Storage(other.storage + u32::from(variable.offset))
+            }
+            // A class names its own procedures by its default interface.
+            Operand::OwnInterface if interface.is_some() => {
+                interface.expect("checked by the guard").into()
             }
             other => {
                 let module = source.name.to_owned();

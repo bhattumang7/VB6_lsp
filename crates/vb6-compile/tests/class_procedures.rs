@@ -164,7 +164,6 @@ fn what_is_not_implemented_for_a_procedure_of_a_class_is_refused() {
         "Private Sub class_terminate()\nEnd Sub\n",
         "Public Sub Main()\nEnd Sub\n",
         "Public Sub Go()\nAttribute Go.VB_UserMemId = 0\nEnd Sub\n",
-        "Public v As Long\nPublic Sub Go()\nEnd Sub\n",
     ] {
         let refused = build_with(&format!("{HEAD}{body}"), false);
         assert!(
@@ -186,15 +185,33 @@ fn a_friend_or_static_procedure_is_refused() {
 }
 
 #[test]
-fn a_call_of_an_own_procedure_is_refused() {
-    let source = format!("{HEAD}Public Sub Go()\n    Other\nEnd Sub\nPrivate Sub Other()\nEnd Sub\n");
-    let refused = build_with(&source, false);
-    assert!(
-        matches!(
-            &refused,
-            Err(CompileError::Unsupported(Unsupported::Constant { .. }))
-        ),
-        "{refused:?}"
+fn calls_of_own_procedures_share_the_entry_naming_the_default_interface() {
+    let source = format!(
+        "{HEAD}Public Sub Go()\n    Other\n    Other\n    Third\nEnd Sub\n\
+         Private Sub Other()\nEnd Sub\nPublic Sub Third()\nEnd Sub\n"
+    );
+    let object = read(&build_with(&source, false).unwrap());
+    let (info, _) = class_records(&object);
+    let text = &object.section(".text").data;
+
+    // One constant, however many calls.
+    assert_eq!(le16(text, info + 0x28), 1);
+    assert_eq!(le16(text, info + 0x2A), 0x20);
+    assert_eq!(le16(text, info + 0x2C), 0);
+    // It is the record the class also lists as its interface.
+    let entry = follow(&object, info + 0x78).unwrap();
+    let interfaces = follow(&object, info + 0x54).unwrap();
+    assert_eq!(follow(&object, interfaces), Some(entry));
+    assert_eq!(text_at(&object, entry, 16), [0xB2; 16]);
+
+    // Each call names the callee's place in the function table and that constant. `Go` and
+    // `Third` come first in the table, `Other` last.
+    let table = follow(&object, info + 0x24).unwrap();
+    let descriptor = follow(&object, table).unwrap();
+    assert_eq!(le16(text, descriptor + 8), 16);
+    assert_eq!(
+        text_at(&object, descriptor - 16, 16),
+        hex("10 24 00 00 00 10 24 00 00 00 10 20 00 00 00 13")
     );
 }
 
@@ -386,4 +403,56 @@ fn functions_and_properties_are_described_with_their_results() {
     ] {
         assert_eq!(text_at(&object, descriptors[index] + 0x18, 0x10), hex(table));
     }
+}
+
+#[test]
+fn public_variables_come_ahead_of_the_procedures() {
+    let source = format!(
+        "{HEAD}Public v As Long\nPublic o As Object\nPublic Sub Go(ByVal n As Long)\nEnd Sub\n\
+         Private Sub Hidden()\nEnd Sub\n"
+    );
+    let object = read(&build_with(&source, false).unwrap());
+    let (info, private) = class_records(&object);
+    let text = &object.section(".text").data;
+    assert_eq!(le16(text, info + 0x20), 2);
+    // Two functions of `v`, three of `o` and the two procedures.
+    assert_eq!(le16(text, info + 0x60), 7);
+
+    // The records of the variables are ahead of the stubs, and so are their functions.
+    let table = follow(&object, info + 0x68).unwrap();
+    let entry = |index: u32| follow(&object, table + 4 * index).unwrap();
+    let first = entry(0) - 8;
+    let second = entry(2) - 8;
+    assert_eq!([entry(0), entry(1)], [first + 8, first + 23]);
+    assert_eq!([entry(2), entry(3), entry(4)], [second + 8, second + 23, second + 38]);
+    let go = symbol(&object, "?Go@Class1@@AAGXXZ");
+    let hidden = symbol(&object, "?Hidden@Class1@@AAGXXZ");
+    assert_eq!([entry(5), entry(6)], [go + 7, hidden + 7]);
+    assert!(first < second && second < go && go < hidden);
+
+    // Both variables are described, and `Go` after their five functions.
+    assert_eq!(le16(text, private + 0x10), 2);
+    let variables = follow(&object, private + 0x20).unwrap();
+    for (at, id, slot) in [(0, 0x4003_0000, 0x1C), (4, 0x4003_0001, 0x24)] {
+        let description = follow(&object, variables + at).unwrap();
+        assert_eq!(le32(text, description + 0x0C), id);
+        assert_eq!(le16(text, description + 0x12), slot);
+    }
+    let methods = follow(&object, private + 0x18).unwrap();
+    assert_eq!(follow(&object, methods + 4), None);
+    let description = follow(&object, methods).unwrap();
+    // `Go` is the sixth function after those every object has.
+    assert_eq!(le16(text, description + 2) & !1, 0x30);
+}
+
+#[test]
+fn a_variable_that_makes_its_class_is_refused_beside_code_with_constants() {
+    let source = format!(
+        "{HEAD}Public c As New Class1\nPublic Sub Go()\n    Other\nEnd Sub\nPrivate Sub Other()\nEnd Sub\n"
+    );
+    let refused = build_with(&source, false);
+    assert!(
+        matches!(&refused, Err(CompileError::Unsupported(Unsupported::ClassMember { .. }))),
+        "{refused:?}"
+    );
 }

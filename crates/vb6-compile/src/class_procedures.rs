@@ -4,14 +4,16 @@
 use encoding_rs::Encoding;
 use vb6_image::{Arenas, ProcCode, Record, Ref};
 use vb6_sema::frontend::ast::{ExprNode, NodeId};
-use vb6_sema::sema::{BoundModule, BoundParam, BoundProc};
+use vb6_sema::sema::{BoundModule, BoundParam, BoundProc, VbaType};
 
-use crate::class_method::{method_places, method_stub, ClassProcedure, MethodParameter, MethodPlace};
+use crate::class_method::{method_stub, places_after, ClassProcedure, MethodParameter, MethodPlace};
 use crate::compile::{encode, kind, CompileError, ModuleSource, Unsupported};
-use crate::public_variable::public_type;
+use crate::public_variable::{public_type, DISPATCH};
 use crate::stubs::is_startup_procedure;
 use crate::{table_entry, NameRecords, ProcedureKind};
 
+/// The automation type of a `Long`.
+const LONG: u16 = 3;
 /// The names of the handlers of the events every class has.
 const HANDLERS: [&str; 2] = ["class_initialize", "class_terminate"];
 
@@ -31,7 +33,7 @@ pub(crate) struct ClassMethods {
 
 impl ClassMethods {
     /// The procedures of the class bound as `bound`. A procedure that does not handle an event
-    /// is implemented, in a private class without `Public` variables. Its parameters are
+    /// is implemented, in a private class. Its parameters are
     /// neither `Optional`, a `ParamArray` nor an array, and they and its result have a type a
     /// `Public` variable can have.
     ///
@@ -50,7 +52,7 @@ impl ClassMethods {
             let module = source.name.to_owned();
             CompileError::from(Unsupported::ClassMember { module })
         };
-        if public || qualified || bound.module_vars.iter().any(|variable| variable.is_public) {
+        if public || qualified {
             return Err(refused());
         }
         let subs = bound
@@ -58,7 +60,17 @@ impl ClassMethods {
             .iter()
             .map(|proc| class_procedure(source, proc).ok_or_else(refused))
             .collect::<Result<Vec<_>, _>>()?;
-        let places = method_places(&[], &subs).map_err(|_| refused())?;
+        // The functions of the `Public` variables come first in the function table.
+        let variables: Vec<(&str, u16)> = bound
+            .module_vars
+            .iter()
+            .filter(|variable| variable.is_public)
+            .map(|variable| {
+                let name = source.context.sym_name(variable.sym_id as usize);
+                (name, automation(bound, &variable.vba_type))
+            })
+            .collect();
+        let places = places_after(&variables, &subs).map_err(|_| refused())?;
         Ok(ClassMethods { subs, places })
     }
 
@@ -90,6 +102,16 @@ impl ClassMethods {
     /// The byte offset of each procedure in the class's function table.
     pub(crate) fn slots(&self) -> Vec<Option<u16>> {
         self.places.iter().map(|place| Some(place.slot)).collect()
+    }
+}
+
+/// The automation type that says how many functions a `Public` variable of type `ty` has. The
+/// types that cannot be `Public` are refused when the instance is laid out.
+fn automation(bound: &BoundModule, ty: &VbaType) -> u16 {
+    match ty {
+        VbaType::UserDefined(written) if bound.class_field_info.contains_key(written) => DISPATCH,
+        // What is neither a class nor a type of its own is stored as a `Long`.
+        ty => public_type(ty).map_or(LONG, |ty| ty.automation),
     }
 }
 

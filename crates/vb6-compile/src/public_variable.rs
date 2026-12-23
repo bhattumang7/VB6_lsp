@@ -22,8 +22,8 @@ const STUB_LEN: u32 = 15;
 /// The length of each stub of a variable declared `As New`, which also names the class.
 const CREATING_STUB_LEN: u32 = 26;
 /// Automation types of a variable that holds an instance of a class of the project.
-const DISPATCH: u16 = 9;
-const CREATING: u16 = 10;
+pub(crate) const DISPATCH: u16 = 9;
+pub(crate) const CREATING: u16 = 10;
 /// The type element of a class of the project, which a pointer to the class follows.
 const CLASS_ELEMENT: u8 = 0x13;
 /// Where the element starts in a description, and where the pointer of a class element is.

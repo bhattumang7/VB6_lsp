@@ -9,7 +9,7 @@ use vb6_typelib::write::{
     ProcedureKind as DeclaredKind, SignatureError, TypeDesc, VariableDeclaration, Visibility,
 };
 
-use crate::public_variable::{PublicMember, PublicType};
+use crate::public_variable::{PublicMember, PublicType, CREATING, DISPATCH};
 use crate::stubs::decorated_name;
 use crate::ProcedureKind;
 
@@ -83,12 +83,28 @@ pub fn method_places(
     variables: &[PublicMember],
     subs: &[ClassProcedure],
 ) -> Result<Vec<MethodPlace>, SignatureError> {
+    let variables: Vec<(&str, u16)> = variables
+        .iter()
+        .map(|member| (member.name.as_str(), member.ty.automation))
+        .collect();
+    places_after(&variables, subs)
+}
+
+/// [`method_places`] with each `Public` variable given by its name and automation type.
+pub(crate) fn places_after(
+    variables: &[(&str, u16)],
+    subs: &[ClassProcedure],
+) -> Result<Vec<MethodPlace>, SignatureError> {
     let variables: Vec<VariableDeclaration> = variables
         .iter()
-        .map(|member| VariableDeclaration {
-            name: member.name.clone(),
+        .map(|&(name, automation)| VariableDeclaration {
+            name: name.to_owned(),
             visibility: Visibility::Public,
-            ty: TypeDesc::Simple(member.ty.automation),
+            // `As New` changes how a variable is made, not the functions it has.
+            ty: TypeDesc::Simple(match automation {
+                CREATING => DISPATCH,
+                automation => automation,
+            }),
             with_events: false,
             attributes: Attributes::default(),
         })
@@ -107,7 +123,7 @@ pub fn method_places(
     let variable_slots: u16 = variables
         .iter()
         .map(|variable| match variable.ty {
-            TypeDesc::Simple(9 | 12) => 3 * SLOT,
+            TypeDesc::Simple(DISPATCH | 12) => 3 * SLOT,
             _ => 2 * SLOT,
         })
         .sum();
