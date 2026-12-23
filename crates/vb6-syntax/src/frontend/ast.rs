@@ -552,11 +552,22 @@ pub type ExprArena = Arena<ExprNode>;
 #[derive(Debug, Default, Clone)]
 pub struct NodeSpans {
     spans: Vec<Span>,
+    by_val_args: std::collections::HashSet<NodeId>,
 }
 
 impl NodeSpans {
     pub fn new() -> Self {
-        Self { spans: Vec::new() }
+        Self::default()
+    }
+
+    /// Record that the argument whose value is `id` was written with `ByVal`.
+    pub fn mark_by_val(&mut self, id: NodeId) {
+        self.by_val_args.insert(id);
+    }
+
+    /// Whether `id` is the value of an argument written with `ByVal`.
+    pub fn is_by_val(&self, id: NodeId) -> bool {
+        self.by_val_args.contains(&id)
     }
 
     /// Record the source span of `id`, growing the table as needed.

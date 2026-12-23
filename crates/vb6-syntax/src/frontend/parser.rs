@@ -378,8 +378,6 @@ pub struct Parser<'src> {
     /// Bytes of the items of the `Const` statement read so far, while they are all measured.
     const_items_cost: Option<usize>,
 
-    /// The argument values written with a call-site `ByVal`.
-    pub by_val_args: Vec<NodeId>,
     /// The argument list about to be read follows another one directly (`f(1)(2)`).
     later_group: bool,
     stmt_byval: Option<Span>,
@@ -707,7 +705,6 @@ impl<'src> Parser<'src> {
             line_cost_valid: true,
             stmt_measured: true,
             const_items_cost: None,
-            by_val_args: Vec::new(),
             later_group: false,
             stmt_byval: None,
             stmt_named: None,
@@ -3587,7 +3584,7 @@ impl<'src> Parser<'src> {
     /// True when an argument of the list `args` is named, omitted, `ByVal` or an `AddressOf`.
     fn has_special_argument(&self, arena: &ExprArena, args: NodeId) -> bool {
         matches!(arena.get(args), ExprNode::ArgList { args } if args.iter().any(|a| {
-            self.by_val_args.contains(a)
+            self.node_spans.is_by_val(*a)
                 || matches!(arena.get(*a), ExprNode::NamedArg { .. } | ExprNode::MissingArg | ExprNode::AddressOf { .. })
         }))
     }
@@ -8244,7 +8241,7 @@ impl<'src> Parser<'src> {
         let by_val = self.argument_operand_prefix();
         let value = self.parse_expr(arena, 0);
         if by_val {
-            self.by_val_args.push(value);
+            self.node_spans.mark_by_val(value);
         }
         value
     }
@@ -8300,7 +8297,7 @@ impl<'src> Parser<'src> {
         let by_val = self.argument_operand_prefix();
         let expr = self.try_parse_expr(arena)?;
         if by_val {
-            self.by_val_args.push(expr);
+            self.node_spans.mark_by_val(expr);
         }
         Some(expr)
     }

@@ -10,9 +10,9 @@ use super::module_index::ModuleIndex;
 use super::ModuleData;
 use crate::frontend::ast::ProcKind;
 use crate::sema::project::{
-    Access, Arity, MemberHit, MemberLookup, ProjectScope, Qualifier, SemType,
+    Access, Arity, MemberHit, MemberLookup, Passing, ProjectScope, Qualifier, SemType,
 };
-use crate::sema::symbol::{ExternalDecl, NameResolution, TypeName};
+use crate::sema::symbol::{ExternalDecl, NameResolution, ParamFlags, TypeName};
 use crate::sema::types::VbaType;
 
 /// What a type name refers to.
@@ -38,7 +38,9 @@ struct ProcSummary {
     name: String,
     kind: ProcKind,
     is_public: bool,
-    params: usize,
+    params: Vec<(ParamFlags, String)>,
+    /// Whether it is a `Declare`.
+    imported: bool,
     ret: Declared,
 }
 
@@ -555,7 +557,7 @@ impl ProjectModel {
                 MemberLookup::Found(MemberHit {
                     resolution: NameResolution::External { module, decl: ExternalDecl::Proc(pi) },
                     sem,
-                    callable: Some(Arity::Known(p.params)),
+                    callable: Some(Arity::Known(p.params.len())),
                 })
             }
             None => MemberLookup::MissingAccessor(access),
@@ -714,7 +716,8 @@ fn summarize(m: &ModuleData) -> ModuleSummary {
                 name: name_of(p.sym_id),
                 kind: p.kind,
                 is_public: p.is_public,
-                params: p.params.len(),
+                params: p.params.iter().map(|q| (q.flags, name_of(q.sym_id))).collect(),
+                imported: p.import.is_some(),
                 ret: declared(&p.ret_type, b.decl_types.proc_rets.get(i)),
             })
             .collect(),
@@ -1048,6 +1051,13 @@ fn something_found(lookup: MemberLookup) -> Option<MemberLookup> {
 }
 
 impl ProjectScope for ProjectModel {
+    fn passing(&self, callee: &NameResolution, index: usize, name: Option<&str>) -> Option<Passing> {
+        let NameResolution::External { module, decl: ExternalDecl::Proc(proc) } = callee else { return None };
+        let callee = &self.modules[*module].procs[*proc];
+        Passing::of_argument(&callee.params, index, name)
+            .filter(|passing| !callee.imported || *passing != Passing::ByRef)
+    }
+
     fn sem_of_type_name(&self, from: usize, ty: &TypeName) -> SemType {
         match self.type_ref(from, ty) {
             TypeRef::Udt { module, idx } => SemType::Udt { module, idx },
@@ -1157,7 +1167,7 @@ impl ProjectScope for ProjectModel {
                     return Some(MemberHit {
                         resolution: NameResolution::External { module: r.module, decl: r.decl },
                         sem: self.declared_sem(r.module, &p.ret),
-                        callable: Some(Arity::Known(p.params)),
+                        callable: Some(Arity::Known(p.params.len())),
                     });
                 }
                 ExternalDecl::Var(vi) => {

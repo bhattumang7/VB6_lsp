@@ -100,6 +100,7 @@ use crate::sema::symbol::{
 use crate::sema::types::VbaType;
 
 mod assignment_targets;
+mod by_val_arguments;
 mod name_uses;
 pub use assignment_targets::{ERR_ASSIGNMENT_TO_ARRAY, ERR_ASSIGNMENT_TO_FUNCTION, ERR_VARIABLE_REQUIRED};
 pub use name_uses::ERR_TYPE_CHARACTER_MISMATCH;
@@ -601,6 +602,7 @@ impl<'a> Binder<'a> {
         self.check_byval_user_types();
         self.check_name_uses();
         self.check_assignment_targets();
+        self.check_by_val_arguments();
     }
 
     /// Work out the defaults of the `Optional` parameters, which can use every

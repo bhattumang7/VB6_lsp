@@ -115,12 +115,18 @@ x = P</pre><dl><dt>VB6</dt><dd>A read uses the Get, an assignment the Let and a 
 <section><h3>A named argument and the type of a variable</h3><pre>Sub Mix(ByVal a As Object, ByRef b As Object)
 
 Mix b:=o, a:=Nothing</pre><dl><dt>VB6</dt><dd>o is passed by reference, as b is declared.</dd><dt>Our checks before the fix</dt><dd>Looked at the first parameter because the argument is written first, and went on treating o as the class it was last set to, although Mix can replace it.</dd><dt>Test</dt><dd><code>crates/vb6-engine/tests/member_inference.rs</code></dd></dl></section>
+<section><h3>ByVal written in a call</h3><pre>Sub R(a As Long)
+End Sub
+
+R ByVal x</pre><dl><dt>VB6</dt><dd>&quot;Type mismatch&quot; when the parameter is ByRef, when the argument belongs to a ParamArray, and in any call through an Object. For an array it is &quot;Array argument must be ByRef&quot;. A ByVal parameter takes it without effect, and a Declare with a ByRef parameter takes the value.</dd><dt>Our checks before the fix</dt><dd>Accepted it everywhere, and did not pass the word on to the compiler.</dd><dt>Test</dt><dd><code>crates/vb6-engine/tests/sema_by_val_arguments.rs</code></dd></dl></section>
 <h3>Not fixed</h3><table><thead><tr><th>Error VB6 reports and we do not</th><th>Saved modules</th></tr></thead><tbody><tr><td>Type mismatch</td><td>62</td></tr><tr><td>Syntax error found after parsing (some of these records are damaged)</td><td>34</td></tr><tr><td>User-defined type not defined</td><td>30</td></tr><tr><td>Invalid use of New keyword</td><td>22</td></tr><tr><td>Expected Sub, Function, or Property</td><td>8</td></tr><tr><td>Named argument not found</td><td>7</td></tr><tr><td>Other errors, up to 5 cases each</td><td>52</td></tr></tbody></table>
 <p>We wrongly report: "Method or data member not found" for <code>Print</code> on some objects (15), "Too many local, nonstatic variables" for long fixed-length strings (4), and "Named argument already specified" for a call through an Object (1).</p>
 <p>A type-declaration character is not checked yet on enum members, on functions that return a user-defined type or an Enum, on properties with no Get, on members after a dot, on names in ReDim, or on names from other modules and libraries.</p>
 <p>The first argument of the Mid statement and the targets of LSet and RSet are not checked for being variables yet, nor is an assignment to a function of another module.</p>
+<p><code>ByVal</code> is not checked yet in the index of a variable (<code>v(ByVal 1)</code>, which VB6 refuses), in <code>RaiseEvent</code>, or in calls to other libraries.</p>
 <p>The spelling of names is not right yet. In VB6 the last declaration of a name decides its upper and lower case letters throughout the project, and a use does not change them. We take the last place the name is written, separately for each module.</p>
 <h2>Checked and right</h2><p>Text after the value of an attribute line, such as <code>Attribute VB_Name = "M" 5</code>, is accepted by VB6 and by our parser. Only <code>VB_Ext_KEY</code> lines must end after their value.</p>
+<p>A statement that starts with <code>Go</code> is a jump in VB6 too, unless <code>=</code>, <code>.</code>, <code>!</code> or <code>As</code> follows. A procedure named <code>Go</code> is called with <code>Call Go</code> or <code>Module1.Go</code>.</p>
 <p>Two entries of an earlier version of this report were wrong:</p><ul>
 <li>A name declared twice, such as <code>Dim a(3)</code> and <code>Dim a</code>, is "Ambiguous name detected" in VB6 too.</li>
 <li>Our parser reads the right branch of <code>#If</code> blocks at any depth. With twenty of them inside each other VB6 itself gives varying results, which we do not copy.</li></ul>

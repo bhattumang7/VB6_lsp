@@ -78,7 +78,7 @@ fn typeof_does_not_take_array() {
 
 #[test]
 fn call_site_byval_is_recorded_for_the_argument() {
-    use vb6_syntax::frontend::ast::ExprArena;
+    use vb6_syntax::frontend::ast::{ExprArena, NodeId};
     use vb6_syntax::frontend::parser::Parser;
     use vb6_syntax::frontend::scanner::ScannerContext;
     let src = "Sub S()\n T ByVal x, y\n z = F(ByVal p, q, a:=ByVal r)\nEnd Sub\n";
@@ -87,10 +87,10 @@ fn call_site_byval_is_recorded_for_the_argument() {
     let mut arena = ExprArena::new();
     let mut parser = Parser::new(&mut ctx, src.as_bytes());
     parser.parse_module(&mut arena);
-    let names: Vec<u32> = parser
-        .by_val_args
-        .iter()
-        .map(|n| match arena.get(*n) {
+    let names: Vec<u32> = (0..arena.len() as u32)
+        .map(NodeId)
+        .filter(|n| parser.node_spans.is_by_val(*n))
+        .map(|n| match arena.get(n) {
             ExprNode::NameRef { sym, .. } => *sym,
             _ => panic!("not a name"),
         })

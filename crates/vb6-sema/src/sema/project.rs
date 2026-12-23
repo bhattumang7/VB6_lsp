@@ -7,7 +7,7 @@
 //! declared type of `obj`. Sema itself has no notion of a project beyond this
 //! trait.
 
-use crate::sema::symbol::{NameResolution, TypeName};
+use crate::sema::symbol::{NameResolution, ParamFlags, TypeName};
 use crate::sema::types::VbaType;
 
 /// Which accessor a member use needs: `Get` when read (or called), `Let` when
@@ -145,6 +145,34 @@ pub enum MemberLookup {
     LateBound,
 }
 
+/// How a parameter takes its argument.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passing {
+    ByVal,
+    ByRef,
+    /// The parameter is an array.
+    Array,
+    /// The argument is one of those a `ParamArray` collects.
+    ParamArray,
+}
+
+impl Passing {
+    /// How the parameters of a procedure, given by their flags and lowercase names, take the
+    /// argument written at `index`, or the one named `name`. `None` if no parameter takes it.
+    pub fn of_argument(params: &[(ParamFlags, String)], index: usize, name: Option<&str>) -> Option<Passing> {
+        let found = match name {
+            Some(name) => params.iter().find(|(flags, own)| !flags.param_array && own == name),
+            None => params.get(index).or_else(|| params.last().filter(|(flags, _)| flags.param_array)),
+        };
+        found.map(|(flags, _)| match flags {
+            ParamFlags { param_array: true, .. } => Passing::ParamArray,
+            ParamFlags { is_array: true, .. } => Passing::Array,
+            ParamFlags { by_val: true, .. } => Passing::ByVal,
+            _ => Passing::ByRef,
+        })
+    }
+}
+
 /// The host's view of the project: every module's declarations and any loaded
 /// external libraries. All `from` arguments are the module being bound.
 pub trait ProjectScope {
@@ -179,4 +207,11 @@ pub trait ProjectScope {
 
     /// The default member of a value of type `base` (`oTrips(1)`).
     fn default_member(&self, from: usize, base: &SemType) -> Option<MemberHit>;
+
+    /// How `callee`, a procedure of another module, takes the argument written at `index`, or the
+    /// one named `name` (lowercase). `None` if that is not known, and for a `ByRef` parameter of a
+    /// `Declare`, which takes the value of an argument written with `ByVal`.
+    fn passing(&self, _callee: &NameResolution, _index: usize, _name: Option<&str>) -> Option<Passing> {
+        None
+    }
 }
