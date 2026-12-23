@@ -1396,7 +1396,11 @@ fn decimal_in_text(body: &str) -> Option<f64> {
     if chars.peek().is_some() {
         read_exponent(&mut chars, &mut clean)?;
     }
-    clean.parse::<f64>().ok()
+    match super::number_text::double_value(&clean) {
+        Ok(value) => Some(value),
+        Err(super::number_text::NumberProblem::TooLarge) => Some(f64::INFINITY),
+        Err(super::number_text::NumberProblem::NotANumber) => None,
+    }
 }
 
 /// Reads digits, thousands separators after the first digit and one point into `clean`; says

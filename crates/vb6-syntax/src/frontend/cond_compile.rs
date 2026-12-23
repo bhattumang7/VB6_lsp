@@ -550,7 +550,15 @@ pub(crate) fn parse_number(s: &str) -> Option<f64> {
     if !ok || !lower.chars().any(|c| c.is_ascii_digit()) {
         return None;
     }
-    lower.replace('d', "e").parse::<f64>().ok()
+    let (sign, unsigned) = match lower.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, lower.strip_prefix('+').unwrap_or(&lower)),
+    };
+    match super::number_text::double_value(&unsigned.replace('d', "e")) {
+        Ok(value) => Some(sign * value),
+        Err(super::number_text::NumberProblem::TooLarge) => Some(sign * f64::INFINITY),
+        Err(super::number_text::NumberProblem::NotANumber) => None,
+    }
 }
 
 /// A hexadecimal or octal number of up to four (six) digits is an Integer, so one that

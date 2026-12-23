@@ -50,6 +50,22 @@ use graphics::{ChainStart, GraphicsWord};
 /// power is 18 or more.
 const PLUS_OPERAND_MIN_BP: u8 = 17;
 
+/// Stack a module is read on. An expression is read by a function that calls itself for each level
+/// of nesting, and one statement has room for more than twelve thousand levels.
+const PARSER_STACK_BYTES: usize = 256 * 1024 * 1024;
+
+/// Runs `work` on a stack of [`PARSER_STACK_BYTES`], whatever the stack of the caller.
+fn on_deep_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(PARSER_STACK_BYTES)
+            .spawn_scoped(scope, work)
+            .expect("a thread to read the module on")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 fn infix_bp(kind: &TokenKind) -> Option<(u8, u8, BinOpKind)> {
     use BinOpKind as B;
     let (l, r, o) = match kind {
@@ -1814,7 +1830,7 @@ impl<'src> Parser<'src> {
         let kind = self.module_kind;
         let Some(text) = self.src.get(from..to) else { return Vec::new() };
         let mut line = Parser::with_module_kind(self.scanner.context(), text, kind);
-        line.parse_module(&mut ExprArena::new());
+        line.read_module(&mut ExprArena::new());
         line.diagnostics.items().iter().map(|d| d.code).collect()
     }
 
@@ -1873,6 +1889,11 @@ impl<'src> Parser<'src> {
     ///
     /// Returns a list of top-level node ids.
     pub fn parse_module(&mut self, arena: &mut ExprArena) -> Vec<NodeId> {
+        on_deep_stack(|| self.read_module(arena))
+    }
+
+    /// Reads the module on the stack of the caller.
+    fn read_module(&mut self, arena: &mut ExprArena) -> Vec<NodeId> {
         // A limit the text breaks is found while the text is read, before any line is parsed.
         if let Some(problem) = self.scanner.read_problem() {
             self.diagnostics.push(problem.code, Span { start: problem.offset, len: 0 });

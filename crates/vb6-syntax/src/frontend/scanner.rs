@@ -21,6 +21,7 @@ use std::sync::Arc;
 use super::double_byte::CodePage;
 use super::keyword_table::KEYWORD_TABLE;
 use super::line_reader::{self, LineLimits, ReadProblem};
+use super::number_text::{currency_units, double_value};
 use super::token::{Kw, Lit, NumberFailure, Span, Token, TokenKind, TypeSuffix};
 
 /// `E_OUTOFMEMORY` — returned by `intern_keywords` when a symbol can't be
@@ -1658,8 +1659,8 @@ impl<'a> Scanner<'a> {
                 self.pos += width;
                 let span = Span { len: span.len + width as u32, ..span };
                 // The text becomes a Double first, and the Double a Single.
-                match self.tok_buf.parse::<f64>() {
-                    Ok(d) if d.is_finite() => {
+                match double_value(&self.tok_buf) {
+                    Ok(d) => {
                         let v = d as f32;
                         if v.is_finite() {
                             Token::lit(TokenKind::SngLit, Lit::Single(v), span)
@@ -1668,7 +1669,7 @@ impl<'a> Scanner<'a> {
                         }
                     }
                     // Not even a Double can hold it.
-                    _ => Token::number_failure(span, NumberFailure::Overflow),
+                    Err(_) => Token::number_failure(span, NumberFailure::Overflow),
                 }
             }
             b'#' => {
@@ -1701,9 +1702,9 @@ impl<'a> Scanner<'a> {
     /// A Double literal from `tok_buf`; a magnitude beyond the Double range
     /// is an error token.
     fn finish_double(&mut self, span: Span) -> Token {
-        match self.tok_buf.parse::<f64>() {
-            Ok(v) if v.is_finite() => Token::lit(TokenKind::DblLit, Lit::Double(v), span),
-            _ => Token::number_failure(span, NumberFailure::Overflow),
+        match double_value(&self.tok_buf) {
+            Ok(v) => Token::lit(TokenKind::DblLit, Lit::Double(v), span),
+            Err(_) => Token::number_failure(span, NumberFailure::Overflow),
         }
     }
 
@@ -2232,31 +2233,6 @@ impl<'a> Scanner<'a> {
         Span { start: start as u32, len: (self.pos - start) as u32 }
     }
 }
-
-/// The value of a decimal literal in ten-thousandths (Currency units), exact
-/// for any digits and exponent; `None` when it does not fit 64 bits.
-fn currency_units(text: &str) -> Option<i64> {
-    let (mantissa, exp) = match text.split_once('e') {
-        Some((m, e)) => (m, e.parse::<i32>().ok()?),
-        None => (text, 0),
-    };
-    let (int_part, frac_part) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let mut digits: i128 = 0;
-    for c in int_part.chars().chain(frac_part.chars()) {
-        digits = digits.checked_mul(10)?.checked_add(c.to_digit(10)? as i128)?;
-    }
-    let shift = 4 + exp - frac_part.len() as i32;
-    let units = if shift >= 0 {
-        digits.checked_mul(10i128.checked_pow(shift as u32)?)?
-    } else {
-        let div = 10i128.checked_pow((-shift) as u32)?;
-        // Halves round to the even unit.
-        let (q, r) = (digits / div, digits % div);
-        if 2 * r > div || (2 * r == div && q % 2 == 1) { q + 1 } else { q }
-    };
-    i64::try_from(units).ok()
-}
-
 
 /// Names the compiler's table holds that are not keywords or names of the module being read,
 /// measured as the number of names a module can add before the table is full (32436 members of

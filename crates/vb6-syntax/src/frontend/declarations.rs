@@ -24,7 +24,7 @@ use crate::frontend::token::Span;
 
 /// How a name the module does not declare is resolved by whoever knows the project and its
 /// libraries: the names of a qualified reference (`a.b.c`) as written.
-pub type ExternalResolver = dyn Fn(&[String]) -> Binding;
+pub type ExternalResolver = dyn Fn(&[String]) -> Binding + Send;
 
 /// What the checks need from the parser.
 pub struct CheckInput<'a> {
