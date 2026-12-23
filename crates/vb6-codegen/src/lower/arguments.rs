@@ -111,6 +111,102 @@ pub(super) fn build_call_arg(
     Ok((code, 4))
 }
 
+/// Whether argument `arg` of parameter `i` of a `Declare`d procedure passes a
+/// `String` to the DLL: the parameter is a `String`, or is `As Any` and is given
+/// a `String` with `ByVal` written.
+pub(super) fn is_declared_string(
+    ctx: &LowerCtx,
+    proc: &BoundProc,
+    i: usize,
+    arg: NodeId,
+    expr_arena: &ExprArena,
+) -> bool {
+    match proc.params.get(i).map(|p| &p.vba_type) {
+        Some(VbaType::String) => true,
+        Some(VbaType::Any) if ctx.module.node_spans.is_by_val(arg) => {
+            let inner = named_by(ctx, unparenthesized(arg, expr_arena), expr_arena);
+            ctx.module.types.get(&inner.0) == Some(&VbaType::String)
+        }
+        _ => false,
+    }
+}
+
+/// A `String` argument of a `Declare`d procedure: what pushes it, and what puts
+/// the characters the DLL left back where the argument came from.
+pub(super) struct DeclaredString {
+    pub(super) push: Code,
+    pub(super) copy_back: Option<Code>,
+}
+
+/// The DLL is given an ANSI copy of the string, kept in a temporary which the
+/// statement releases: the copy itself with `ByVal`, else the temporary's
+/// address. A `String` variable or record field gets the characters back after
+/// the call.
+pub(super) fn declared_string_argument(
+    ctx: &LowerCtx,
+    proc: &BoundProc,
+    i: usize,
+    arg: NodeId,
+    force_value: bool,
+    expr_arena: &ExprArena,
+) -> Result<DeclaredString, LowerErrorKind> {
+    const TO_ANSI: u8 = 0x34;
+    const TO_UNICODE: [u8; 2] = [0xfc, 0x58];
+    const LOAD: u8 = 0x6c;
+    const ADDRESS: u8 = 0x04;
+    let param = proc.params.get(i).ok_or(LowerErrorKind::UnsupportedNode)?;
+    let unwrapped = unparenthesized(arg, expr_arena);
+    let bracketed = force_value || unwrapped != arg;
+    let inner = named_by(ctx, unwrapped, expr_arena);
+    let marked = ctx.module.node_spans.is_by_val(arg);
+    if marked {
+        ctx.accept_by_val(arg);
+    }
+    let by_val = param.flags.by_val || marked;
+    // TODO(not implemented): fixed-length strings.
+    if fixed_length(ctx, inner).is_some() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let element = is_array_element(ctx, inner, expr_arena);
+    let copied_back = !bracketed
+        && ctx.module.types.get(&inner.0) == Some(&VbaType::String)
+        && is_place(ctx, inner, expr_arena)
+        && class_string_read(ctx, inner, expr_arena).is_none();
+    // TODO(not implemented): copying back to an array element, and `ByRef`
+    // arguments that nothing is copied back to.
+    if (copied_back && element) || (!by_val && !copied_back) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let place = !bracketed && (element || is_variable(ctx, inner, expr_arena));
+    let mut push =
+        build_byval_arg(ctx, inner, &VbaType::String, place, bracketed, expr_arena)?;
+    let mut temp = 0;
+    keep(
+        ctx,
+        |out| {
+            temp = ctx.take_temp(5, true);
+            out.push(ADDRESS);
+            out.extend_from_slice(&temp.to_le_bytes());
+            out.push(TO_ANSI);
+            temp
+        },
+        &mut push,
+    )?;
+    push.push(if by_val { LOAD } else { ADDRESS });
+    push.extend_from_slice(&temp.to_le_bytes());
+    let copy_back = copied_back
+        .then(|| {
+            let mut code = Code::new();
+            code.push(LOAD);
+            code.extend_from_slice(&temp.to_le_bytes());
+            code.append(&byref_place(ctx, inner, &VbaType::String, expr_arena)?);
+            code.extend_from_slice(&TO_UNICODE);
+            Ok::<_, LowerErrorKind>(code)
+        })
+        .transpose()?;
+    Ok(DeclaredString { push, copy_back })
+}
+
 /// The type an argument of an `As Any` parameter is passed as.
 fn any_argument_type<'m>(ctx: &LowerCtx<'m>, id: NodeId) -> Result<&'m VbaType, LowerErrorKind> {
     match ctx.module.types.get(&id.0) {
@@ -124,6 +220,8 @@ fn any_argument_type<'m>(ctx: &LowerCtx<'m>, id: NodeId) -> Result<&'m VbaType, 
             | VbaType::Date
             | VbaType::Currency),
         ) => Ok(ty),
+        // A `String` given to `As Any` is passed this way only with `ByVal`,
+        // which `declared_string_argument` takes.
         // TODO(not implemented): the other argument types.
         _ => Err(LowerErrorKind::UnsupportedType),
     }

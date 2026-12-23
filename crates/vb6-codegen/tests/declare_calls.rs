@@ -108,9 +108,7 @@ fn an_omitted_argument_of_a_declare_takes_its_default() {
 #[test]
 fn what_is_not_implemented_is_refused() {
     for (declare, statement) in [
-        ("Sub P Lib \"k\" (ByVal a As String)", "P \"x\""),
         ("Sub P Lib \"k\" (ByVal a As Any)", "P l"),
-        ("Sub P Lib \"k\" (a As String)", "P ByVal \"x\""),
         ("Sub P Lib \"k\" (a As Variant)", "P l"),
         ("Sub P Lib \"k\" (ByVal a As Variant)", "P l"),
         ("Function P Lib \"k\" () As String", "P"),
@@ -191,4 +189,202 @@ fn byval_on_a_byval_parameter_given_a_runtime_string_changes_nothing() {
     let with = lower(&format!("{own}P ByVal Chr$(65)\nEnd Sub\n"));
     let without = lower(&format!("{own}P Chr$(65)\nEnd Sub\n"));
     assert_eq!(with.module().procs, without.module().procs);
+}
+
+/// The code of `S`, whose body is `body`, after the declarations of two
+/// procedures `P` (`ByVal`) and `Q` (`ByRef`) taking a `String`.
+fn string_call(body: &str) -> Result<Compiled, LowerErrorKind> {
+    let source = format!(
+        "Private Type R\nk As Long\nn As String\nEnd Type\n\
+         Declare Sub P Lib \"k\" (ByVal a As String)\n\
+         Declare Sub Q Lib \"k\" (a As String)\n\
+         Declare Sub A Lib \"k\" (a As Any)\n\
+         Declare Sub Two Lib \"k\" (ByVal a As String, ByVal b As String)\n\
+         Declare Function N Lib \"k\" (ByVal a As String) As Long\n\
+         Declare Sub M Lib \"k\" (ByVal a As String, ByVal b As Long)\n\
+         Sub S()\n{body}\nEnd Sub\n"
+    );
+    let lowered = lower(&source);
+    match &lowered.result {
+        Ok(_) => {
+            let module = lowered.module();
+            let proc = module.procs.last().expect("S");
+            Ok((proc.code.to_vec(), module.constants.clone(), proc.constants.clone()))
+        }
+        Err(error) => Err(*error),
+    }
+}
+
+/// A body, its code, and where the code names which constant.
+type StringCase<'a> = (&'a str, &'a str, &'a [(u32, usize)]);
+
+fn check_strings(cases: &[StringCase]) {
+    for &(body, code, uses) in cases {
+        let (got, constants, got_uses) = string_call(body).unwrap_or_else(|e| panic!("{body}: {e:?}"));
+        let got_uses: Vec<(u32, usize)> =
+            got_uses.iter().map(|u| (u.offset, usize::from(u.index))).collect();
+        assert_eq!((got, got_uses), (bytes(code), uses.to_vec()), "{body}: {constants:?}");
+    }
+}
+
+#[test]
+fn a_string_variable_is_passed_as_an_ansi_copy_and_copied_back() {
+    // `s` is at -0x88 and the copy at -0x8c.
+    let by_value = "6c 78 ff 04 74 ff 34 6c 74 ff 0a 00 00 04 00 3c \
+                    6c 74 ff 04 78 ff fc 58 2f 74 ff 14";
+    check_strings(&[
+        ("Dim s As String\nP s", by_value, &[(11, 0)]),
+        ("Dim s As String\nQ ByVal s", by_value, &[(11, 0)]),
+        ("Dim s As String\nA ByVal s", by_value, &[(11, 0)]),
+        (
+            "Dim s As String\nQ s",
+            "6c 78 ff 04 74 ff 34 04 74 ff 0a 00 00 04 00 3c 6c 74 ff 04 78 ff fc 58 2f 74 ff 14",
+            &[(11, 0)],
+        ),
+    ]);
+}
+
+#[test]
+fn a_string_that_no_variable_holds_is_not_copied_back() {
+    check_strings(&[
+        // In brackets the variable is only read.
+        (
+            "Dim s As String\nP (s)",
+            "6c 78 ff 04 74 ff 34 6c 74 ff 0a 00 00 04 00 3c 2f 74 ff 14",
+            &[(11, 0)],
+        ),
+        (
+            "Const c = \"x\"\nP c",
+            "1b 00 00 04 78 ff 34 6c 78 ff 0a 01 00 04 00 3c 2f 78 ff 14",
+            &[(1, 0), (11, 1)],
+        ),
+        (
+            "A ByVal \"x\"",
+            "1b 00 00 04 78 ff 34 6c 78 ff 0a 01 00 04 00 3c 2f 78 ff 14",
+            &[(1, 0), (11, 1)],
+        ),
+        // What is made for the argument is released before the ANSI copy.
+        (
+            "Dim s As String\nP s & \"x\"",
+            "6c 78 ff 1b 00 00 2a 23 74 ff 04 70 ff 34 6c 70 ff 0a 01 00 04 00 3c \
+             32 04 00 74 ff 70 ff 14",
+            &[(4, 0), (18, 1)],
+        ),
+        (
+            "P Chr$(65)",
+            "f5 41 00 00 00 0b 00 00 04 00 23 78 ff 04 74 ff 34 6c 74 ff 0a 01 00 04 00 3c \
+             32 04 00 78 ff 74 ff 14",
+            &[(6, 0), (21, 1)],
+        ),
+        (
+            "Dim l As Long\nP l",
+            "6c 78 ff fb fe 23 74 ff 04 70 ff 34 6c 70 ff 0a 00 00 04 00 3c \
+             32 04 00 74 ff 70 ff 14",
+            &[(16, 0)],
+        ),
+        (
+            "Dim v\nP v",
+            "04 6c ff fd fe 68 ff 04 64 ff 34 6c 64 ff 0a 00 00 04 00 3c 32 04 00 68 ff 64 ff 14",
+            &[(15, 0)],
+        ),
+    ]);
+}
+
+#[test]
+fn record_fields_module_variables_and_parameters_are_copied_back() {
+    check_strings(&[(
+        "Dim r As R\nP r.n",
+        "6c 78 ff 04 70 ff 34 6c 70 ff 0a 00 00 04 00 3c 6c 70 ff 04 78 ff fc 58 2f 70 ff 14",
+        &[(11, 0)],
+    )]);
+    let declares = "Private m As String\nDeclare Sub P Lib \"k\" (ByVal a As String)\n";
+    for (procedure, code) in [
+        (
+            "Sub S()\nP m",
+            "94 08 00 00 00 04 78 ff 34 6c 78 ff 0a 00 00 04 00 3c 6c 78 ff 07 08 00 00 00 \
+             fc 58 2f 78 ff 14",
+        ),
+        (
+            "Sub S(s As String)\nP s",
+            "80 0c 00 04 78 ff 34 6c 78 ff 0a 00 00 04 00 3c 6c 78 ff 6c 0c 00 fc 58 2f 78 ff 14",
+        ),
+        (
+            "Sub S(ByVal s As String)\nP s",
+            "6c 0c 00 04 78 ff 34 6c 78 ff 0a 00 00 04 00 3c 6c 78 ff 04 0c 00 fc 58 2f 78 ff 14",
+        ),
+    ] {
+        let lowered = lower(&format!("{declares}{procedure}\nEnd Sub\n"));
+        let module = lowered.module();
+        assert_eq!(module.procs.last().expect("S").code.to_vec(), bytes(code), "{procedure}");
+    }
+}
+
+#[test]
+fn several_strings_are_copied_back_in_the_order_of_the_parameters() {
+    check_strings(&[(
+        "Dim s As String, t As String\nTwo s, t",
+        "6c 74 ff 04 6c ff 34 6c 6c ff 6c 78 ff 04 70 ff 34 6c 70 ff 0a 00 00 08 00 3c \
+         6c 70 ff 04 78 ff fc 58 6c 6c ff 04 74 ff fc 58 32 04 00 70 ff 6c ff 14",
+        &[(21, 0)],
+    )]);
+}
+
+#[test]
+fn a_computed_string_first_is_released_before_the_copies() {
+    check_strings(&[(
+        "Dim s As String, t As String\nTwo s & \"x\", t",
+        "6c 74 ff 04 68 ff 34 6c 68 ff 6c 78 ff 1b 00 00 2a 23 70 ff 04 6c ff 34 6c 6c ff \
+         0a 01 00 08 00 3c 6c 68 ff 04 74 ff fc 58 32 06 00 70 ff 6c ff 68 ff 14",
+        &[(14, 0), (28, 1)],
+    )]);
+}
+
+#[test]
+fn a_value_needing_temporaries_after_another_argument_took_one_is_refused() {
+    for body in [
+        "Dim s As String, t As String\nTwo s, t & \"x\"",
+        "Dim s As String, t As String\nTwo s & \"x\", t & \"y\"",
+        "Dim s As String, t As String\nM s, Len(t & \"x\")",
+    ] {
+        assert_eq!(string_call(body).err(), Some(LowerErrorKind::UnsupportedNode), "{body}");
+    }
+}
+
+#[test]
+fn the_copy_back_comes_before_a_result_is_read_and_the_next_statement_reuses_the_copy() {
+    check_strings(&[
+        (
+            "Dim s As String, l As Long\nl = N(s)",
+            "6c 78 ff 04 70 ff 34 6c 70 ff 5e 00 00 04 00 71 6c ff 3c 6c 70 ff 04 78 ff fc 58 \
+             6c 6c ff 71 74 ff 2f 70 ff 14",
+            &[(11, 0)],
+        ),
+        (
+            "Dim s As String\nP s\nP s",
+            "6c 78 ff 04 74 ff 34 6c 74 ff 0a 00 00 04 00 3c 6c 74 ff 04 78 ff fc 58 2f 74 ff \
+             6c 78 ff 04 74 ff 34 6c 74 ff 0a 00 00 04 00 3c 6c 74 ff 04 78 ff fc 58 2f 74 ff 14",
+            &[(11, 0), (38, 0)],
+        ),
+    ]);
+}
+
+#[test]
+fn string_arguments_that_are_not_implemented_are_refused() {
+    for body in [
+        "Dim s As String * 8\nP s",
+        "Dim s As String * 8\nQ s",
+        "Dim a(3) As String\nP a(1)",
+        "Dim a(3) As String\nQ a(1)",
+        "Q \"x\"",
+        "Dim s As String\nQ (s)",
+        "Dim s As String, t As String\nTwo b:=t, a:=s",
+    ] {
+        assert_eq!(string_call(body).err(), Some(LowerErrorKind::UnsupportedNode), "{body}");
+    }
+    // Without `ByVal` an `As Any` parameter does not take a `String` yet.
+    assert_eq!(string_call("Dim s As String\nA s").err(), Some(LowerErrorKind::UnsupportedType));
+    let omitted = "Declare Sub O Lib \"k\" (Optional ByVal a As String = \"x\")\n";
+    assert_eq!(compile(omitted, "O").err(), Some(LowerErrorKind::UnsupportedNode));
+    let result = "Declare Function F Lib \"k\" () As String\n";
+    assert_eq!(compile(result, "Dim s As String\ns = F()").err(), Some(LowerErrorKind::UnsupportedNode));
 }

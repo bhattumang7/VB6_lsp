@@ -7,7 +7,7 @@ use super::set::object_variable;
 use super::omitted::omitted_argument;
 use vb6_sema::sema::symbol::BoundParam;
 use super::arguments::{
-    build_byval_arg, emit_object_temp_store, build_call_arg, byref_place, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
+    build_byval_arg, emit_object_temp_store, build_call_arg, byref_place, declared_string_argument, is_declared_string, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
 };
 use super::decl::*;
 use super::expr::*;
@@ -138,7 +138,8 @@ fn lower_project_call(
         .iter()
         .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RuntimeVariant { .. })));
     if has_owned_arg {
-        if result.is_some() || proc.params.len() != 1 {
+        // TODO(not implemented): such an argument of a `Declare`.
+        if declared || result.is_some() || proc.params.len() != 1 {
             return Err(LowerErrorKind::UnsupportedNode);
         }
         lower_call_owned_string_arg(ctx, proc, callee, &args, expr_arena, out)?;
@@ -157,12 +158,49 @@ fn lower_project_call(
         .iter()
         .map(|&(i, a)| (i, Some(a)))
         .chain(unwritten.into_iter().map(|i| (i, None)));
+    // What a `Declare`'s call leaves to be copied back, by parameter.
+    let mut copy_backs: Vec<Option<Code>> = vec![None; proc.params.len()];
+    let mut last_string = 0;
+    let gives_string = declared
+        && written.iter().any(|&(i, a)| is_declared_string(ctx, proc, i, a, expr_arena));
+    let taken_before_call = ctx.temps_taken();
     for (i, arg) in in_order {
         let supplied = arg.filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg));
+        let taken_before = ctx.temps_taken();
+        // Of the temporaries an argument takes, those its value needs: all but
+        // the one the DLL's copy of a string is kept in.
+        let mut copies = 0;
         let (buf, size) = match supplied {
+            Some(arg) if declared && is_declared_string(ctx, proc, i, arg, expr_arena) => {
+                // TODO(not implemented): `String` arguments of a `Declare`
+                // written in another order than their parameters.
+                if i < last_string {
+                    return Err(LowerErrorKind::UnsupportedNode);
+                }
+                last_string = i;
+                let string =
+                    declared_string_argument(ctx, proc, i, arg, force_value, expr_arena)?;
+                copy_backs[i] = string.copy_back;
+                copies = 1;
+                (string.push, 4)
+            }
+            // TODO(not implemented): the default of an omitted `String` of a
+            // `Declare`.
+            None if declared && proc.params[i].vba_type == VbaType::String => {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
             Some(arg) => build_call_arg(ctx, proc, i, arg, force_value, expr_arena)?,
             None => omitted_argument(ctx, proc, i, own_declaration, expr_arena)?,
         };
+        // TODO(not implemented): where temporaries are placed when the value of
+        // an argument of such a call needs some after an earlier argument has
+        // taken one.
+        if gives_string
+            && taken_before > taken_before_call
+            && ctx.temps_taken() > taken_before + copies
+        {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
         arg_bytes += size;
         pushes[i] = Some(buf);
     }
@@ -193,7 +231,8 @@ fn lower_project_call(
         .map_or(&[0x0a][..], ResultKind::call_opcode);
     emit_call_op(ctx, opcode, callee, arg_bytes, out)?;
     if declared {
-        finish_declared_call(ctx, proc, result.filter(|_| is_value), out)?;
+        let result = result.filter(|_| is_value);
+        finish_declared_call(ctx, proc, result, &copy_backs, out)?;
         return Ok(None);
     }
     match result_temp {
@@ -211,8 +250,8 @@ fn lower_project_call(
     }
 }
 
-/// Which calls of a `Declare`d procedure are implemented: numbers and `As Any`
-/// as parameters, and as a result an `Integer`, `Boolean` or `Long` that is used,
+/// Which calls of a `Declare`d procedure are implemented: numbers, `String`s and
+/// `As Any` as parameters, and as a result an `Integer`, `Boolean` or `Long` that is used,
 /// or one of those or a `Byte` that is discarded.
 fn check_declared_call(
     proc: &BoundProc,
@@ -230,9 +269,10 @@ fn check_declared_call(
                 | VbaType::Double
                 | VbaType::Date
                 | VbaType::Currency
+                | VbaType::String
         )
     };
-    // TODO(not implemented): `String`, `Variant`, record, object and array
+    // TODO(not implemented): `Variant`, record, object and array
     // parameters.
     let accepted = |p: &BoundParam| {
         number(&p.vba_type) || (p.vba_type == VbaType::Any && !p.flags.by_val)
@@ -249,23 +289,31 @@ fn check_declared_call(
 }
 
 /// What follows the call of a `Declare`d procedure: the error code of the DLL
-/// is kept for `Err.LastDllError`. A result that is used is stored first and
-/// read back afterwards.
+/// is kept for `Err.LastDllError`, then the strings are copied back in the order
+/// of their parameters. A result that is used is stored first and read back
+/// after all that.
 fn finish_declared_call(
     ctx: &LowerCtx,
     proc: &BoundProc,
     result: Option<ResultKind>,
+    copy_backs: &[Option<Code>],
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
     const KEEP_LAST_DLL_ERROR: u8 = 0x3c;
-    let Some(_) = result else {
+    let after_call = |out: &mut Code| {
         out.push(KEEP_LAST_DLL_ERROR);
+        for copy_back in copy_backs.iter().flatten() {
+            out.append(copy_back);
+        }
+    };
+    let Some(_) = result else {
+        after_call(out);
         return Ok(());
     };
     let type_ctx = crate::bridge::type_ctx(&proc.ret_type).ok_or(LowerErrorKind::UnsupportedType)?;
     let temp = ctx.take_temp(type_ctx, true);
     Slot::Frame(temp).emit_store(ctx, type_ctx, out);
-    out.push(KEEP_LAST_DLL_ERROR);
+    after_call(out);
     class::emit_result_read(&proc.ret_type, temp, out)
 }
 
