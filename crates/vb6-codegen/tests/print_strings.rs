@@ -130,13 +130,30 @@ fn joins_on_both_sides_are_each_kept() {
     );
 }
 
-/// A join of runtime function results whose first join is of two strings, or
-/// with a join inside an operand, is not implemented.
 #[test]
-fn a_runtime_string_after_a_string_join_is_refused() {
-    for body in ["b = a & a & Chr(65)", "b = Chr(65) & (a & a)"] {
-        assert_eq!(code(body), Err(LowerErrorKind::UnsupportedNode), "{body}");
-    }
+fn a_dollar_function_result_is_kept_for_the_statement() {
+    check(
+        "Print #1, Chr$(65)",
+        "f5 41 00 00 00 0b 00 00 04 00 23 6c ff f4 01 ff 0e 01 00 0c 00 2f 6c ff 14",
+    );
+    check(
+        "Print #1, Len(Chr$(65))",
+        "f5 41 00 00 00 0b 00 00 04 00 23 6c ff 4a f4 01 ff 0e 01 00 0c 00 2f 6c ff 14",
+    );
+}
+
+/// A join with a plain function's result joins `Variant`s, wherever the
+/// function stands.
+#[test]
+fn a_plain_function_result_in_a_longer_join() {
+    check(
+        "b = a & a & Chr(65)",
+        "6c 74 ff 6c 74 ff 2a 46 50 ff f5 41 00 00 00 04 60 ff 0a 00 00 08 00 04 60 ff fb ef 40 ff 60 31 70 ff 36 06 00 50 ff 60 ff 40 ff 14",
+    );
+    check(
+        "b = Chr(65) & (a & a)",
+        "f5 41 00 00 00 04 60 ff 0a 00 00 08 00 04 60 ff 6c 74 ff 6c 74 ff 2a 46 50 ff fb ef 40 ff 60 31 70 ff 36 06 00 60 ff 50 ff 40 ff 14",
+    );
 }
 
 macro_rules! not_implemented {
@@ -149,7 +166,6 @@ macro_rules! not_implemented {
     };
 }
 
-not_implemented!(runtime_string_in_a_number, "call's string or Variant result", "Print #1, Len(Chr$(65))");
 not_implemented!(call_with_a_string_argument, "call's string or Variant result", "Print #1, G(F())");
 not_implemented!(variant_result, "Variant result", "Print #1, V()");
 not_implemented!(variant_result_in_a_number, "Variant result", "Print #Len(V()), a");

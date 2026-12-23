@@ -60,7 +60,7 @@ fn emit_tree(arena: &NodeArena, root: NodeRef) -> Code {
 /// string or Variant result of a call) that must be released after the statement.
 fn creates_temp(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
     match module.builtins.get(&node.0) {
-        Some(BuiltinCall::RuntimeString { .. }) => return true,
+        Some(BuiltinCall::RuntimeVariant { .. } | BuiltinCall::RuntimeString { .. }) => return true,
         // `CStr` of a `String` is the string itself.
         Some(BuiltinCall::Convert(VbaType::String)) if !is_string_argument(module, node, expr_arena) => {
             return true;
@@ -636,7 +636,7 @@ fn refuse_unkept(ctx: &LowerCtx, node: NodeId, kept: bool, expr_arena: &ExprAren
         unimplemented!("file statement value: keep a procedure's Variant result in a temporary");
     }
     let join = matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. });
-    let made = matches!(builtin, Some(BuiltinCall::RuntimeString { .. }))
+    let made = matches!(builtin, Some(BuiltinCall::RuntimeVariant { .. }))
         || join
         || (matches!(builtin, Some(BuiltinCall::Convert(VbaType::String)))
             && !is_string_argument(ctx.module, node, expr_arena))

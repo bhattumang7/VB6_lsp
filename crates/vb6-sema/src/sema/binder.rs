@@ -2170,11 +2170,15 @@ impl<'a> Binder<'a> {
             return VbaType::Variant;
         };
         let sym = *sym;
+        let dollar = matches!(
+            self.arena.get(func),
+            ExprNode::NameRef { suffix: crate::frontend::token::TypeSuffix::String, .. }
+        );
         match self.resolutions.get(&func.0).cloned() {
             Some(NameResolution::Proc(pi)) => {
                 self.procs.get(pi).map(|p| p.ret_type.clone()).unwrap_or_default()
             }
-            Some(NameResolution::Builtin) => self.builtin_call_type(id, sym),
+            Some(NameResolution::Builtin) => self.builtin_call_type(id, sym, dollar),
             _ => VbaType::Variant,
         }
     }
@@ -2196,8 +2200,13 @@ impl<'a> Binder<'a> {
     }
 
     /// Classify a call to a built-in function and give its result type.
-    fn builtin_call_type(&mut self, id: NodeId, sym: u32) -> VbaType {
-        let name = self.name_of(sym).to_ascii_lowercase();
+    fn builtin_call_type(&mut self, id: NodeId, sym: u32, dollar: bool) -> VbaType {
+        let mut name = self.name_of(sym).to_ascii_lowercase();
+        // `Mid$` and `String$` are single words; in `Chr$` the `$` is a suffix.
+        let dollar = dollar || name.ends_with('$');
+        if name.ends_with('$') {
+            name.pop();
+        }
         let arg_count = self.call_arg_nodes(id).map_or(0, |a| a.len());
         if let Some(t) = conversion_intrinsic_type(&name) {
             self.builtins.insert(id.0, BuiltinCall::Convert(t.clone()));
@@ -2221,9 +2230,14 @@ impl<'a> Binder<'a> {
             self.builtins.insert(id.0, BuiltinCall::RuntimeNumeric { arg: a, ret: r.clone() });
             return r;
         }
-        if let Some(args) = runtime_string_intrinsic(&name, arg_count) {
-            self.builtins.insert(id.0, BuiltinCall::RuntimeString { args });
-            return VbaType::String;
+        if let Some(args) = runtime_string_intrinsic(&name, arg_count, dollar) {
+            return if dollar {
+                self.builtins.insert(id.0, BuiltinCall::RuntimeString { args });
+                VbaType::String
+            } else {
+                self.builtins.insert(id.0, BuiltinCall::RuntimeVariant { args });
+                VbaType::Variant
+            };
         }
         if name == "instr" && (arg_count == 2 || arg_count == 3) {
             self.builtins.insert(id.0, BuiltinCall::Instr { three_arg: arg_count == 3 });
@@ -3381,35 +3395,29 @@ fn runtime_numeric_intrinsic(name_lower: &str, arg: Option<VbaType>) -> Option<(
     }
 }
 
-/// Classify a String-returning runtime intrinsic by name and argument count,
-/// returning the passing mode of each parameter (in source order). The result is
-/// always a String. Each parameter is either pushed by value ([`RuntimeArg::ByVal`])
-/// or boxed into a hidden 16-byte temp ([`RuntimeArg::Boxed`]).
+/// Classify a runtime-library string function by name and argument count,
+/// returning the passing mode of each parameter (in source order). Each
+/// parameter is either pushed by value ([`RuntimeArg::ByVal`]) or boxed into a
+/// hidden 16-byte temp ([`RuntimeArg::Boxed`]).
 ///
-/// `Mid` with an omitted Optional length (the 2-argument form) needs the
-/// Missing-Variant marshalling form and is left unclassified (gated).
-fn runtime_string_intrinsic(name_lower: &str, arg_count: usize) -> Option<Vec<RuntimeArg>> {
-    use RuntimeArg::{ByVal, Boxed, MissingVariant};
-    Some(match name_lower {
-        // Numeric count → String: the count is pushed by value as a Long.
-        "chr" | "chr$" | "space" | "space$" => vec![ByVal(VbaType::Long)],
-        // String → String: the argument is boxed.
-        "ucase" | "ucase$" | "lcase" | "lcase$" | "trim" | "trim$"
-        | "ltrim" | "ltrim$" | "rtrim" | "rtrim$" => vec![Boxed],
-        // Number → String, boxed as a Variant argument.
-        "str" | "str$" | "hex" | "hex$" | "oct" | "oct$" => vec![Boxed],
-        // (String, length As Long): the string is boxed, the length by value.
-        "left" | "left$" | "right" | "right$" if arg_count == 2 => {
-            vec![Boxed, ByVal(VbaType::Long)]
-        }
-        // (number As Long, character As String).
-        "string" | "string$" if arg_count == 2 => vec![ByVal(VbaType::Long), Boxed],
-        // Mid(String, start As Long, length As Variant). With the optional length
-        // omitted (2-argument form) a Missing variant is materialised for it.
-        "mid" | "mid$" if arg_count == 3 => vec![Boxed, ByVal(VbaType::Long), Boxed],
-        "mid" | "mid$" if arg_count == 2 => {
-            vec![Boxed, ByVal(VbaType::Long), MissingVariant]
-        }
+/// The `$` form declares its string parameters as `String`; the plain form
+/// declares them as `Variant`.
+fn runtime_string_intrinsic(
+    name_lower: &str,
+    arg_count: usize,
+    dollar: bool,
+) -> Option<Vec<RuntimeArg>> {
+    use RuntimeArg::{Boxed, ByVal, MissingVariant};
+    let text = || if dollar { ByVal(VbaType::String) } else { Boxed };
+    Some(match (name_lower, arg_count) {
+        ("chr" | "space", 1) => vec![ByVal(VbaType::Long)],
+        ("ucase" | "lcase" | "trim" | "ltrim" | "rtrim", 1) => vec![text()],
+        ("str" | "hex" | "oct", 1) => vec![Boxed],
+        ("left" | "right", 2) => vec![text(), ByVal(VbaType::Long)],
+        ("string", 2) => vec![ByVal(VbaType::Long), Boxed],
+        // With `Mid`'s optional length omitted a Missing variant is passed.
+        ("mid", 3) => vec![text(), ByVal(VbaType::Long), Boxed],
+        ("mid", 2) => vec![text(), ByVal(VbaType::Long), MissingVariant],
         _ => return None,
     })
 }

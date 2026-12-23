@@ -1,6 +1,7 @@
 use crate::constants::{Code, Constant};
 use super::*;
-use super::assign::{join_parts, Slot};
+use super::assign::Slot;
+use super::variant_operators::{is_computed_value, is_plain_value};
 use super::decl::*;
 use super::expr::*;
 
@@ -54,7 +55,7 @@ pub(super) fn lower_call(
     }
     let has_owned_arg = args
         .iter()
-        .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RuntimeString { .. })));
+        .any(|&a| matches!(ctx.module.builtins.get(&a.0), Some(BuiltinCall::RuntimeVariant { .. })));
     if has_owned_arg {
         if result.is_some() {
             return Err(LowerErrorKind::UnsupportedNode);
@@ -815,82 +816,153 @@ pub(super) fn emit_runtime_string_call_at(
     out: &mut Code,
 ) -> Result<(i16, Vec<i16>), LowerErrorKind> {
     let sig = match ctx.module.builtins.get(&call_id.0) {
-        Some(BuiltinCall::RuntimeString { args }) => args.clone(),
+        Some(BuiltinCall::RuntimeVariant { args }) => args.clone(),
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
-    let args_id = match expr_arena.get(call_id) {
-        ExprNode::Call { args, .. } => *args,
-        _ => return Err(LowerErrorKind::UnsupportedNode),
-    };
-    let arg_ids: Vec<NodeId> = match expr_arena.get(args_id) {
-        ExprNode::ArgList { args } => args.clone(),
-        _ => return Err(LowerErrorKind::UnsupportedNode),
-    };
-    let supplied = sig
-        .iter()
-        .filter(|a| !matches!(a, RuntimeArg::MissingVariant))
-        .count();
-    if arg_ids.len() != supplied {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    // Every argument is evaluated before any of them is converted for the call.
-    let mut arg_values: Vec<Code> = Vec::with_capacity(arg_ids.len());
-    for (mode, &arg) in sig.iter().filter(|a| !matches!(a, RuntimeArg::MissingVariant)).zip(&arg_ids) {
-        let mut value = Code::new();
-        if let RuntimeArg::ByVal(ty) = mode {
-            let mut a = NodeArena::new();
-            let mut root = lower_expr(ctx, arg, expr_arena, &mut a)?;
-            if let Some(tag) = conversion_tag(ty) {
-                root = coerce_assign_value(ctx, arg, root, tag, &mut a)?;
-            }
-            let mut em = Emitter::new(&a);
-            em.emit_expr(root, 2);
-            value.append(&em.into_code());
-        }
-        arg_values.push(value);
-    }
+    let arg_values = runtime_argument_values(ctx, call_id, &sig, expr_arena)?;
     let temps = match reserved {
         Some(temps) => temps.to_vec(),
         None => reserve_runtime_temps(ctx, &sig),
     };
-    let result_temp = *temps.last().ok_or(LowerErrorKind::UnsupportedNode)?;
+    let (&result_temp, argument_temps) = temps.split_last().ok_or(LowerErrorKind::UnsupportedNode)?;
+    let (arg_bytes, mut free) =
+        push_runtime_arguments(&sig, arg_values, argument_temps, out)?;
+    out.push(0x04);
+    out.extend_from_slice(&result_temp.to_le_bytes());
+    out.push(0x0a);
+    out.push_constant(runtime_callee_of(expr_arena, call_id)?);
+    out.extend_from_slice(&(arg_bytes + 4).to_le_bytes());
+    free.push(result_temp);
+    Ok((result_temp, free))
+}
 
+/// Emit a call of a runtime function written with `$`, which leaves the string
+/// it returns on the stack. Returns the `Variant` temporaries the statement
+/// releases when it is done.
+pub(super) fn emit_runtime_dollar_call(
+    ctx: &LowerCtx,
+    call_id: NodeId,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<Vec<i16>, LowerErrorKind> {
+    let sig = match ctx.module.builtins.get(&call_id.0) {
+        Some(BuiltinCall::RuntimeString { args }) => args.clone(),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
+    };
+    let arg_values = runtime_argument_values(ctx, call_id, &sig, expr_arena)?;
+    let temps = reserve_argument_temps(ctx, &sig);
+    let (arg_bytes, free) = push_runtime_arguments(&sig, arg_values, &temps, out)?;
+    out.push(0x0b);
+    out.push_constant(runtime_callee_of(expr_arena, call_id)?);
+    out.extend_from_slice(&arg_bytes.to_le_bytes());
+    Ok(free)
+}
+
+fn runtime_callee_of(expr_arena: &ExprArena, call_id: NodeId) -> Result<Constant, LowerErrorKind> {
+    match expr_arena.get(call_id) {
+        ExprNode::Call { func, .. } => runtime_callee(expr_arena, *func),
+        _ => Err(LowerErrorKind::UnsupportedNode),
+    }
+}
+
+/// One argument of a runtime call, evaluated: the bytes that push it by value,
+/// or the variable a boxed argument refers to.
+enum RuntimeValue {
+    ByValue(Code),
+    Variable { offset: i16, vartype: u8 },
+}
+
+/// Every argument is evaluated before any of them is converted for the call.
+fn runtime_argument_values(
+    ctx: &LowerCtx,
+    call_id: NodeId,
+    sig: &[RuntimeArg],
+    expr_arena: &ExprArena,
+) -> Result<Vec<RuntimeValue>, LowerErrorKind> {
+    let ExprNode::Call { args, .. } = expr_arena.get(call_id) else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    let ExprNode::ArgList { args: arg_ids } = expr_arena.get(*args) else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    let supplied = sig.iter().filter(|a| !matches!(a, RuntimeArg::MissingVariant));
+    if arg_ids.len() != supplied.clone().count() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut values = Vec::with_capacity(arg_ids.len());
+    for (mode, &arg) in supplied.zip(arg_ids) {
+        values.push(match mode {
+            RuntimeArg::ByVal(ty) => {
+                // A value that leaves something to release, or a string that
+                // has to be converted or copied, is not implemented.
+                let is_string = *ty == VbaType::String;
+                if is_computed_value(ctx, arg, expr_arena)
+                    || (is_string
+                        && (ctx.module.types.get(&arg.0) != Some(&VbaType::String)
+                            || !is_plain_value(ctx, arg, expr_arena)))
+                {
+                    return Err(LowerErrorKind::UnsupportedNode);
+                }
+                let mut a = NodeArena::new();
+                let mut root = lower_expr(ctx, arg, expr_arena, &mut a)?;
+                if let Some(tag) = conversion_tag(ty).filter(|_| !is_string) {
+                    root = coerce_assign_value(ctx, arg, root, tag, &mut a)?;
+                }
+                let mut emitter = Emitter::new(&a);
+                emitter.emit_expr(root, 2);
+                RuntimeValue::ByValue(emitter.into_code())
+            }
+            RuntimeArg::Boxed | RuntimeArg::MissingVariant => {
+                let offset =
+                    arg_var_offset(ctx, arg).ok_or(LowerErrorKind::UnsupportedNode)?;
+                let ty = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::UnsupportedNode)?;
+                let vartype = vba_type_to_vartype(ty).ok_or(LowerErrorKind::UnsupportedType)?;
+                RuntimeValue::Variable { offset, vartype }
+            }
+        });
+    }
+    Ok(values)
+}
+
+/// Push the arguments of a runtime call, last first. Returns the number of
+/// bytes pushed and the temporaries the statement releases.
+fn push_runtime_arguments(
+    sig: &[RuntimeArg],
+    values: Vec<RuntimeValue>,
+    temps: &[i16],
+    out: &mut Code,
+) -> Result<(u16, Vec<i16>), LowerErrorKind> {
+    let mut values = values.into_iter();
+    let mut temps = temps.iter().copied();
+    let mut next_temp = || temps.next().ok_or(LowerErrorKind::UnsupportedNode);
     let mut pushes: Vec<Code> = Vec::with_capacity(sig.len());
     let mut arg_bytes: u16 = 0;
-    let mut slot_k = 0usize;
-    let mut arg_cursor = 0usize;
-    let mut missing_temps: Vec<i16> = Vec::new();
-    for mode in sig.iter() {
+    let mut free = Vec::new();
+    for mode in sig {
         let mut p = Code::new();
-        match mode {
-            RuntimeArg::ByVal(ty) => {
-                p.append(&arg_values[arg_cursor]);
-                arg_cursor += 1;
-                arg_bytes += call_arg_bytes(ty);
-            }
-            RuntimeArg::Boxed => {
-                let arg = arg_ids[arg_cursor];
-                arg_cursor += 1;
-                let temp = temps[slot_k];
-                slot_k += 1;
-                let src = arg_var_offset(ctx, arg).ok_or(LowerErrorKind::UnsupportedNode)?;
-                let arg_ty = ctx.module.types.get(&arg.0).ok_or(LowerErrorKind::UnsupportedNode)?;
-                let vt = vba_type_to_vartype(arg_ty).ok_or(LowerErrorKind::UnsupportedType)?;
-                p.push(0x04);
-                p.extend_from_slice(&src.to_le_bytes());
-                p.push(0x4d);
-                p.extend_from_slice(&temp.to_le_bytes());
-                p.extend_from_slice(&[vt, 0x40]);
-                arg_bytes += 4;
-            }
-            RuntimeArg::MissingVariant => {
-                slot_k += 1;
-                let temp = temps[slot_k];
-                slot_k += 1;
-                missing_temps.push(temp);
-                p.push(0x27);
-                p.extend_from_slice(&temp.to_le_bytes());
-                arg_bytes += 4;
+        if let RuntimeArg::MissingVariant = mode {
+            next_temp()?;
+            let temp = next_temp()?;
+            free.push(temp);
+            p.push(0x27);
+            p.extend_from_slice(&temp.to_le_bytes());
+            arg_bytes += 4;
+        } else {
+            match (mode, values.next()) {
+                (RuntimeArg::ByVal(ty), Some(RuntimeValue::ByValue(code))) => {
+                    p.append(&code);
+                    arg_bytes += call_arg_bytes(ty);
+                }
+                (RuntimeArg::Boxed, Some(RuntimeValue::Variable { offset, vartype })) => {
+                    let temp = next_temp()?;
+                    p.push(0x04);
+                    p.extend_from_slice(&offset.to_le_bytes());
+                    p.push(0x4d);
+                    p.extend_from_slice(&temp.to_le_bytes());
+                    p.extend_from_slice(&[vartype, 0x40]);
+                    arg_bytes += 4;
+                }
+                _ => return Err(LowerErrorKind::UnsupportedNode),
             }
         }
         pushes.push(p);
@@ -898,117 +970,7 @@ pub(super) fn emit_runtime_string_call_at(
     for p in pushes.iter().rev() {
         out.append(p);
     }
-    out.push(0x04);
-    out.extend_from_slice(&result_temp.to_le_bytes());
-    let func = match expr_arena.get(call_id) {
-        ExprNode::Call { func, .. } => *func,
-        _ => return Err(LowerErrorKind::UnsupportedNode),
-    };
-    out.push(0x0a);
-    out.push_constant(runtime_callee(expr_arena, func)?);
-    out.extend_from_slice(&(arg_bytes + 4).to_le_bytes());
-    let mut free = missing_temps;
-    free.push(result_temp);
-    Ok((result_temp, free))
-}
-
-/// Materialize one operand of an owned-temp concat as a BSTR address on the stack.
-/// `runtime_base` is the pre-reserved temp base for a runtime operand (`None` for a plain
-/// operand). A runtime-string result is produced into its temp then `04<temp>` (the
-/// owned variant temps are appended to `runtime_owned`); a plain String variable is
-/// value-loaded and copied into a fresh temp (`6c<var> 46<temp>`); a string literal
-/// loads into a fresh temp (`3a<temp> <ref>`). The copy/literal temps are not owned.
-pub(super) fn materialize_owned_concat_operand(
-    ctx: &LowerCtx,
-    op: NodeId,
-    reserved: Option<&[i16]>,
-    expr_arena: &ExprArena,
-    out: &mut Code,
-    runtime_owned: &mut Vec<i16>,
-) -> Result<(), LowerErrorKind> {
-    if let Some(temps) = reserved {
-        let (result_temp, free) = emit_runtime_string_call_at(ctx, op, Some(temps), expr_arena, out)?;
-        runtime_owned.extend(free);
-        out.push(0x04);
-        out.extend_from_slice(&result_temp.to_le_bytes());
-        return Ok(());
-    }
-    match expr_arena.get(op) {
-        ExprNode::Literal { lit: AstLit::Str(s) } => {
-            let temp = ctx.take_temp(10, false);
-            out.push(0x3a);
-            out.extend_from_slice(&temp.to_le_bytes());
-            out.push_constant(Constant::Str(s.to_string()));
-            Ok(())
-        }
-        ExprNode::NameRef { .. }
-            if matches!(ctx.module.types.get(&op.0), Some(VbaType::String)) =>
-        {
-            let off = arg_var_offset(ctx, op).ok_or(LowerErrorKind::UnsupportedNode)?;
-            let temp = ctx.take_temp(10, false);
-            out.push(0x6c);
-            out.extend_from_slice(&off.to_le_bytes());
-            out.push(0x46);
-            out.extend_from_slice(&temp.to_le_bytes());
-            Ok(())
-        }
-        _ => Err(LowerErrorKind::UnsupportedNode),
-    }
-}
-
-/// Lower an owned-temp concatenation assignment `s = <chain>` where at least one
-/// operand is a runtime-string result. The compiler reserves every runtime operand's
-/// temps first (in source order), then the materialization/concat temps. Each
-/// operand is materialized to a BSTR address (left-to-right); adjacent pairs
-/// concatenate with `0xfb 0xef <temp>` (the result address stays on the stack and
-/// chains). Finally the result is loaded (0x60), moved into the target (0x31), and
-/// all owned temps (runtime results first, then concat results) freed.
-pub(super) fn lower_owned_concat(
-    ctx: &LowerCtx,
-    target: Slot,
-    value_id: NodeId,
-    expr_arena: &ExprArena,
-    out: &mut Code,
-) -> Result<(), LowerErrorKind> {
-    let mut ops = Vec::new();
-    flatten_concat(value_id, expr_arena, &mut ops);
-    // The first join has to make a `Variant`, as every later one then does; a
-    // join inside an operand is not implemented here.
-    let runtime = |op: &NodeId| {
-        matches!(ctx.module.builtins.get(&op.0), Some(BuiltinCall::RuntimeString { .. }))
-    };
-    if ops.len() < 2
-        || !ops[..2].iter().any(runtime)
-        || ops.iter().any(|&op| join_parts(ctx, op, expr_arena).is_some())
-    {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    // Reserve each runtime operand's temps up front, in source order.
-    let runtime_temps: Vec<Option<Vec<i16>>> = ops
-        .iter()
-        .map(|&op| match ctx.module.builtins.get(&op.0) {
-            Some(BuiltinCall::RuntimeString { args }) => Some(reserve_runtime_temps(ctx, args)),
-            _ => None,
-        })
-        .collect();
-
-    let mut runtime_owned: Vec<i16> = Vec::new();
-    let mut concat_owned: Vec<i16> = Vec::new();
-    materialize_owned_concat_operand(ctx, ops[0], runtime_temps[0].as_deref(), expr_arena, out, &mut runtime_owned)?;
-    for (i, &op) in ops.iter().enumerate().skip(1) {
-        materialize_owned_concat_operand(ctx, op, runtime_temps[i].as_deref(), expr_arena, out, &mut runtime_owned)?;
-        let result = ctx.take_temp(10, true);
-        concat_owned.push(result);
-        out.extend_from_slice(&[0xfb, 0xef]);
-        out.extend_from_slice(&result.to_le_bytes());
-    }
-    out.push(0x60);
-    target.emit_store(ctx, 9, out);
-    // Owned temps to free: the runtime result/Missing temps (allocation order) then the
-    // concat result temps (allocation order).
-    runtime_owned.append(&mut concat_owned);
-    emit_variant_temp_free(out, &runtime_owned);
-    Ok(())
+    Ok((arg_bytes, free))
 }
 
 /// Lower `r = Len(<runtime-string call>)` into a Long target: produce the runtime result
@@ -1039,45 +1001,3 @@ pub(super) fn lower_owned_len(
     Ok(())
 }
 
-/// Lower `r = (<a> CMP <b>)` where at least one operand is a runtime-string result.
-/// Operands are materialized to BSTR addresses (runtime temps reserved first); the
-/// owned marker `0x5d` follows the non-owned operand (none if both are owned); then
-/// the compare-into-temp opcode (`0xfb <op> <temp>`) and finalize (`0x55`). The
-/// Integer result is stored; only the runtime result temps are freed.
-pub(super) fn lower_owned_compare(
-    ctx: &LowerCtx,
-    target: Slot,
-    node: NodeId,
-    expr_arena: &ExprArena,
-    out: &mut Code,
-) -> Result<(), LowerErrorKind> {
-    let (op, lhs, rhs) = match expr_arena.get(node) {
-        ExprNode::BinOp { op, lhs, rhs } => (*op, *lhs, *rhs),
-        _ => return Err(LowerErrorKind::UnsupportedNode),
-    };
-    let cmp = owned_string_compare_op(op).ok_or(LowerErrorKind::UnsupportedNode)?;
-    let ops = [lhs, rhs];
-    let runtime_temps: Vec<Option<Vec<i16>>> = ops
-        .iter()
-        .map(|&o| match ctx.module.builtins.get(&o.0) {
-            Some(BuiltinCall::RuntimeString { args }) => Some(reserve_runtime_temps(ctx, args)),
-            _ => None,
-        })
-        .collect();
-    let mut runtime_owned: Vec<i16> = Vec::new();
-    for (i, &op_id) in ops.iter().enumerate() {
-        materialize_owned_concat_operand(ctx, op_id, runtime_temps[i].as_deref(), expr_arena, out, &mut runtime_owned)?;
-        // The owned marker follows the non-owned (plain) operand's materialization.
-        if runtime_temps[i].is_none() {
-            out.push(0x5d);
-        }
-    }
-    let cmp_temp = ctx.take_temp(10, false);
-    // The text form of a comparison follows the binary one by two.
-    out.extend_from_slice(&[0xfb, if ctx.compares_text() { cmp + 2 } else { cmp }]);
-    out.extend_from_slice(&cmp_temp.to_le_bytes());
-    out.push(0x55);
-    target.emit_store(ctx, 1, out);
-    emit_variant_temp_free(out, &runtime_owned);
-    Ok(())
-}

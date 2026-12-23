@@ -336,7 +336,10 @@ pub enum BuiltinCall {
     /// `Val`): emitted as a runtime call whose opcode is selected by the result
     /// type. `arg` is the argument type (for the size-based push), `ret` the result.
     RuntimeNumeric { arg: VbaType, ret: VbaType },
-    /// A runtime-library call returning a String (`Chr`/`Space`/`UCase`/`Left`/
+    /// A runtime-library string function written without `$` (`Chr`/`Space`/
+    /// `UCase`/`Left`), whose result is a `Variant`.
+    RuntimeVariant { args: Vec<RuntimeArg> },
+    /// A runtime-library call returning a String (`Chr$`/`Space$`/`UCase$`/`Left$`/
     /// `Mid`/`Str`/…). Each parameter is pushed either by value or boxed into a
     /// hidden 16-byte temp (see [`RuntimeArg`]); the result is produced into a final
     /// hidden string temp and moved to the target. `args` describes the

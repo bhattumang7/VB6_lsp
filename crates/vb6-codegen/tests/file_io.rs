@@ -194,7 +194,6 @@ macro_rules! not_implemented {
     };
 }
 
-not_implemented!(print_call_result, "call's string or Variant result", "Print #1, Chr$(65)");
 not_implemented!(print_object, "default member", "Dim o As Object\nPrint #1, o");
 not_implemented!(print_fixed_length_string, "fixed-length string into a temporary", "Dim s As String * 4\nPrint #1, s");
 

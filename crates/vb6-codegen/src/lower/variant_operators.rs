@@ -17,7 +17,7 @@ use super::decl::alloc_concat_temp;
 use super::stmt::lower_expr_to_bytes;
 use super::stmt::lower_converted;
 use super::decl::emit_variant_temp_free;
-use super::intrinsics::{emit_temp_release_list, lower_call};
+use super::intrinsics::{emit_runtime_string_call, emit_temp_release_list, lower_call};
 use super::result::ResultKind;
 use super::element::{
     is_array_element, lower_element_reference, lower_variant_element_operand,
@@ -116,7 +116,15 @@ fn variant_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<(N
 /// Whether `id` is a `Variant` left in a temporary by the statement: an
 /// operator's result or a function's.
 fn is_computed_variant(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
-    is_variant_operator(ctx, id, expr_arena) || variant_call(ctx, id, expr_arena).is_some()
+    is_variant_operator(ctx, id, expr_arena)
+        || variant_call(ctx, id, expr_arena).is_some()
+        || runtime_variant_call(ctx, id, expr_arena).is_some()
+}
+
+/// The call of a runtime function whose result is a `Variant`.
+fn runtime_variant_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<NodeId> {
+    let id = without_grouping(id, expr_arena);
+    matches!(ctx.module.builtins.get(&id.0), Some(BuiltinCall::RuntimeVariant { .. })).then_some(id)
 }
 
 /// Evaluate an operator or a function call, for which `is_computed_variant`
@@ -128,6 +136,16 @@ fn lower_computed_variant(
     arena: &mut NodeArena,
     releases: &mut Releases,
 ) -> Result<Value, LowerErrorKind> {
+    if let Some(call) = runtime_variant_call(ctx, id, expr_arena) {
+        let mut code = Code::new();
+        let (temp, free) = emit_runtime_string_call(ctx, call, expr_arena, &mut code)?;
+        // A second temporary of the call is released ahead of the result.
+        releases.variants.extend(free.into_iter().filter(|&t| t != temp));
+        Slot::Frame(temp).emit_address(ctx, &mut code);
+        let offset = arena.alloc_code(&code);
+        let node = arena.alloc(NodeArena::node(BYTES, VARIANT, offset, code.len() as u32, 0, 0));
+        return Ok(Value { node, owned: Some(temp), strings: Vec::new() });
+    }
     let Some((func, args)) = variant_call(ctx, id, expr_arena) else {
         let id = without_grouping(id, expr_arena);
         return lower_operator(ctx, id, expr_arena, arena, releases);
@@ -718,7 +736,7 @@ fn converted_number(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool 
 }
 
 /// A constant, variable or element that is read as it stands.
-fn is_plain_value(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+pub(super) fn is_plain_value(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     is_simple(ctx, id, expr_arena) && fixed_length(ctx, id).is_none()
 }
 
@@ -760,6 +778,15 @@ pub(super) fn is_computed_string(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprAr
         || join_operands(ctx, id, expr_arena).is_some()
 }
 
+/// Whether evaluating `id` makes a string or `Variant` that has to be held in a
+/// temporary and released.
+pub(super) fn is_computed_value(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let id = without_grouping(id, expr_arena);
+    is_computed_string(ctx, id, expr_arena)
+        || is_computed_variant(ctx, id, expr_arena)
+        || class_string_read(ctx, id, expr_arena).is_some()
+}
+
 /// Push a computed string, returning the temporaries made on the way.
 pub(super) fn emit_computed_string(
     ctx: &LowerCtx,
@@ -768,7 +795,7 @@ pub(super) fn emit_computed_string(
     out: &mut Code,
 ) -> Result<Vec<i16>, LowerErrorKind> {
     if let Some(call) = string_call(ctx, id, expr_arena) {
-        emit_string_call(ctx, call, expr_arena, out)?;
+        emit_string_call(ctx, id, call, expr_arena, out)?;
     } else if let Some(source) = cstr_argument(ctx, id, expr_arena) {
         let (value, _) = lower_converted(ctx, source, expr_arena, Some(STRING), 2)?;
         out.append(&value);
@@ -813,7 +840,7 @@ pub(super) fn lower_string_element_value(
     }
     // A returned string is computed: kept in a temporary and copied.
     if let Some(call) = string_call(ctx, id, expr_arena) {
-        emit_string_call(ctx, call, expr_arena, out)?;
+        emit_string_call(ctx, id, call, expr_arena, out)?;
         return Ok(only_strings(vec![alloc_concat_temp(ctx, out)]));
     }
     let ty = operand_type(ctx, id, expr_arena).ok_or(LowerErrorKind::Unresolved)?;

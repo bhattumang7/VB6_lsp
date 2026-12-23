@@ -167,7 +167,8 @@ fn lower_call_expr(
         // (it writes a result temp); using one as an expression operand is
         // not yet supported. `InStr` is handled by the dedicated-opcode path
         // above (early return).
-        Some(BuiltinCall::RuntimeString { .. }) | Some(BuiltinCall::Instr { .. }) | None => {
+        Some(BuiltinCall::RuntimeVariant { .. } | BuiltinCall::RuntimeString { .. })
+        | Some(BuiltinCall::Instr { .. }) | None => {
             Err(LowerErrorKind::UnsupportedNode)
         }
     }

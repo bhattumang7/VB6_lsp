@@ -254,12 +254,10 @@ fn refuse_fixed_string_target(ctx: &LowerCtx, target_id: NodeId) -> Result<(), L
     }
 }
 
-const ASSIGN_HANDLERS: [AssignHandler; 12] = [
-    assign_runtime_string,
+const ASSIGN_HANDLERS: [AssignHandler; 10] = [
+    assign_dollar_call,
     super::variant_operators::assign_variant_operator,
-    assign_owned_concat,
     assign_owned_len,
-    assign_owned_compare,
     assign_static_local,
     assign_fixed_string_source,
     assign_variant_target,
@@ -435,46 +433,22 @@ fn emit_pending_temp_releases(
     Ok(())
 }
 
-/// String-returning runtime intrinsic into a String target. Each argument is
-/// pushed (right-to-left) either by value (size-load, coerced) or boxed into a
-/// hidden 16-byte temp tagged with its VARTYPE (`04 <var> 4d <temp> <vt> 40`).
-/// A final hidden result temp is passed by address; after the runtime call (0x0a)
-/// the result is loaded (0x60), moved into the target (0x31), and the result temp
-/// freed (0x35). The runtime call's constant-table index and total argument-byte
-/// count follow the same convention as user calls.
-fn assign_runtime_string(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
+/// `x = <$ runtime function>` with a `String` `x`: the returned string is moved
+/// into the target.
+fn assign_dollar_call(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
     let ctx = site.ctx;
-    if !matches!(ctx.module.builtins.get(&site.value_id.0), Some(BuiltinCall::RuntimeString { .. })) {
+    if !is_dollar_call(ctx, site.value_id) {
         return Ok(false);
     }
     let (target, ty) = site.variable()?;
     if !matches!(ty, VbaType::String) {
-        return Err(LowerErrorKind::UnsupportedType);
+        return Ok(false);
     }
-    // Emit the runtime call (result into a hidden temp), then load the result
-    // (0x60), move it into the target (0x31), and free the owned variant temps.
-    let (result_temp, free_offsets) =
-        emit_runtime_string_call(ctx, site.value_id, site.expr_arena, out)?;
-    out.push(0x04);
-    out.extend_from_slice(&result_temp.to_le_bytes());
-    out.push(0x60);
+    let free = emit_runtime_dollar_call(ctx, site.value_id, site.expr_arena, out)?;
     target.emit_store(ctx, 9, out);
-    emit_variant_temp_free(out, &free_offsets);
-    Ok(true)
-}
-
-/// An owned-temp string concatenation (a `&` chain with a runtime-string operand)
-/// is lowered with the cleanup-aware concat opcode family.
-fn assign_owned_concat(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
-    let ctx = site.ctx;
-    if !is_owned_concat(ctx.module, site.value_id, site.expr_arena) {
-        return Ok(false);
+    if !free.is_empty() {
+        emit_variant_temp_free(out, &free);
     }
-    let (target, ty) = site.variable()?;
-    if !matches!(ty, VbaType::String) {
-        return Ok(false);
-    }
-    lower_owned_concat(ctx, target, site.value_id, site.expr_arena, out)?;
     Ok(true)
 }
 
@@ -489,21 +463,6 @@ fn assign_owned_len(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErro
         return Ok(false);
     }
     lower_owned_len(ctx, target, site.value_id, site.expr_arena, out)?;
-    Ok(true)
-}
-
-/// A String comparison with a runtime-string operand into an Integer/Boolean.
-fn assign_owned_compare(site: &AssignSite, out: &mut Code) -> Result<bool, LowerErrorKind> {
-    let ctx = site.ctx;
-    let cmp_value = unwrap_parens(site.value_id, site.expr_arena);
-    if !is_owned_compare(ctx.module, cmp_value, site.expr_arena) {
-        return Ok(false);
-    }
-    let (target, ty) = site.variable()?;
-    if !matches!(ty, VbaType::Integer | VbaType::Boolean) {
-        return Ok(false);
-    }
-    lower_owned_compare(ctx, target, cmp_value, site.expr_arena, out)?;
     Ok(true)
 }
 
@@ -834,18 +793,36 @@ pub(super) fn string_call(
         ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. } => (id, id),
         _ => return None,
     };
+    if is_dollar_call(ctx, id) {
+        return Some((func, args));
+    }
     let resolution = ctx.module.resolutions.get(&func.0)?;
     let (proc, _) = ctx.procedure(resolution)?;
     (proc.ret_type == VbaType::String).then_some((func, args))
 }
 
-/// Push the `String` a procedure returns.
+/// Whether `id` calls a runtime function written with `$`.
+fn is_dollar_call(ctx: &LowerCtx, id: NodeId) -> bool {
+    matches!(ctx.module.builtins.get(&id.0), Some(BuiltinCall::RuntimeString { .. }))
+}
+
+/// Push the `String` a procedure or a `$` runtime function returns. `id` is the
+/// call, as given to [`string_call`].
 pub(super) fn emit_string_call(
     ctx: &LowerCtx,
+    id: NodeId,
     (func, args): (NodeId, NodeId),
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
+    if is_dollar_call(ctx, id) {
+        // A `Variant` temporary released along with the statement's strings is
+        // only implemented where the result is assigned to a variable.
+        if !emit_runtime_dollar_call(ctx, id, expr_arena, out)?.is_empty() {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        return Ok(());
+    }
     let temps_before = ctx.temps_taken();
     lower_call(ctx, func, args, true, expr_arena, out)?;
     // Where the arguments need temporaries of their own, their order in the
@@ -959,7 +936,7 @@ fn emit_join_side(
         return Ok((VbaType::String, Held::Kept(temp)));
     }
     if let Some(call) = string_call(ctx, id, expr_arena) {
-        emit_string_call(ctx, call, expr_arena, out)?;
+        emit_string_call(ctx, id, call, expr_arena, out)?;
         return Ok((VbaType::String, Held::New));
     }
     let ty = ctx.module.types.get(&id.0).ok_or(LowerErrorKind::Unresolved)?.clone();

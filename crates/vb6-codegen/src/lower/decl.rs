@@ -5,20 +5,6 @@ use super::file_io::{fixed_length};
 use super::expr::*;
 use super::stmt::*;
 
-
-/// Flatten a left-associative `&` concatenation chain into its operands in order
-/// (`a & b & c` → `[a, b, c]`).
-pub(super) fn flatten_concat(node_id: NodeId, expr_arena: &ExprArena, out: &mut Vec<NodeId>) {
-    if let ExprNode::BinOp { op: BinOpKind::Cat, lhs, rhs } = expr_arena.get(node_id) {
-        flatten_concat(*lhs, expr_arena, out);
-        out.push(*rhs);
-    } else {
-        out.push(node_id);
-    }
-}
-
-/// Count the hidden string temps needed for concat chains: a chain of N operands
-/// materializes its N-2 intermediate results to temps (for BSTR cleanup).
 /// Allocate the next concat temp slot, emit a store-keep (0x23) of the top-of-stack
 /// BSTR into it, and return its frame offset (recorded for later release).
 pub(super) fn alloc_concat_temp(ctx: &LowerCtx, out: &mut Code) -> i16 {
@@ -448,6 +434,13 @@ pub(super) fn emit_variant_temp_free(out: &mut Code, offsets: &[i16]) {
 /// created: those of the arguments, then the one receiving the result. A caller
 /// can take them before emitting unrelated operands.
 pub(super) fn reserve_runtime_temps(ctx: &LowerCtx, sig: &[RuntimeArg]) -> Vec<i16> {
+    let mut temps = reserve_argument_temps(ctx, sig);
+    temps.push(ctx.take_temp(10, true));
+    temps
+}
+
+/// The temporaries the arguments of a runtime call are passed in.
+pub(super) fn reserve_argument_temps(ctx: &LowerCtx, sig: &[RuntimeArg]) -> Vec<i16> {
     let mut temps = Vec::with_capacity(runtime_call_temp_count(sig));
     for mode in sig {
         match mode {
@@ -462,21 +455,7 @@ pub(super) fn reserve_runtime_temps(ctx: &LowerCtx, sig: &[RuntimeArg]) -> Vec<i
             RuntimeArg::ByVal(_) => {}
         }
     }
-    temps.push(ctx.take_temp(10, true));
     temps
-}
-
-/// True if `node` is a `&` concatenation at least one of whose operands is a
-/// String-returning runtime intrinsic call — an owned-temp concat, which uses the
-/// cleanup-aware concat opcode (0xfb 0xef) over the plain one (0x2a).
-pub(super) fn is_owned_concat(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
-    if !matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. }) {
-        return false;
-    }
-    let mut ops = Vec::new();
-    flatten_concat(node, expr_arena, &mut ops);
-    ops.iter()
-        .any(|&o| matches!(module.builtins.get(&o.0), Some(BuiltinCall::RuntimeString { .. })))
 }
 
 /// True if `node` is `Len(<runtime-string call>)` — a `Len` whose argument is a
@@ -491,7 +470,7 @@ pub(super) fn is_owned_len(module: &BoundModule, node: NodeId, expr_arena: &Expr
     }
     if let ExprNode::Call { args, .. } = expr_arena.get(node) {
         if let Some(arg) = single_index(*args, expr_arena) {
-            return matches!(module.builtins.get(&arg.0), Some(BuiltinCall::RuntimeString { .. }));
+            return matches!(module.builtins.get(&arg.0), Some(BuiltinCall::RuntimeVariant { .. }));
         }
     }
     false
@@ -505,32 +484,3 @@ pub(super) fn unwrap_parens(mut node: NodeId, expr_arena: &ExprArena) -> NodeId 
     node
 }
 
-/// The release-aware string-comparison opcode (`0xfb <op>`) for an owned-operand
-/// comparison — one less than the plain string-compare second byte for each operator.
-pub(super) fn owned_string_compare_op(op: BinOpKind) -> Option<u8> {
-    Some(match op {
-        BinOpKind::Eq => 0x2f,
-        BinOpKind::Ne => 0x3c,
-        BinOpKind::Lt => 0x63,
-        BinOpKind::Gt => 0x70,
-        BinOpKind::Le => 0x49,
-        BinOpKind::Ge => 0x56,
-        _ => return None,
-    })
-}
-
-/// True if `node` is a String relational comparison at least one of whose operands
-/// is a runtime-string result — an owned-operand compare, which uses the
-/// compare-into-temp opcode family wrapped by the `0x5d`/`0x55` owned markers.
-pub(super) fn is_owned_compare(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
-    if let ExprNode::BinOp { op, lhs, rhs } = expr_arena.get(node) {
-        if owned_string_compare_op(*op).is_some()
-            && matches!(module.types.get(&lhs.0), Some(VbaType::String))
-            && matches!(module.types.get(&rhs.0), Some(VbaType::String))
-        {
-            return matches!(module.builtins.get(&lhs.0), Some(BuiltinCall::RuntimeString { .. }))
-                || matches!(module.builtins.get(&rhs.0), Some(BuiltinCall::RuntimeString { .. }));
-        }
-    }
-    false
-}

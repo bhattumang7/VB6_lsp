@@ -100,16 +100,26 @@ fn a_string_made_of_a_variant_is_moved_into_its_variable() {
     }
 }
 
+/// A plain function's result is a `Variant`: it is converted for a `String`
+/// element and moved into a `Variant`.
+#[test]
+fn a_plain_runtime_function_result_is_assigned_as_a_variant() {
+    for (statement, expected) in [
+        ("a(1) = Trim(s)", "04 74 ff 4d 38 ff 08 40 04 28 ff 0a 00 00 08 00 04 28 ff 60 23 24 ff f5 01 00 00 00 04 78 ff 3b 2f 24 ff 35 28 ff 14"),
+        ("q(1) = Trim(s)", "04 74 ff 4d 38 ff 08 40 04 28 ff 0a 00 00 08 00 04 28 ff f5 01 00 00 00 04 48 ff 52 35 28 ff 14"),
+        ("v = Trim(s)", "04 74 ff 4d 38 ff 08 40 04 28 ff 0a 00 00 08 00 04 28 ff fc f6 5c ff 14"),
+    ] {
+        check(statement, expected);
+    }
+}
+
 #[test]
 fn values_that_are_not_assigned() {
     for statement in [
         "a(1) = CStr(s)",
         "a(1) = 1",
         "a(1) = 1 + 2",
-        "a(1) = Trim(s)",
         "q(1) = Empty",
-        "q(1) = Trim(s)",
-        "v = Trim(s)",
     ] {
         let source = format!("Sub S()\n{DECLARATIONS}{statement}\nEnd Sub\n");
         assert!(lower(&source).result.is_err(), "{statement}");
