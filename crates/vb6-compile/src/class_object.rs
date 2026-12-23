@@ -4,18 +4,15 @@
 //! one event source: the class itself, with its two events `Initialize` and `Terminate`.
 
 use vb6_image::{
-    Arenas, Body, BssSymbol, Control, Method, OptionalInfo, PrivateObject, Record, Ref, Variable,
+    Arenas, Body, BssSymbol, Method, OptionalInfo, PrivateObject, Record, Ref, Variable,
 };
 
-use crate::{InstanceLayout, ModuleDataRecords, NameRecords};
+use crate::{event_source, InstanceLayout, ModuleDataRecords, NameRecords};
 
 /// The length of the object information record with its optional part.
 const LEN: usize = 0x78;
 /// Where the constant table of a class starts in its object information record.
 pub(crate) const CONSTANT_TABLE: u32 = LEN as u32;
-/// The event source is a plain interface, not one derived from `IDispatch`.
-const SOURCE_FLAGS: u16 = 0x40;
-const SOURCE_EVENTS: usize = 2;
 /// Where the handlers of `Initialize` and `Terminate` are in the events interface.
 const INITIALIZE_OFFSET: u16 = 0x0C;
 const TERMINATE_OFFSET: u16 = 0x10;
@@ -175,31 +172,11 @@ impl ClassFacts {
             interfaces: vec![Some(self.interface)],
             source_interfaces: Vec::new(),
             resource_name: self.module_name.clone(),
-            controls: vec![self.event_source(handlers)],
+            controls: vec![event_source(self.events, self.source_name, handlers.to_vec())],
             event_links: entries,
             // Neither storage has a name of its own.
             event_link_name: None,
             data_symbol: BssSymbol { offset: self.storage + DATA_SYMBOL_OFFSET, name: None },
-        }
-    }
-
-    fn event_source(&self, handlers: [Option<Ref>; 2]) -> Control {
-        let mut data = [0; 0x28];
-        data[0x00..0x02].copy_from_slice(&SOURCE_FLAGS.to_le_bytes());
-        data[0x02..0x04].copy_from_slice(&(SOURCE_EVENTS as u16).to_le_bytes());
-        for (at, value) in [
-            (0x04, NONE),
-            (0x0C, NONE),
-            (0x24, NONE),
-        ] {
-            data[at..at + 4].copy_from_slice(&value.to_le_bytes());
-        }
-        Control {
-            data,
-            guid: Some(self.events),
-            table: Vec::new(),
-            name: Some(self.source_name),
-            events: handlers.to_vec(),
         }
     }
 }

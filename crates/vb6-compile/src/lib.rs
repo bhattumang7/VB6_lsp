@@ -6,6 +6,7 @@ mod class_object;
 mod compile;
 mod constants;
 mod declare;
+mod event_source;
 mod literals;
 mod local_order;
 mod module_data;
@@ -29,6 +30,7 @@ pub use compile::{
     Unsupported,
 };
 pub use constants::{ConstantEntry, ConstantTable};
+pub use event_source::event_source;
 pub use literals::StringLiterals;
 pub use local_order::order_locals;
 pub use module_data::ModuleDataRecords;
