@@ -555,7 +555,8 @@ fn compile_module(
         .filter(|reference| reference.creating)
         .map(|reference| object_info_of(&modules[reference.class]))
         .collect();
-    let (constants, creations) = constant_table(shared, source, modules, own, &created)?;
+    let mut constants = ConstantTable::new();
+    let creations: Vec<u16> = created.iter().map(|&class| constants.intern(class)).collect();
     let (compare_flags, option) = match bound.option_compare {
         CompareMode::Binary => (0, ModuleOption::Neither),
         CompareMode::Text => (COMPARES_TEXT, ModuleOption::TextCompare),
@@ -565,14 +566,6 @@ fn compile_module(
     kinds.declare_types().map_err(|(error, name)| {
         kind_error(source, error, &VbaType::UserDefined(name))
     })?;
-    let procedures = procedures(source, bound, code, place, &mut kinds)?
-        .into_iter()
-        .map(|mut procedure| {
-            procedure.flags |= compare_flags;
-            Ok((procedure.flags, procedure.assemble(info)?))
-        })
-        .collect::<Result<Vec<_>, ProcedureError>>()?;
-
     let class = own.class.map(|class| {
         let (arenas, data) = (&mut shared.arenas, &mut shared.data);
         let facts =
@@ -618,6 +611,18 @@ fn compile_module(
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let variables = variables(source, bound, &places, &mut kinds)?;
     let data = shared.data.intern(&mut shared.arenas, size, &variables)?;
+    // What the module declares has its records ahead of what its procedures' code refers to.
+    enter_constants(&mut constants, shared, source, modules, own)?;
+    let mut kinds =
+        Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
+    let procedures = procedures(source, bound, code, place, &mut kinds)?
+        .into_iter()
+        .map(|mut procedure| {
+            procedure.flags |= compare_flags;
+            Ok((procedure.flags, procedure.assemble(info)?))
+        })
+        .collect::<Result<Vec<_>, ProcedureError>>()?;
+
     let statics = match own.statics {
         Some(storage) => {
             let (arenas, tables) = (&mut shared.arenas, &mut shared.data);
@@ -709,14 +714,14 @@ fn compile_module(
     Ok((entry, ModuleOutput { arena, second_arena: private, procedures: outputs }))
 }
 
-/// The module's constant table, with an entry for every one of the code's operands.
-fn constant_table(
+/// Enters each of the code's operands in the module's constant table.
+fn enter_constants(
+    table: &mut ConstantTable,
     shared: &mut Shared,
     source: &ModuleSource,
     modules: &[Laid],
     own: &Laid,
-    created: &[Ref],
-) -> Result<(ConstantTable, Vec<u16>), CompileError> {
+) -> Result<(), CompileError> {
     let code = &own.code;
     let mut entries = Vec::with_capacity(code.constants.len());
     for constant in &code.constants {
@@ -740,13 +745,11 @@ fn constant_table(
         });
     }
     // Every use is entered, in code order: the table's capacity depends on the uses.
-    let mut table = ConstantTable::new();
-    let creations = created.iter().map(|&class| table.intern(class)).collect();
     for used in code.procs.iter().flat_map(|procedure: &Lowered| &procedure.constants) {
         let index = table.intern(entries[usize::from(used.index)]);
         assert_eq!(index, used.index, "operands are numbered in order of first use");
     }
-    Ok((table, creations))
+    Ok(())
 }
 
 fn kind(proc: &BoundProc) -> ProcedureKind {

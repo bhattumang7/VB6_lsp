@@ -42,10 +42,10 @@ fn static_locals_have_their_own_storage_and_description() {
         (0x0C0, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
         (0x0D0, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x0E0, b"Module1\0Project1\0\0\0\0".to_vec()),
-        // The literal.
-        (0x0F4, hex("02 00 00 00  61 00 00 00")),
         // The module's data: nothing to release.
-        (0x0FC, hex("0c 00 08 00  00 00 00 00  00 00 00 00")),
+        (0x0F4, hex("0c 00 08 00  00 00 00 00  00 00 00 00")),
+        // The literal.
+        (0x100, hex("02 00 00 00  61 00 00 00")),
         // The data of the `Static` locals: 8 bytes, of which the text at 0 is released.
         (0x108, hex("10 00 08 00  00 00 01 00  00 00 00 00  00 00 01 00")),
         (0x118, hex("f4 01 00 00")),
@@ -79,7 +79,7 @@ fn static_locals_have_their_own_storage_and_description() {
             (0x02C, ".bss+0x0"),
             (0x034, ".text+0x4c"),
             (0x044, ".text+0x48"),
-            (0x048, ".text+0xf8"),
+            (0x048, ".text+0x104"),
             (0x04C, ".text+0x39c"),
             (0x051, ".text+0x39c"),
             (0x056, ".text+0x6"),
@@ -89,7 +89,7 @@ fn static_locals_have_their_own_storage_and_description() {
             (0x08C, ".text+0xb0"),
             (0x09C, ".text+0xe8"),
             (0x0B0, ".text+0x10"),
-            (0x0B8, ".text+0xfc"),
+            (0x0B8, ".text+0xf4"),
             (0x0BC, ".text+0x108"),
             // The module's data follows the module's own 8 bytes, the statics follow it.
             (0x0C0, ".bss+0x8"),

@@ -64,9 +64,9 @@ fn one_module_byte_for_byte() {
         (0x0E4, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x0F4, b"Module1\0".to_vec()),
         (0x0FC, b"Project1\0\0\0\0".to_vec()),
-        (0x108, hex("04 00 00 00  68 00 69 00  00 00 00 00")),
         // The module's data: 12 bytes, the string variable at 4 is released.
-        (0x114, hex("10 00 0c 00  00 00 01 00  00 00 00 00  04 00 01 00")),
+        (0x108, hex("10 00 0c 00  00 00 01 00  00 00 00 00  04 00 01 00")),
+        (0x118, hex("04 00 00 00  68 00 69 00  00 00 00 00")),
         // The root record.
         (0x124, hex("f4 01 00 00")),
         (0x128, vec![0; 0x10]),
@@ -106,7 +106,7 @@ fn one_module_byte_for_byte() {
             (0x034, ".text+0x50"),
             (0x044, ".text+0x48"),
             // Constant 0 is the string, constant 1 the stub of Second.
-            (0x048, ".text+0x10c"),
+            (0x048, ".text+0x11c"),
             (0x04C, ".text+0x64"),
             // The method table points at the descriptors of Main and Second.
             (0x050, ".text+0x3dc"),
@@ -124,7 +124,7 @@ fn one_module_byte_for_byte() {
             (0x0B0, ".text+0xfc"),
             // Descriptor: object information, data description, storage, name.
             (0x0C4, ".text+0x10"),
-            (0x0CC, ".text+0x114"),
+            (0x0CC, ".text+0x108"),
             (0x0D4, ".bss+0x8"),
             (0x0DC, ".text+0xf4"),
             // Root record: object table, code bounds, storage, handler, externals.
@@ -220,9 +220,9 @@ fn two_modules_share_a_string() {
         (0x150, hex("00 00 00 00  00 00 00 00  00 00 00 00  00 00 00 00")),
         (0x160, hex("00 00 00 00  e4 04 00 00  01 80 01 00  00 00 00 00")),
         (0x170, b"Module1\0Module2\0Project1\0\0\0\0".to_vec()),
-        // One record for the literal both modules use, and one for their equal data.
-        (0x18C, hex("04 00 00 00  68 00 69 00  00 00 00 00")),
-        (0x198, hex("0c 00 08 00  00 00 00 00  00 00 00 00")),
+        // One record for the equal data of the modules, and one for the literal both use.
+        (0x18C, hex("0c 00 08 00  00 00 00 00  00 00 00 00")),
+        (0x198, hex("04 00 00 00  68 00 69 00  00 00 00 00")),
         (0x1A4, hex("f4 01 00 00")),
         (0x1A8, vec![0; 0x10]),
         (0x1B8, hex("28 03 00 00")),
@@ -262,7 +262,7 @@ fn two_modules_share_a_string() {
             (0x034, ".text+0x4c"),
             (0x044, ".text+0x48"),
             // Module1's string constant.
-            (0x048, ".text+0x190"),
+            (0x048, ".text+0x19c"),
             (0x04C, ".text+0x44c"),
             (0x051, ".text+0x44c"),
             (0x056, ".text+0x6"),
@@ -272,7 +272,7 @@ fn two_modules_share_a_string() {
             (0x080, ".text+0x9c"),
             (0x090, ".text+0x94"),
             // Module2's constants: the same string, then the stub of Last.
-            (0x094, ".text+0x190"),
+            (0x094, ".text+0x19c"),
             (0x098, ".text+0xb0"),
             (0x09C, ".text+0x48c"),
             (0x0A0, ".text+0x414"),
@@ -287,11 +287,11 @@ fn two_modules_share_a_string() {
             (0x0FC, ".text+0x180"),
             // The two descriptors point at one data description.
             (0x110, ".text+0x10"),
-            (0x118, ".text+0x198"),
+            (0x118, ".text+0x18c"),
             (0x120, ".bss+0x8"),
             (0x128, ".text+0x170"),
             (0x140, ".text+0x5c"),
-            (0x148, ".text+0x198"),
+            (0x148, ".text+0x18c"),
             (0x150, ".bss+0x18"),
             (0x158, ".text+0x178"),
             (0x1A8, ".text+0xbc"),
