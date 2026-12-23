@@ -9,7 +9,7 @@ use super::names::*;
 use msft_typelib::{ConstValue, FuncRecord, ResolvedHreftype, TypeDescription, TypeInfoEntry, TypeKind, TypeLib};
 use vb6_engine::session::{
     Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
-    LibraryTypeKind, StoredDefault,
+    LibraryText, LibraryTypeKind, StoredDefault, StoredText,
 };
 
 const FUNCFLAG_FRESTRICTED: u32 = 0x1;
@@ -345,6 +345,7 @@ impl Reader<'_, '_> {
             dispid: Some(memid),
             member_flags: if flags != 0 { Some(flags) } else { None },
             value: None,
+            text: None,
         })
     }
 
@@ -400,7 +401,9 @@ impl Reader<'_, '_> {
         let memid = self.lib.var_memid(ti, index).unwrap_or(0);
         let name = self.lib.var_name(ti, index).unwrap_or_default().to_string();
         let is_const = v.varkind() == VARKIND_CONST;
-        let value = if is_const { self.lib.const_value(v.offs_value()).and_then(|c| integer_of(&c)) } else { None };
+        let stored = if is_const { self.lib.const_value(v.offs_value()) } else { None };
+        let value = stored.as_ref().and_then(integer_of);
+        let text = stored.as_ref().and_then(text_of);
         let constant = is_const || kind == LibraryTypeKind::Enum;
         let type_name = if constant && kind == LibraryTypeKind::Enum { None } else { self.spell(v.datatype(), 0) };
         let flags = v.flags() & 0xFFFF;
@@ -414,6 +417,7 @@ impl Reader<'_, '_> {
             dispid: if constant || kind == LibraryTypeKind::Record { None } else { Some(memid) },
             member_flags: if flags != 0 { Some(flags) } else { None },
             value,
+            text,
         }
     }
 }
@@ -454,6 +458,18 @@ fn integer_of(value: &ConstValue<'_>) -> Option<i64> {
         }
         _ => return None,
     })
+}
+
+/// The text of a string constant.
+fn text_of(value: &ConstValue<'_>) -> Option<LibraryText> {
+    match value {
+        ConstValue::Bstr(bytes) => {
+            let (text, _, _) = encoding_rs::WINDOWS_1252.decode(bytes);
+            Some(LibraryText::Text(text.into_owned()))
+        }
+        ConstValue::NullBstr => Some(LibraryText::Stored(StoredText::NoString {})),
+        _ => None,
+    }
 }
 
 /// A parameter's default value.

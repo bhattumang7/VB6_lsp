@@ -96,6 +96,7 @@ fn procedure(
         dispid: Some(dispid),
         member_flags: None,
         value: None,
+        text: None,
     }
 }
 

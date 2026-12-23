@@ -12,6 +12,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::frontend::ast::AstLit;
+use crate::sema::project::{ConstantValue, KnownConstant};
+use crate::sema::types::VbaType;
+
 /// One external library.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Library {
@@ -195,6 +199,23 @@ pub struct LibraryParam {
     pub param_array: bool,
 }
 
+/// The value of a string constant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LibraryText {
+    Text(String),
+    /// A value that is not a text.
+    Stored(StoredText),
+}
+
+/// What a string constant holds in place of a text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StoredText {
+    /// No string at all (`vbNullString`), which is not the empty text.
+    NoString {},
+}
+
 /// A member of a library type.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LibraryMember {
@@ -229,6 +250,38 @@ pub struct LibraryMember {
     /// The value of a constant (an enum member), when the library gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<i64>,
+    /// The value of a string constant, when the library gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<LibraryText>,
+}
+
+impl LibraryType {
+    /// The type and value of the constant `member` of this type, if it is one whose value the
+    /// library gives.
+    pub fn constant(&self, member: usize) -> Option<KnownConstant> {
+        let member = self.members.get(member).filter(|m| m.kind == LibraryMemberKind::Constant)?;
+        if let Some(text) = &member.text {
+            let value = match text {
+                LibraryText::Text(text) => ConstantValue::Literal(AstLit::Str(text.as_str().into())),
+                LibraryText::Stored(StoredText::NoString {}) => ConstantValue::NoString,
+            };
+            return Some(KnownConstant { vba_type: VbaType::String, value });
+        }
+        // The members of an enumeration are Longs, however the library stores them.
+        let declared = match self.kind {
+            LibraryTypeKind::Enum => "Long",
+            _ => member.return_type.as_deref()?,
+        };
+        let value = i32::try_from(member.value?).ok()?;
+        let (vba_type, literal) = match declared {
+            "Long" => (VbaType::Long, AstLit::Long(value)),
+            "Integer" => (VbaType::Integer, AstLit::Int(i16::try_from(value).ok()?.into())),
+            "Byte" => (VbaType::Byte, AstLit::Int(u8::try_from(value).ok()?.into())),
+            "Boolean" => (VbaType::Boolean, AstLit::Bool(value != 0)),
+            _ => return None,
+        };
+        Some(KnownConstant { vba_type, value: ConstantValue::Literal(literal) })
+    }
 }
 
 /// The runtime libraries every VB6 project sees, described by the engine.

@@ -10,7 +10,7 @@ use super::module_index::ModuleIndex;
 use super::ModuleData;
 use crate::frontend::ast::ProcKind;
 use crate::sema::project::{
-    Access, Arity, MemberHit, MemberLookup, Passing, ProjectScope, Qualifier, SemType,
+    Access, Arity, KnownConstant, MemberHit, MemberLookup, Passing, ProjectScope, Qualifier, SemType,
 };
 use crate::sema::symbol::{ExternalDecl, NameResolution, ParamFlags, TypeName};
 use crate::sema::types::VbaType;
@@ -44,11 +44,12 @@ struct ProcSummary {
     ret: Declared,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 struct VarSummary {
     name: String,
     is_public: bool,
     ty: Declared,
+    constant: Option<KnownConstant>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -57,11 +58,13 @@ struct TypeSummary {
     members: Vec<(String, Declared)>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 struct EnumSummary {
     name: String,
     is_public: bool,
     members: Vec<String>,
+    /// The value of each member, when it is known.
+    constants: Vec<Option<KnownConstant>>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -71,7 +74,7 @@ pub(super) struct ControlSummary {
     pub is_array: bool,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(PartialEq)]
 struct ModuleSummary {
     /// Lowercase module name.
     name: String,
@@ -99,6 +102,7 @@ struct LibMember {
     return_type: Option<String>,
     is_default: bool,
     param_count: Option<usize>,
+    constant: Option<KnownConstant>,
 }
 
 struct LibType {
@@ -729,6 +733,7 @@ fn summarize(m: &ModuleData) -> ModuleSummary {
                 name: name_of(v.sym_id),
                 is_public: v.is_public,
                 ty: declared(&v.vba_type, b.decl_types.module_vars.get(i)),
+                constant: b.constant(&ExternalDecl::Var(i)),
             })
             .collect(),
         types: b
@@ -752,7 +757,11 @@ fn summarize(m: &ModuleData) -> ModuleSummary {
         enums: b
             .enum_decls
             .iter()
-            .map(|e| EnumSummary {
+            .enumerate()
+            .map(|(enum_idx, e)| EnumSummary {
+                constants: (0..e.members.len())
+                    .map(|member_idx| b.constant(&ExternalDecl::EnumMember { enum_idx, member_idx }))
+                    .collect(),
                 name: name_of(e.sym_id),
                 is_public: e.is_public,
                 members: e.members.iter().map(|mem| name_of(mem.sym_id)).collect(),
@@ -869,7 +878,9 @@ fn summarize_lib_type(t: &LibraryType) -> LibType {
         members: t
             .members
             .iter()
-            .map(|m| LibMember {
+            .enumerate()
+            .map(|(i, m)| LibMember {
+                constant: t.constant(i),
                 name: lc(&m.name),
                 kind: m.kind,
                 return_type: m.return_type.clone(),
@@ -1051,6 +1062,21 @@ fn something_found(lookup: MemberLookup) -> Option<MemberLookup> {
 }
 
 impl ProjectScope for ProjectModel {
+    fn constant(&self, declaration: &NameResolution) -> Option<KnownConstant> {
+        match *declaration {
+            NameResolution::External { module, decl: ExternalDecl::Var(var) } => {
+                self.modules[module].vars[var].constant.clone()
+            }
+            NameResolution::External { module, decl: ExternalDecl::EnumMember { enum_idx, member_idx } } => {
+                self.modules[module].enums[enum_idx].constants[member_idx].clone()
+            }
+            NameResolution::LibraryMember { lib, ty, member } => {
+                self.libraries[lib].types[ty].members[member].constant.clone()
+            }
+            _ => None,
+        }
+    }
+
     fn passing(&self, callee: &NameResolution, index: usize, name: Option<&str>) -> Option<Passing> {
         let NameResolution::External { module, decl: ExternalDecl::Proc(proc) } = callee else { return None };
         let callee = &self.modules[*module].procs[*proc];

@@ -13,8 +13,9 @@ With no `--library`, every library found is written. The output is
 deterministic: types and members keep the order of the type library.
 
 Only what name resolution needs is kept: type kinds, the interface and
-coclass links, member names and kinds, result type names, parameter counts
-and the default member. Values of constants, help strings and GUIDs are not.
+coclass links, member names and kinds, result type names, parameter counts,
+the default member and the types and values of constants. Help strings and
+GUIDs are not.
 """
 
 import argparse
@@ -122,6 +123,28 @@ class TypeLib:
             return self.href_name(data)
         return VT_NAMES.get(vt, "Variant")
 
+    def constant(self, off):
+        """The value stored at `off`: a whole number as `value`, a string as `text` (`None` for
+        a string constant that is no string at all)."""
+        if off < 0:
+            vt, value = (off & 0x7C000000) >> 26, off & 0x03FFFFFF
+            if vt == 2:
+                value = struct.unpack("<h", struct.pack("<H", value & 0xFFFF))[0]
+            elif vt not in (3, 11, 17, 18, 19, 22, 23):
+                raise ValueError("constant of type %d" % vt)
+            return {"value": value}
+        o = self.seg["custdata"][0] + off
+        vt = self.u16(o)
+        if vt in (3, 22):
+            return {"value": self.i32(o + 2)}
+        if vt == 8:
+            n = self.i32(o + 2)
+            return {"text": None if n < 0 else self.d[self.b + o + 6:self.b + o + 6 + n].decode("cp1252")}
+        raise ValueError("constant of type %d" % vt)
+
+
+VAR_CONST = 2
+
 
 def read_type(tl, idx):
     b = tl.info(idx)
@@ -151,7 +174,10 @@ def read_type(tl, idx):
                     "ret": tl.type_name(tl.i32(r + 4)), "params": params,
                 })
             else:
-                t["vars"].append({"name": tl.name(names[k])})
+                v = {"name": tl.name(names[k]), "type": tl.type_name(tl.i32(r + 4))}
+                if tl.i16(r + 12) == VAR_CONST:
+                    v["constant"] = tl.constant(tl.i32(r + 16))
+                t["vars"].append(v)
     # Implemented interfaces of a coclass, or the base of an interface.
     ref = b[21]
     if kind == TKIND_COCLASS and ref != -1:
@@ -192,16 +218,25 @@ def read_library(data, base):
 IGNORED_BASES = {"IUnknown", "IDispatch"}
 
 
+def engine_value(v):
+    constant = v["constant"]
+    if "text" not in constant:
+        return constant
+    text = constant["text"]
+    return {"text": {"no_string": {}} if text is None else text}
+
+
 def engine_type(t):
     kind = t["kind"]
     out = {"name": t["name"]}
     members = []
     if kind == TKIND_ENUM:
         out["kind"] = "enum"
-        members = [{"name": v["name"], "kind": "constant"} for v in t["vars"]]
+        members = [{"name": v["name"], "kind": "constant", **engine_value(v)} for v in t["vars"]]
     elif kind == TKIND_MODULE:
         out["kind"] = "module"
-        members = [{"name": v["name"], "kind": "constant"} for v in t["vars"]]
+        members = [{"name": v["name"], "kind": "constant", "return_type": v["type"], **engine_value(v)}
+                   for v in t["vars"]]
     elif kind in (TKIND_INTERFACE, TKIND_DISPATCH):
         out["kind"] = "interface"
         extends = [n for n, _ in t["impl"] if n not in IGNORED_BASES]

@@ -14,7 +14,7 @@ pub use binder::{
     bind, bind_in_project, bind_with_classes, unaccounted_member_accesses, unbound_namerefs,
 };
 pub use project::{
-    Access, Arity, MemberHit, MemberLookup, MemberStatus, Passing, ProjectScope, Qualifier, SemType,
+    Access, Arity, ConstantValue, KnownConstant, MemberHit, MemberLookup, MemberStatus, Passing, ProjectScope, Qualifier, SemType,
 };
 pub use symbol::{
     AccessorKind, BoundEnumDecl, BoundEnumMember, BoundImport, BoundModule, BoundParam, BoundProc,

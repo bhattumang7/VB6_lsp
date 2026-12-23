@@ -705,6 +705,7 @@ fn member_of(
         dispid: Some(dispid),
         member_flags: None,
         value: None,
+        text: None,
     }
 }
 
@@ -745,6 +746,7 @@ fn unparameterised(name: &str, kind: LibraryMemberKind) -> LibraryMember {
         dispid: None,
         member_flags: None,
         value: None,
+        text: None,
     }
 }
 

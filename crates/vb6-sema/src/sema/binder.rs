@@ -87,7 +87,7 @@ use crate::sema::builtins::is_builtin;
 use crate::frontend::const_eval::Context;
 use crate::sema::constants::{Constant, Constants};
 use crate::sema::project::{
-    Access, Arity, MemberHit, MemberLookup, MemberStatus, ProjectScope, Qualifier, SemType,
+    Access, Arity, KnownConstant, MemberHit, MemberLookup, MemberStatus, ProjectScope, Qualifier, SemType,
 };
 use crate::sema::symbol::{
     ArrayBound,
@@ -319,6 +319,10 @@ struct Binder<'a> {
     /// fit.
     frame_bytes_used: Option<usize>,
     member_status: HashMap<u32, MemberStatus>,
+    /// See [`BoundModule::outside_constants`].
+    outside_constants: HashMap<u32, KnownConstant>,
+    /// The names the module declares, known before any declaration is read.
+    own_names: HashSet<String>,
     /// Accessor a member use needs, keyed by the `MemberAccess` / `NameRef`
     /// node: set from the enclosing statement before the node is bound.
     access_ctx: HashMap<u32, Access>,
@@ -391,6 +395,8 @@ impl<'a> Binder<'a> {
             sem_types: HashMap::new(),
             frame_bytes_used: None,
             member_status: HashMap::new(),
+            outside_constants: HashMap::new(),
+            own_names: HashSet::new(),
             access_ctx: HashMap::new(),
             callable: HashMap::new(),
             with_stack: Vec::new(),
@@ -432,6 +438,7 @@ impl<'a> Binder<'a> {
             default_member: self.default_member,
             sem_types: self.sem_types,
             member_status: self.member_status,
+            outside_constants: self.outside_constants,
         }
     }
 
@@ -562,6 +569,10 @@ impl<'a> Binder<'a> {
     // ── Top-level pass ────────────────────────────────────────────────────────
 
     fn bind_top_level(&mut self, top_nodes: &[NodeId]) {
+        for &id in top_nodes {
+            self.note_own_names(id);
+        }
+
         // Pass 1: collect all declarations.
         for &id in top_nodes {
             self.collect_top_decl(id);
@@ -603,6 +614,33 @@ impl<'a> Binder<'a> {
         self.check_name_uses();
         self.check_assignment_targets();
         self.check_by_val_arguments();
+        if let Some((project, _)) = self.project {
+            self.outside_constants = self
+                .resolutions
+                .iter()
+                .filter_map(|(node, resolution)| Some((*node, project.constant(resolution)?)))
+                .collect();
+        }
+    }
+
+    /// The names a top-level declaration declares; the members of an `Enum` are names too.
+    fn note_own_names(&mut self, id: NodeId) {
+        let (name, nested): (Option<u32>, &[NodeId]) = match self.arena.get(id) {
+            ExprNode::Block { stmts } => (None, stmts),
+            ExprNode::EnumDecl { name, members } => (Some(*name), members),
+            ExprNode::DimItem { name, .. }
+            | ExprNode::ProcDecl { name, .. }
+            | ExprNode::DeclareDecl { name, .. }
+            | ExprNode::TypeDecl { name, .. } => (Some(*name), &[]),
+            _ => return,
+        };
+        for &nested in nested {
+            self.note_own_names(nested);
+        }
+        if let Some(name) = name {
+            let name = self.name_of(name);
+            self.own_names.insert(name);
+        }
     }
 
     /// Work out the defaults of the `Optional` parameters, which can use every
@@ -1169,6 +1207,8 @@ impl<'a> Binder<'a> {
             context,
             compare: self.option_compare,
             spelling: &spelling,
+            project: self.project,
+            own_names: &self.own_names,
         })
     }
 

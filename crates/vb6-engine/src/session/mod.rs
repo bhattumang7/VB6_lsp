@@ -44,7 +44,7 @@ pub use folding::FoldRange;
 pub use forms::{form_controls, form_controls_from_bytes, FormControl};
 pub use library::{
     Instancing, Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
-    LibraryTypeKind, ProjectKind, SessionConfig, StoredDefault,
+    LibraryText, LibraryTypeKind, ProjectKind, SessionConfig, StoredDefault, StoredText,
 };
 pub use line_index::{LineIndex, Position, Range};
 pub use module_index::{ExternalRef, ModuleIndex};
@@ -1599,3 +1599,7 @@ fn insert_if_nameref(arena: &ExprArena, node: NodeId, callees: &mut HashSet<u32>
         callees.insert(node.0);
     }
 }
+
+#[cfg(test)]
+#[path = "tests/project_constants.rs"]
+mod project_constants_tests;

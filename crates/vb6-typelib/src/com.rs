@@ -7,7 +7,7 @@ use super::registry::registered_value;
 use super::{TypeLibraryError, TypeLibraryRequest};
 use vb6_engine::session::{
     Library, LibraryDefault, LibraryMember, LibraryMemberKind, LibraryParam, LibraryType,
-    LibraryTypeKind, StoredDefault,
+    LibraryText, LibraryTypeKind, StoredDefault, StoredText,
 };
 use windows::core::{BSTR, GUID, HSTRING};
 use windows::Win32::System::Com::{
@@ -388,6 +388,7 @@ impl Reader {
             dispid: Some(f.memid),
             member_flags: if flags != 0 { Some(flags as u32) } else { None },
             value: None,
+            text: None,
         }))
     }
 
@@ -400,11 +401,10 @@ impl Reader {
         let names = self.names_of(info, v.memid, 0);
         let name = names.first().cloned().unwrap_or_default();
         let is_const = v.varkind == VAR_CONST;
-        let value = if is_const {
-            let value = v.Anonymous.lpvarValue;
-            if value.is_null() { None } else { integer_of(&*value) }
-        } else {
-            None
+        let stored = if is_const { v.Anonymous.lpvarValue.as_ref() } else { None };
+        let (value, text) = match stored {
+            Some(stored) => (integer_of(stored), text_of(stored)),
+            None => (None, None),
         };
         let constant = is_const || kind == LibraryTypeKind::Enum;
         let type_name = if constant && kind == LibraryTypeKind::Enum {
@@ -422,6 +422,7 @@ impl Reader {
             dispid: if constant || kind == LibraryTypeKind::Record { None } else { Some(v.memid) },
             member_flags: if v.wVarFlags.0 != 0 { Some(v.wVarFlags.0 as u32) } else { None },
             value,
+            text,
         }))
     }
 }
@@ -440,6 +441,20 @@ unsafe fn integer_of(v: &windows::Win32::System::Variant::VARIANT) -> Option<i64
         VT_BOOL => data.boolVal.0 as i64,
         _ => return None,
     })
+}
+
+/// The text of a string constant.
+unsafe fn text_of(v: &windows::Win32::System::Variant::VARIANT) -> Option<LibraryText> {
+    let inner = &*v.Anonymous.Anonymous;
+    if inner.vt.0 != VT_BSTR {
+        return None;
+    }
+    let text = &inner.Anonymous.bstrVal;
+    // The pointer itself: a string without one reads as an empty text.
+    if (*(text as *const _ as *const *const u16)).is_null() {
+        return Some(LibraryText::Stored(StoredText::NoString {}));
+    }
+    Some(LibraryText::Text(text.to_string()))
 }
 
 /// A parameter's default value.

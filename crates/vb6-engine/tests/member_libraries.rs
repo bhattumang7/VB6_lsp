@@ -20,6 +20,7 @@ fn member(name: &str, kind: LibraryMemberKind, ret: Option<&str>) -> LibraryMemb
         dispid: None,
         member_flags: None,
         value: None,
+        text: None,
     }
 }
 

@@ -2,6 +2,7 @@
 
 use crate::frontend::ast::{AstLit, ProcKind, Span};
 use crate::frontend::diagnostics::Diagnostics;
+use crate::sema::project::{ConstantValue, KnownConstant};
 use crate::sema::types::VbaType;
 
 /// Flags describing how a parameter is passed.
@@ -442,6 +443,11 @@ pub struct BoundModule {
     /// node's `NodeId.0`. Lets the code generator emit the right form for a
     /// built-in without a name table.
     pub builtins: std::collections::HashMap<u32, BuiltinCall>,
+    /// The type and value of each name, or member of a module or library, that stands for a
+    /// constant or `Enum` member declared outside this module, keyed by its `NodeId.0`. Filled
+    /// only by [`bind_in_project`](crate::sema::bind_in_project); a node without an entry is no
+    /// such constant, or one whose value is not known.
+    pub outside_constants: std::collections::HashMap<u32, crate::sema::project::KnownConstant>,
     /// Semantic diagnostics detectable from this module alone (e.g. duplicate
     /// declaration in scope). Project-scoped diagnostics (e.g. "Variable not
     /// defined", which requires cross-module knowledge) are added by the session
@@ -491,6 +497,30 @@ pub struct BoundModule {
     /// is not resolved, keyed by `NodeId.0`. Filled only by
     /// [`bind_in_project`](crate::sema::bind_in_project).
     pub member_status: std::collections::HashMap<u32, crate::sema::project::MemberStatus>,
+}
+
+impl BoundModule {
+    /// The type and value of the constant or `Enum` member at `declaration`, if its value is
+    /// known. The type of the value inside a `Variant` is not kept.
+    pub fn constant(&self, declaration: &ExternalDecl) -> Option<KnownConstant> {
+        let (vba_type, literal) = match *declaration {
+            ExternalDecl::Var(index) => {
+                let var = self.module_vars.get(index).filter(|v| v.is_const && v.vba_type != VbaType::Variant)?;
+                let literal = match (var.const_value, &var.const_lit) {
+                    (Some(value), _) if var.vba_type == VbaType::Long => AstLit::Long(i32::try_from(value).ok()?),
+                    (Some(value), _) => AstLit::Int(i32::try_from(value).ok()?),
+                    (None, literal) => literal.clone()?,
+                };
+                (var.vba_type.clone(), literal)
+            }
+            ExternalDecl::EnumMember { enum_idx, member_idx } => {
+                let member = self.enum_decls.get(enum_idx)?.members.get(member_idx)?;
+                (VbaType::Long, AstLit::Long(member.value?))
+            }
+            _ => return None,
+        };
+        Some(KnownConstant { vba_type, value: ConstantValue::Literal(literal) })
+    }
 }
 
 /// Fully-resolved class-member vtable dispatch info for one `MemberAccess`

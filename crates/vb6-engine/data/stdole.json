@@ -44,15 +44,18 @@
     "members": [
      {
       "name": "Unchecked",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "Checked",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "Gray",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -365,19 +368,23 @@
     "members": [
      {
       "name": "Default",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "Monochrome",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "VgaColor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "Color",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },

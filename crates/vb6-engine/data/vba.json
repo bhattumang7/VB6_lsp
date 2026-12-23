@@ -8,75 +8,93 @@
     "members": [
      {
       "name": "vbEmpty",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbNull",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbInteger",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbLong",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbSingle",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbDouble",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbCurrency",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbDate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbString",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbObject",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbError",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbBoolean",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      },
      {
       "name": "vbVariant",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12
      },
      {
       "name": "vbDataObject",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13
      },
      {
       "name": "vbDecimal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbByte",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 17
      },
      {
       "name": "vbUserDefinedType",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 36
      },
      {
       "name": "vbArray",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8192
      }
     ]
    },
@@ -86,83 +104,103 @@
     "members": [
      {
       "name": "vbOKOnly",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOKCancel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbAbortRetryIgnore",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbYesNoCancel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbYesNo",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbRetryCancel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbCritical",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbQuestion",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 32
      },
      {
       "name": "vbExclamation",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 48
      },
      {
       "name": "vbInformation",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 64
      },
      {
       "name": "vbDefaultButton1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbDefaultButton2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 256
      },
      {
       "name": "vbDefaultButton3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 512
      },
      {
       "name": "vbDefaultButton4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 768
      },
      {
       "name": "vbApplicationModal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbSystemModal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4096
      },
      {
       "name": "vbMsgBoxHelpButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16384
      },
      {
       "name": "vbMsgBoxRight",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 524288
      },
      {
       "name": "vbMsgBoxRtlReading",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1048576
      },
      {
       "name": "vbMsgBoxSetForeground",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 65536
      }
     ]
    },
@@ -172,31 +210,38 @@
     "members": [
      {
       "name": "vbOK",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbCancel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbAbort",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbRetry",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbIgnore",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbYes",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbNo",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      }
     ]
    },
@@ -206,35 +251,43 @@
     "members": [
      {
       "name": "vbNormal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbReadOnly",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbHidden",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbSystem",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbVolume",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbDirectory",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbArchive",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 32
      },
      {
       "name": "vbAlias",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 64
      }
     ]
    },
@@ -244,39 +297,48 @@
     "members": [
      {
       "name": "vbUpperCase",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbLowerCase",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbProperCase",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbWide",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbNarrow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbKatakana",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbHiragana",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 32
      },
      {
       "name": "vbUnicode",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 64
      },
      {
       "name": "vbFromUnicode",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 128
      }
     ]
    },
@@ -286,35 +348,43 @@
     "members": [
      {
       "name": "vbUseSystemDayOfWeek",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbSunday",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbMonday",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbTuesday",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbWednesday",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbThursday",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbFriday",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbSaturday",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      }
     ]
    },
@@ -324,19 +394,23 @@
     "members": [
      {
       "name": "vbUseSystem",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbFirstJan1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbFirstFourDays",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbFirstFullWeek",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      }
     ]
    },
@@ -346,83 +420,103 @@
     "members": [
      {
       "name": "vbIMENoOp",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbIMEModeNoControl",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbIMEOn",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbIMEModeOn",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbIMEOff",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbIMEModeOff",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbIMEDisable",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbIMEModeDisable",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbIMEHiragana",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbIMEModeHiragana",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbIMEKatakanaDbl",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbIMEModeKatakana",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbIMEKatakanaSng",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbIMEModeKatakanaHalf",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbIMEAlphaDbl",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbIMEModeAlphaFull",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbIMEAlphaSng",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbIMEModeAlpha",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbIMEModeHangulFull",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbIMEModeHangul",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      }
     ]
    },
@@ -432,27 +526,33 @@
     "members": [
      {
       "name": "vbHide",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbNormalFocus",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbMinimizedFocus",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbMaximizedFocus",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbNormalNoFocus",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbMinimizedNoFocus",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      }
     ]
    },
@@ -462,15 +562,18 @@
     "members": [
      {
       "name": "vbBinaryCompare",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbTextCompare",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbDatabaseCompare",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -480,11 +583,13 @@
     "members": [
      {
       "name": "vbCalGreg",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbCalHijri",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -494,23 +599,28 @@
     "members": [
      {
       "name": "vbGeneralDate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbLongDate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbShortDate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbLongTime",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbShortTime",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },
@@ -520,15 +630,18 @@
     "members": [
      {
       "name": "vbUseDefault",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2
      },
      {
       "name": "vbTrue",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -1
      },
      {
       "name": "vbFalse",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      }
     ]
    },
@@ -538,19 +651,23 @@
     "members": [
      {
       "name": "VbMethod",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "VbGet",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "VbLet",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "VbSet",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      }
     ]
    },
@@ -560,47 +677,71 @@
     "members": [
      {
       "name": "vbObjectError",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "Long",
+      "value": -2147221504
      },
      {
       "name": "vbNullString",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": {
+       "no_string": {}
+      }
      },
      {
       "name": "vbNullChar",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\u0000"
      },
      {
       "name": "vbCrLf",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\r\n"
      },
      {
       "name": "vbNewLine",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\r\n"
      },
      {
       "name": "vbCr",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\r"
      },
      {
       "name": "vbLf",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\n"
      },
      {
       "name": "vbBack",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\b"
      },
      {
       "name": "vbFormFeed",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\f"
      },
      {
       "name": "vbTab",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\t"
      },
      {
       "name": "vbVerticalTab",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "String",
+      "text": "\u000b"
      }
     ]
    },

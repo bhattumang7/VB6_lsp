@@ -7,6 +7,7 @@
 //! declared type of `obj`. Sema itself has no notion of a project beyond this
 //! trait.
 
+use crate::frontend::ast::AstLit;
 use crate::sema::symbol::{NameResolution, ParamFlags, TypeName};
 use crate::sema::types::VbaType;
 
@@ -145,6 +146,21 @@ pub enum MemberLookup {
     LateBound,
 }
 
+/// The type and value of a constant that another module or a library declares.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownConstant {
+    pub vba_type: VbaType,
+    pub value: ConstantValue,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstantValue {
+    /// The value; a `Byte` is written as an `Integer`.
+    Literal(AstLit),
+    /// No string at all (`vbNullString`), which is not the empty text.
+    NoString,
+}
+
 /// How a parameter takes its argument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Passing {
@@ -207,6 +223,12 @@ pub trait ProjectScope {
 
     /// The default member of a value of type `base` (`oTrips(1)`).
     fn default_member(&self, from: usize, base: &SemType) -> Option<MemberHit>;
+
+    /// The type and value of the constant or `Enum` member `declaration` names in another module
+    /// or in a library. `None` for everything else, and if the value is not known.
+    fn constant(&self, _declaration: &NameResolution) -> Option<KnownConstant> {
+        None
+    }
 
     /// How `callee`, a procedure of another module, takes the argument written at `index`, or the
     /// one named `name` (lowercase). `None` if that is not known, and for a `ByRef` parameter of a

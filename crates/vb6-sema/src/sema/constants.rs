@@ -6,6 +6,9 @@
 //! compiles, so a constant that needs it (other than the digits of a whole
 //! number) is left without a value.
 
+use std::collections::HashSet;
+
+use super::project::{Access, ConstantValue, KnownConstant, MemberLookup, ProjectScope};
 use super::symbol::{BoundEnumDecl, BoundVar, CompareMode, ParamDefault};
 use super::types::VbaType;
 use crate::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, NodeId};
@@ -34,6 +37,10 @@ pub(super) struct Constants<'a> {
     pub context: Context,
     pub compare: CompareMode,
     pub spelling: &'a dyn Fn(u32) -> String,
+    /// The project and the index of the module, when there is one.
+    pub project: Option<(&'a dyn ProjectScope, usize)>,
+    /// The lowercase names the module declares, wherever it does.
+    pub own_names: &'a HashSet<String>,
 }
 
 impl Constants<'_> {
@@ -196,6 +203,30 @@ impl Constants<'_> {
         }
     }
 
+    /// The constant that the names `path`, one after the other a member of the one before it,
+    /// stand for outside the module.
+    fn outside(&self, path: &[u32]) -> Binding {
+        self.outside_constant(path).map_or(Binding::Unknown, |v| Binding::Constant(Operand::plain(v)))
+    }
+
+    fn outside_constant(&self, path: &[u32]) -> Option<ConstValue> {
+        let (project, from) = self.project?;
+        let mut names = path.iter().map(|sym| (self.spelling)(*sym).to_lowercase());
+        let first = names.next().filter(|name| !self.own_names.contains(name))?;
+        let mut hit = project.lookup_global(from, &first)?;
+        for name in names {
+            let MemberLookup::Found(member) = project.lookup_member(from, &hit.sem, &name, Access::Get) else {
+                return None;
+            };
+            hit = member;
+        }
+        let KnownConstant { vba_type, value: ConstantValue::Literal(literal) } = project.constant(&hit.resolution)? else {
+            // Whether a constant made from it is a string again is not worked out.
+            return None;
+        };
+        value_of(&vba_type, &literal)
+    }
+
     fn find(&self, sym: u32) -> Option<&BoundVar> {
         let name = (self.spelling)(sym);
         let same = |v: &&BoundVar| (self.spelling)(v.sym_id).eq_ignore_ascii_case(&name);
@@ -205,7 +236,12 @@ impl Constants<'_> {
 
 impl ConstEnv for Constants<'_> {
     fn lookup(&self, sym: u32) -> Binding {
-        let Some(var) = self.find(sym) else { return self.enum_binding(None, sym) };
+        let Some(var) = self.find(sym) else {
+            return match self.enum_binding(None, sym) {
+                Binding::Unknown => self.outside(&[sym]),
+                known => known,
+            };
+        };
         if !var.is_const {
             return Binding::NotConstant;
         }
@@ -228,8 +264,11 @@ impl ConstEnv for Constants<'_> {
 
     fn lookup_qualified(&self, path: &[u32], member: u32) -> Binding {
         match path {
-            [owner] => self.enum_binding(Some(*owner), member),
-            _ => Binding::Unknown,
+            [owner] => match self.enum_binding(Some(*owner), member) {
+                Binding::Unknown => self.outside(&[*owner, member]),
+                known => known,
+            },
+            _ => self.outside(&[path, &[member]].concat()),
         }
     }
 
@@ -243,6 +282,22 @@ impl ConstEnv for Constants<'_> {
     fn spelling(&self, sym: u32) -> String {
         (self.spelling)(sym)
     }
+}
+
+/// The value `literal` of type `ty`.
+fn value_of(ty: &VbaType, literal: &AstLit) -> Option<ConstValue> {
+    Some(match (ty, literal) {
+        (VbaType::Byte, AstLit::Int(v)) => ConstValue::Byte(u8::try_from(*v).ok()?),
+        (VbaType::Integer, AstLit::Int(v)) => ConstValue::Integer(i16::try_from(*v).ok()?),
+        (VbaType::Long, AstLit::Long(v)) => ConstValue::Long(*v),
+        (VbaType::Boolean, AstLit::Bool(v)) => ConstValue::Boolean(*v),
+        (VbaType::Single, AstLit::Single(v)) => ConstValue::Single(*v),
+        (VbaType::Double, AstLit::Double(v)) => ConstValue::Double(*v),
+        (VbaType::Currency, AstLit::Currency(v)) => ConstValue::Currency(*v),
+        (VbaType::Date, AstLit::Date(v)) => ConstValue::Date(*v),
+        (VbaType::String, AstLit::Str(v)) => ConstValue::Str(v.to_string()),
+        _ => return None,
+    })
 }
 
 /// Whether the text of `value` is the same in every locale.

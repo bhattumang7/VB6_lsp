@@ -3,7 +3,7 @@
 #![cfg(windows)]
 
 use std::path::{Path, PathBuf};
-use vb6_engine::session::Library;
+use vb6_engine::session::{Library, LibraryText, StoredText};
 use vb6_typelib::files::read_from_files_searching;
 use vb6_typelib::msft::exported_types;
 use vb6_typelib::pe::type_library_bytes;
@@ -138,4 +138,40 @@ fn the_built_in_description_of_the_automation_library_matches_the_installed_one(
         return;
     }
     panic!("the automation library is not installed");
+}
+
+/// The string constants of the Visual Basic runtime, by either reader; one of them is no string
+/// at all, which is not the empty text.
+#[test]
+fn the_string_constants_of_the_runtime_library_have_their_texts() {
+    let path = PathBuf::from(r"C:\Windows\SysWOW64\msvbvm60.dll\1");
+    let request = TypeLibraryRequest {
+        guid: "{000204EF-0000-0000-C000-000000000046}".to_string(),
+        major: 6,
+        minor: 0,
+        lcid: 9,
+        paths: vec![path],
+        description: String::new(),
+    };
+    let texts = |library: &Library| -> Vec<(String, Option<LibraryText>)> {
+        let constants = library.types.iter().find(|t| t.name == "Constants").expect("Constants");
+        constants.members.iter().map(|m| (m.name.clone(), m.text.clone())).collect()
+    };
+    let text = |s: &str| Some(LibraryText::Text(s.to_string()));
+    let expected = [
+        ("vbObjectError", None),
+        ("vbNullString", Some(LibraryText::Stored(StoredText::NoString {}))),
+        ("vbNullChar", text("\0")),
+        ("vbCrLf", text("\r\n")),
+        ("vbNewLine", text("\r\n")),
+        ("vbCr", text("\r")),
+        ("vbLf", text("\n")),
+        ("vbBack", text("\u{8}")),
+        ("vbFormFeed", text("\u{c}")),
+        ("vbTab", text("\t")),
+        ("vbVerticalTab", text("\u{b}")),
+    ]
+    .map(|(name, text)| (name.to_string(), text));
+    assert_eq!(texts(&read_from_files_searching(&request, &[]).unwrap().0), expected);
+    assert_eq!(texts(&load_library(&request).unwrap()), expected);
 }

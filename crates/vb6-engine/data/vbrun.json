@@ -8,27 +8,33 @@
     "members": [
      {
       "name": "vbPaletteModeHalftone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbPaletteModeUseZOrder",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPaletteModeCustom",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPaletteModeContainer",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbPaletteModeNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbPaletteModeObject",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      }
     ]
    },
@@ -38,15 +44,18 @@
     "members": [
      {
       "name": "vbAsyncTypePicture",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbAsyncTypeFile",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbAsyncTypeByteArray",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -56,23 +65,28 @@
     "members": [
      {
       "name": "vbAsyncReadSynchronousDownload",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbAsyncReadOfflineOperation",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbAsyncReadForceUpdate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbAsyncReadResynchronize",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 512
      },
      {
       "name": "vbAsyncReadGetFromCacheIfNetFail",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 524288
      }
     ]
    },
@@ -82,55 +96,68 @@
     "members": [
      {
       "name": "vbAsyncStatusCodeError",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbAsyncStatusCodeFindingResource",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbAsyncStatusCodeConnecting",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbAsyncStatusCodeRedirecting",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbAsyncStatusCodeBeginDownloadData",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbAsyncStatusCodeDownloadingData",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbAsyncStatusCodeEndDownloadData",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbAsyncStatusCodeUsingCachedCopy",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbAsyncStatusCodeSendingRequest",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      },
      {
       "name": "vbAsyncStatusCodeMIMETypeAvailable",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13
      },
      {
       "name": "vbAsyncStatusCodeCacheFileNameAvailable",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbAsyncStatusCodeBeginSyncOperation",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15
      },
      {
       "name": "vbAsyncStatusCodeEndSyncOperation",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      }
     ]
    },
@@ -140,15 +167,18 @@
     "members": [
      {
       "name": "vbLogEventTypeError",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbLogEventTypeWarning",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbLogEventTypeInformation",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },
@@ -158,27 +188,33 @@
     "members": [
      {
       "name": "vbFormControlMenu",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbFormCode",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbAppWindows",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbAppTaskManager",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbFormMDIForm",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbFormOwner",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      }
     ]
    },
@@ -188,11 +224,13 @@
     "members": [
      {
       "name": "vbBringToFront",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbSendToBack",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -202,15 +240,18 @@
     "members": [
      {
       "name": "vbShiftMask",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbCtrlMask",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbAltMask",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },
@@ -220,15 +261,18 @@
     "members": [
      {
       "name": "vbLeftButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbRightButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbMiddleButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },
@@ -238,11 +282,13 @@
     "members": [
      {
       "name": "vbSModeStandalone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbSModeAutomation",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -252,19 +298,23 @@
     "members": [
      {
       "name": "vbSBNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbHorizontal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbVertical",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbBoth",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      }
     ]
    },
@@ -274,27 +324,33 @@
     "members": [
      {
       "name": "vbShapeRectangle",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbShapeSquare",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbShapeOval",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbShapeCircle",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbShapeRoundedRectangle",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbShapeRoundedSquare",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      }
     ]
    },
@@ -304,23 +360,28 @@
     "members": [
      {
       "name": "vbPicTypeNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbPicTypeBitmap",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPicTypeMetafile",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPicTypeIcon",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbPicTypeEMetafile",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },
@@ -330,15 +391,18 @@
     "members": [
      {
       "name": "vbComboDropdown",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbComboSimple",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbComboDropdownList",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -348,15 +412,18 @@
     "members": [
      {
       "name": "vbMultiSelectNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbMultiSelectSimple",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbMultiSelectExtended",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -366,11 +433,13 @@
     "members": [
      {
       "name": "vbDataErrContinue",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbDataErrDisplay",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -380,51 +449,63 @@
     "members": [
      {
       "name": "vbDataActionCancel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbDataActionMoveFirst",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbDataActionMovePrevious",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbDataActionMoveNext",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbDataActionMoveLast",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbDataActionAddNew",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbDataActionUpdate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbDataActionDelete",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbDataActionFind",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbDataActionBookmark",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbDataActionClose",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbDataActionUnload",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      }
     ]
    },
@@ -434,11 +515,13 @@
     "members": [
      {
       "name": "vbMoveFirst",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbBOF",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -448,15 +531,18 @@
     "members": [
      {
       "name": "vbMoveLast",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbEOF",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbAddNew",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -466,15 +552,21 @@
     "members": [
      {
       "name": "vbRSTypeTable",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "Integer",
+      "value": 0
      },
      {
       "name": "vbRSTypeDynaset",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "Integer",
+      "value": 1
      },
      {
       "name": "vbRSTypeSnapShot",
-      "kind": "constant"
+      "kind": "constant",
+      "return_type": "Integer",
+      "value": 2
      }
     ]
    },
@@ -484,15 +576,18 @@
     "members": [
      {
       "name": "vbUseDefaultCursor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbUseODBCCursor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbUseServersideCursor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -502,39 +597,48 @@
     "members": [
      {
       "name": "vbVEmpty",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbVNull",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbVInteger",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbVLong",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbVSingle",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbVDouble",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbVCurrency",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbVDate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbVString",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      }
     ]
    },
@@ -544,19 +648,23 @@
     "members": [
      {
       "name": "vbWrongFormat",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbDDESourceClosed",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbTooManyLinks",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbDataTransferFailed",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      }
     ]
    },
@@ -566,23 +674,28 @@
     "members": [
      {
       "name": "vbLinkNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbLinkSource",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbLinkAutomatic",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbLinkManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbLinkNotify",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      }
     ]
    },
@@ -592,15 +705,18 @@
     "members": [
      {
       "name": "vbHot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbServer",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbCold",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -610,39 +726,48 @@
     "members": [
      {
       "name": "vbCFLink",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -16640
      },
      {
       "name": "vbCFText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbCFBitmap",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbCFMetafile",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbCFDIB",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbCFPalette",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbCFEMetafile",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbCFFiles",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15
      },
      {
       "name": "vbCFRTF",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -16639
      }
     ]
    },
@@ -652,15 +777,18 @@
     "members": [
      {
       "name": "vbEnter",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbLeave",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOver",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -670,15 +798,18 @@
     "members": [
      {
       "name": "vbCancel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbBeginDrag",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbEndDrag",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -688,11 +819,13 @@
     "members": [
      {
       "name": "vbManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbAutomatic",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -702,19 +835,23 @@
     "members": [
      {
       "name": "vbDropEffectNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbDropEffectCopy",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbDropEffectMove",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbDropEffectScroll",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483648
      }
     ]
    },
@@ -724,11 +861,13 @@
     "members": [
      {
       "name": "vbOLEDragManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLEDragAutomatic",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -738,15 +877,18 @@
     "members": [
      {
       "name": "vbOLEDropNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLEDropManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLEDropAutomatic",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -756,11 +898,13 @@
     "members": [
      {
       "name": "vbModeless",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbModal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -770,19 +914,23 @@
     "members": [
      {
       "name": "vbCascade",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbTileHorizontal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbTileVertical",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbArrangeIcons",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      }
     ]
    },
@@ -792,15 +940,18 @@
     "members": [
      {
       "name": "vbNormal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbMinimized",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbMaximized",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -810,403 +961,503 @@
     "members": [
      {
       "name": "vbKeyLButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbKeyRButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbKeyCancel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbKeyMButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbKeyBack",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbKeyTab",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbKeyClear",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12
      },
      {
       "name": "vbKeyReturn",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13
      },
      {
       "name": "vbKeyShift",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbKeyControl",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 17
      },
      {
       "name": "vbKeyMenu",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 18
      },
      {
       "name": "vbKeyPause",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 19
      },
      {
       "name": "vbKeyCapital",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 20
      },
      {
       "name": "vbKeyEscape",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 27
      },
      {
       "name": "vbKeySpace",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 32
      },
      {
       "name": "vbKeyPageUp",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 33
      },
      {
       "name": "vbKeyPageDown",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 34
      },
      {
       "name": "vbKeyEnd",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 35
      },
      {
       "name": "vbKeyHome",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 36
      },
      {
       "name": "vbKeyLeft",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 37
      },
      {
       "name": "vbKeyUp",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 38
      },
      {
       "name": "vbKeyRight",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 39
      },
      {
       "name": "vbKeyDown",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 40
      },
      {
       "name": "vbKeySelect",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 41
      },
      {
       "name": "vbKeyPrint",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 42
      },
      {
       "name": "vbKeyExecute",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 43
      },
      {
       "name": "vbKeySnapshot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 44
      },
      {
       "name": "vbKeyInsert",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 45
      },
      {
       "name": "vbKeyDelete",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 46
      },
      {
       "name": "vbKeyHelp",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 47
      },
      {
       "name": "vbKeyNumlock",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 144
      },
      {
       "name": "vbKeyScrollLock",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 145
      },
      {
       "name": "vbKeyA",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 65
      },
      {
       "name": "vbKeyB",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 66
      },
      {
       "name": "vbKeyC",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 67
      },
      {
       "name": "vbKeyD",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 68
      },
      {
       "name": "vbKeyE",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 69
      },
      {
       "name": "vbKeyF",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 70
      },
      {
       "name": "vbKeyG",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 71
      },
      {
       "name": "vbKeyH",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 72
      },
      {
       "name": "vbKeyI",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 73
      },
      {
       "name": "vbKeyJ",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 74
      },
      {
       "name": "vbKeyK",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 75
      },
      {
       "name": "vbKeyL",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 76
      },
      {
       "name": "vbKeyM",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 77
      },
      {
       "name": "vbKeyN",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 78
      },
      {
       "name": "vbKeyO",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 79
      },
      {
       "name": "vbKeyP",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 80
      },
      {
       "name": "vbKeyQ",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 81
      },
      {
       "name": "vbKeyR",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 82
      },
      {
       "name": "vbKeyS",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 83
      },
      {
       "name": "vbKeyT",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 84
      },
      {
       "name": "vbKeyU",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 85
      },
      {
       "name": "vbKeyV",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 86
      },
      {
       "name": "vbKeyW",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 87
      },
      {
       "name": "vbKeyX",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 88
      },
      {
       "name": "vbKeyY",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 89
      },
      {
       "name": "vbKeyZ",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 90
      },
      {
       "name": "vbKey0",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 48
      },
      {
       "name": "vbKey1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 49
      },
      {
       "name": "vbKey2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 50
      },
      {
       "name": "vbKey3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 51
      },
      {
       "name": "vbKey4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 52
      },
      {
       "name": "vbKey5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 53
      },
      {
       "name": "vbKey6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 54
      },
      {
       "name": "vbKey7",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 55
      },
      {
       "name": "vbKey8",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 56
      },
      {
       "name": "vbKey9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 57
      },
      {
       "name": "vbKeyNumpad0",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 96
      },
      {
       "name": "vbKeyNumpad1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 97
      },
      {
       "name": "vbKeyNumpad2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 98
      },
      {
       "name": "vbKeyNumpad3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 99
      },
      {
       "name": "vbKeyNumpad4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 100
      },
      {
       "name": "vbKeyNumpad5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 101
      },
      {
       "name": "vbKeyNumpad6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 102
      },
      {
       "name": "vbKeyNumpad7",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 103
      },
      {
       "name": "vbKeyNumpad8",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 104
      },
      {
       "name": "vbKeyNumpad9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 105
      },
      {
       "name": "vbKeyMultiply",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 106
      },
      {
       "name": "vbKeyAdd",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 107
      },
      {
       "name": "vbKeySeparator",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 108
      },
      {
       "name": "vbKeySubtract",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 109
      },
      {
       "name": "vbKeyDecimal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 110
      },
      {
       "name": "vbKeyDivide",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 111
      },
      {
       "name": "vbKeyF1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 112
      },
      {
       "name": "vbKeyF2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 113
      },
      {
       "name": "vbKeyF3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 114
      },
      {
       "name": "vbKeyF4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 115
      },
      {
       "name": "vbKeyF5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 116
      },
      {
       "name": "vbKeyF6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 117
      },
      {
       "name": "vbKeyF7",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 118
      },
      {
       "name": "vbKeyF8",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 119
      },
      {
       "name": "vbKeyF9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 120
      },
      {
       "name": "vbKeyF10",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 121
      },
      {
       "name": "vbKeyF11",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 122
      },
      {
       "name": "vbKeyF12",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 123
      },
      {
       "name": "vbKeyF13",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 124
      },
      {
       "name": "vbKeyF14",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 125
      },
      {
       "name": "vbKeyF15",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 126
      },
      {
       "name": "vbKeyF16",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 127
      }
     ]
    },
@@ -1216,303 +1467,378 @@
     "members": [
      {
       "name": "vbMenuAccelCtrlA",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbMenuAccelCtrlB",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbMenuAccelCtrlC",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbMenuAccelCtrlD",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbMenuAccelCtrlE",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbMenuAccelCtrlF",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbMenuAccelCtrlG",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbMenuAccelCtrlH",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbMenuAccelCtrlI",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbMenuAccelCtrlJ",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbMenuAccelCtrlK",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      },
      {
       "name": "vbMenuAccelCtrlL",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12
      },
      {
       "name": "vbMenuAccelCtrlM",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13
      },
      {
       "name": "vbMenuAccelCtrlN",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbMenuAccelCtrlO",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15
      },
      {
       "name": "vbMenuAccelCtrlP",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbMenuAccelCtrlQ",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 17
      },
      {
       "name": "vbMenuAccelCtrlR",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 18
      },
      {
       "name": "vbMenuAccelCtrlS",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 19
      },
      {
       "name": "vbMenuAccelCtrlT",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 20
      },
      {
       "name": "vbMenuAccelCtrlU",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 21
      },
      {
       "name": "vbMenuAccelCtrlV",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 22
      },
      {
       "name": "vbMenuAccelCtrlW",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 23
      },
      {
       "name": "vbMenuAccelCtrlX",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 24
      },
      {
       "name": "vbMenuAccelCtrlY",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 25
      },
      {
       "name": "vbMenuAccelCtrlZ",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 26
      },
      {
       "name": "vbMenuAccelF1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 27
      },
      {
       "name": "vbMenuAccelF2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 28
      },
      {
       "name": "vbMenuAccelF3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 29
      },
      {
       "name": "vbMenuAccelF4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 30
      },
      {
       "name": "vbMenuAccelF5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 31
      },
      {
       "name": "vbMenuAccelF6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 32
      },
      {
       "name": "vbMenuAccelF7",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 33
      },
      {
       "name": "vbMenuAccelF8",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 34
      },
      {
       "name": "vbMenuAccelF9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 35
      },
      {
       "name": "vbMenuAccelF11",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 36
      },
      {
       "name": "vbMenuAccelF12",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 37
      },
      {
       "name": "vbMenuAccelCtrlF1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 38
      },
      {
       "name": "vbMenuAccelCtrlF2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 39
      },
      {
       "name": "vbMenuAccelCtrlF3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 40
      },
      {
       "name": "vbMenuAccelCtrlF4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 41
      },
      {
       "name": "vbMenuAccelCtrlF5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 42
      },
      {
       "name": "vbMenuAccelCtrlF6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 43
      },
      {
       "name": "vbMenuAccelCtrlF7",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 44
      },
      {
       "name": "vbMenuAccelCtrlF8",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 45
      },
      {
       "name": "vbMenuAccelCtrlF9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 46
      },
      {
       "name": "vbMenuAccelCtrlF11",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 47
      },
      {
       "name": "vbMenuAccelCtrlF12",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 48
      },
      {
       "name": "vbMenuAccelShiftF1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 49
      },
      {
       "name": "vbMenuAccelShfitF2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 50
      },
      {
       "name": "vbMenuAccelShiftF3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 51
      },
      {
       "name": "vbMenuAccelShiftF4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 52
      },
      {
       "name": "vbMenuAccelShiftF5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 53
      },
      {
       "name": "vbMenuAccelShiftF6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 54
      },
      {
       "name": "vbMenuAccelShiftF7",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 55
      },
      {
       "name": "vbMenuAccelShiftF8",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 56
      },
      {
       "name": "vbMenuAccelShiftF9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 57
      },
      {
       "name": "vbMenuAccelShiftF11",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 58
      },
      {
       "name": "vbMenuAccelShiftF12",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 59
      },
      {
       "name": "vbMenuAccelShiftCtrlF1",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 60
      },
      {
       "name": "vbMenuAccelShiftCtrlF2",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 61
      },
      {
       "name": "vbMenuAccelShiftCtrlF3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 62
      },
      {
       "name": "vbMenuAccelShiftCtrlF4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 63
      },
      {
       "name": "vbMenuAccelShiftCtrlF5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 64
      },
      {
       "name": "vbMenuAccelShiftCtrlF6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 65
      },
      {
       "name": "vbMenuAccelShiftCtrlF7",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 66
      },
      {
       "name": "vbMenuAccelShiftCtrlF8",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 67
      },
      {
       "name": "vbMenuAccelShiftCtrlF9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 68
      },
      {
       "name": "vbMenuAccelShiftCtrlF11",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 69
      },
      {
       "name": "vbMenuAccelShiftCtrlF12",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 70
      },
      {
       "name": "vbMenuAccelCtrlIns",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 71
      },
      {
       "name": "vbMenuAccelShiftIns",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 72
      },
      {
       "name": "vbMenuAccelDel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 73
      },
      {
       "name": "vbMenuAccelShiftDel",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 74
      },
      {
       "name": "vbMenuAccelAltBksp",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 75
      }
     ]
    },
@@ -1522,35 +1848,43 @@
     "members": [
      {
       "name": "vbBlack",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbRed",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 255
      },
      {
       "name": "vbGreen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 65280
      },
      {
       "name": "vbYellow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 65535
      },
      {
       "name": "vbBlue",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16711680
      },
      {
       "name": "vbMagenta",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16711935
      },
      {
       "name": "vbCyan",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16776960
      },
      {
       "name": "vbWhite",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16777215
      }
     ]
    },
@@ -1560,119 +1894,148 @@
     "members": [
      {
       "name": "vbScrollBars",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483648
      },
      {
       "name": "vbDesktop",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483647
      },
      {
       "name": "vbActiveTitleBar",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483646
      },
      {
       "name": "vbInactiveTitleBar",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483645
      },
      {
       "name": "vbMenuBar",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483644
      },
      {
       "name": "vbWindowBackground",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483643
      },
      {
       "name": "vbWindowFrame",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483642
      },
      {
       "name": "vbMenuText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483641
      },
      {
       "name": "vbWindowText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483640
      },
      {
       "name": "vbTitleBarText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483639
      },
      {
       "name": "vbActiveBorder",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483638
      },
      {
       "name": "vbInactiveBorder",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483637
      },
      {
       "name": "vbApplicationWorkspace",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483636
      },
      {
       "name": "vbHighlight",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483635
      },
      {
       "name": "vbHighlightText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483634
      },
      {
       "name": "vbButtonFace",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483633
      },
      {
       "name": "vbButtonShadow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483632
      },
      {
       "name": "vbGrayText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483631
      },
      {
       "name": "vbButtonText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483630
      },
      {
       "name": "vbActiveTitleBarText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483639
      },
      {
       "name": "vbInactiveTitleBarText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483629
      },
      {
       "name": "vbInactiveCaptionText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483629
      },
      {
       "name": "vb3DHighlight",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483628
      },
      {
       "name": "vb3DFace",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483633
      },
      {
       "name": "vb3DShadow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483632
      },
      {
       "name": "vb3DDKShadow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483627
      },
      {
       "name": "vb3DLight",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483626
      },
      {
       "name": "vbInfoText",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483625
      },
      {
       "name": "vbInfoBackground",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2147483624
      }
     ]
    },
@@ -1682,23 +2045,28 @@
     "members": [
      {
       "name": "vbAlignNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbAlignTop",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbAlignBottom",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbAlignLeft",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbAlignRight",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },
@@ -1708,15 +2076,18 @@
     "members": [
      {
       "name": "vbLeftJustify",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbRightJustify",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbCenter",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -1726,31 +2097,38 @@
     "members": [
      {
       "name": "vbBSNone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbFixedSingle",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbSizable",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbFixedDouble",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbFixedDialog",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbFixedToolWindow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbSizableToolWindow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      }
     ]
    },
@@ -1760,31 +2138,38 @@
     "members": [
      {
       "name": "vbTransparent",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbBSSolid",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbBSDash",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbBSDot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbBSDashDot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbBSDashDotDot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbBSInsideSolid",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      }
     ]
    },
@@ -1794,71 +2179,88 @@
     "members": [
      {
       "name": "vbDefault",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbArrow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbCrosshair",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbIbeam",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbIconPointer",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbSizePointer",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbSizeNESW",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbSizeNS",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbSizeNWSE",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbSizeWE",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbUpArrow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbHourglass",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      },
      {
       "name": "vbNoDrop",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12
      },
      {
       "name": "vbArrowHourglass",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13
      },
      {
       "name": "vbArrowQuestion",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbSizeAll",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15
      },
      {
       "name": "vbCustom",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 99
      }
     ]
    },
@@ -1868,67 +2270,83 @@
     "members": [
      {
       "name": "vbBlackness",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbNotMergePen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbMaskNotPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbNotCopyPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbMaskPenNot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbInvert",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbXorPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbNotMaskPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbMaskPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbNotXorPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbNop",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      },
      {
       "name": "vbMergeNotPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12
      },
      {
       "name": "vbCopyPen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13
      },
      {
       "name": "vbMergePenNot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbMergePen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15
      },
      {
       "name": "vbWhiteness",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      }
     ]
    },
@@ -1938,19 +2356,23 @@
     "members": [
      {
       "name": "vbStartUpManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbStartUpOwner",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbStartUpScreen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbStartUpWindowsDefault",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      }
     ]
    },
@@ -1960,31 +2382,38 @@
     "members": [
      {
       "name": "vbSolid",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbDash",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbDot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbDashDot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbDashDotDot",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbInvisible",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbInsideSolid",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      }
     ]
    },
@@ -1994,35 +2423,43 @@
     "members": [
      {
       "name": "vbFSSolid",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbFSTransparent",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbHorizontalLine",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbVerticalLine",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbUpwardDiagonal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbDownwardDiagonal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbCross",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbDiagonalCross",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      }
     ]
    },
@@ -2032,47 +2469,58 @@
     "members": [
      {
       "name": "vbUser",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbTwips",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPoints",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPixels",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbCharacters",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbInches",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbMillimeters",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbCentimeters",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbHimetric",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbContainerPosition",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbContainerSize",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      }
     ]
    },
@@ -2082,139 +2530,173 @@
     "members": [
      {
       "name": "vbOLELinked",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLEEmbedded",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLENone",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbOLEEither",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbOLEAutomatic",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLEFrozen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLEManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbOLEActivateManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLEActivateGetFocus",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLEActivateDoubleclick",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbOLEActivateAuto",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbOLESizeClip",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLESizeStretch",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLESizeAutoSize",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbOLESizeZoom",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbOLEDisplayContent",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLEDisplayIcon",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLEChanged",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLESaved",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLEClosed",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbOLERenamed",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbOLEPrimary",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbOLEShow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -1
      },
      {
       "name": "vbOLEOpen",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2
      },
      {
       "name": "vbOLEHide",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -3
      },
      {
       "name": "vbOLEUIActivate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -4
      },
      {
       "name": "vbOLEInPlaceActivate",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -5
      },
      {
       "name": "vbOLEDiscardUndoState",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -6
      },
      {
       "name": "vbOLEFlagGrayed",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLEFlagDisabled",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbOLEFlagChecked",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbOLEFlagSeparator",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2048
      },
      {
       "name": "vbOLEMiscFlagMemStorage",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbOLEMiscFlagDisableInPlace",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -2224,23 +2706,28 @@
     "members": [
      {
       "name": "vbPopupMenuLeftAlign",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbPopupMenuCenterAlign",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbPopupMenuRightAlign",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbPopupMenuLeftButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbPopupMenuRightButton",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -2250,263 +2737,328 @@
     "members": [
      {
       "name": "vbPRCMMonochrome",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPRCMColor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPRDPSimplex",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPRDPHorizontal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPRDPVertical",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbPRORPortrait",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPRORLandscape",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPRPQDraft",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -1
      },
      {
       "name": "vbPRPQLow",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -2
      },
      {
       "name": "vbPRPQMedium",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -3
      },
      {
       "name": "vbPRPQHigh",
-      "kind": "constant"
+      "kind": "constant",
+      "value": -4
      },
      {
       "name": "vbPRBNUpper",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPRBNLower",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPRBNMiddle",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbPRBNManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbPRBNEnvelope",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbPRBNEnvManual",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbPRBNAuto",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbPRBNTractor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbPRBNSmallFmt",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbPRBNLargeFmt",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbPRBNLargeCapacity",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      },
      {
       "name": "vbPRBNCassette",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbPRPSLetter",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbPRPSLetterSmall",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbPRPSTabloid",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbPRPSLedger",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      },
      {
       "name": "vbPRPSLegal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5
      },
      {
       "name": "vbPRPSStatement",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6
      },
      {
       "name": "vbPRPSExecutive",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 7
      },
      {
       "name": "vbPRPSA3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8
      },
      {
       "name": "vbPRPSA4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 9
      },
      {
       "name": "vbPRPSA4Small",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 10
      },
      {
       "name": "vbPRPSA5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 11
      },
      {
       "name": "vbPRPSB4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12
      },
      {
       "name": "vbPRPSB5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13
      },
      {
       "name": "vbPRPSFolio",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 14
      },
      {
       "name": "vbPRPSQuarto",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15
      },
      {
       "name": "vbPRPS10x14",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbPRPS11x17",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 17
      },
      {
       "name": "vbPRPSNote",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 18
      },
      {
       "name": "vbPRPSEnv9",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 19
      },
      {
       "name": "vbPRPSEnv10",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 20
      },
      {
       "name": "vbPRPSEnv11",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 21
      },
      {
       "name": "vbPRPSEnv12",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 22
      },
      {
       "name": "vbPRPSEnv14",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 23
      },
      {
       "name": "vbPRPSCSheet",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 24
      },
      {
       "name": "vbPRPSDSheet",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 25
      },
      {
       "name": "vbPRPSESheet",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 26
      },
      {
       "name": "vbPRPSEnvDL",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 27
      },
      {
       "name": "vbPRPSEnvC3",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 29
      },
      {
       "name": "vbPRPSEnvC4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 30
      },
      {
       "name": "vbPRPSEnvC5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 28
      },
      {
       "name": "vbPRPSEnvC6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 31
      },
      {
       "name": "vbPRPSEnvC65",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 32
      },
      {
       "name": "vbPRPSEnvB4",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 33
      },
      {
       "name": "vbPRPSEnvB5",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 34
      },
      {
       "name": "vbPRPSEnvB6",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 35
      },
      {
       "name": "vbPRPSEnvItaly",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 36
      },
      {
       "name": "vbPRPSEnvMonarch",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 37
      },
      {
       "name": "vbPRPSEnvPersonal",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 38
      },
      {
       "name": "vbPRPSFanfoldUS",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 39
      },
      {
       "name": "vbPRPSFanfoldStdGerman",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 40
      },
      {
       "name": "vbPRPSFanfoldLglGerman",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 41
      },
      {
       "name": "vbPRPSUser",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 256
      }
     ]
    },
@@ -2516,55 +3068,68 @@
     "members": [
      {
       "name": "vbDstInvert",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5570569
      },
      {
       "name": "vbMergeCopy",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12583114
      },
      {
       "name": "vbMergePaint",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 12255782
      },
      {
       "name": "vbNotSrcCopy",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3342344
      },
      {
       "name": "vbNotSrcErase",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1114278
      },
      {
       "name": "vbSrcAnd",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 8913094
      },
      {
       "name": "vbSrcCopy",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 13369376
      },
      {
       "name": "vbSrcErase",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4457256
      },
      {
       "name": "vbSrcInvert",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 6684742
      },
      {
       "name": "vbSrcPaint",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15597702
      },
      {
       "name": "vbPatCopy",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 15728673
      },
      {
       "name": "vbPatPaint",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16452105
      },
      {
       "name": "vbPatInvert",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 5898313
      }
     ]
    },
@@ -2574,15 +3139,18 @@
     "members": [
      {
       "name": "vbUnchecked",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbChecked",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbGrayed",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -2592,15 +3160,18 @@
     "members": [
      {
       "name": "vbResBitmap",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbResIcon",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbResCursor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      }
     ]
    },
@@ -2610,11 +3181,13 @@
     "members": [
      {
       "name": "vbButtonStandard",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbButtonGraphical",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -2624,11 +3197,13 @@
     "members": [
      {
       "name": "vbListBoxStandard",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbListBoxCheckbox",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -2638,11 +3213,13 @@
     "members": [
      {
       "name": "vbNoExtender",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbExtender",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      }
     ]
    },
@@ -2652,23 +3229,28 @@
     "members": [
      {
       "name": "vbLPSmall",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbLPLarge",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbLPSmallShell",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbLPLargeShell",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbLPCustom",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 4
      }
     ]
    },
@@ -2678,19 +3260,23 @@
     "members": [
      {
       "name": "vbLPDefault",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbLPMonochrome",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbLPVGAColor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbLPColor",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      }
     ]
    },
@@ -2700,19 +3286,23 @@
     "members": [
      {
       "name": "vbHitResultOutside",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbHitResultTransparent",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbHitResultClose",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbHitResultHit",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      }
     ]
    },
@@ -2722,27 +3312,33 @@
     "members": [
      {
       "name": "vbLogAuto",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 0
      },
      {
       "name": "vbLogOff",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 1
      },
      {
       "name": "vbLogToFile",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 2
      },
      {
       "name": "vbLogToNT",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 3
      },
      {
       "name": "vbLogOverwrite",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 16
      },
      {
       "name": "vbLogThreadID",
-      "kind": "constant"
+      "kind": "constant",
+      "value": 32
      }
     ]
    },
