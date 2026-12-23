@@ -23,7 +23,16 @@ pub(super) fn lower_assign(
 ) -> Result<(), LowerErrorKind> {
     // Array element store: `a(i) = v` (target is a subscript `Call`).
     if let ExprNode::Call { func, args } = expr_arena.get(target_id) {
-        return lower_array_store(ctx, *func, *args, value_id, expr_arena, out);
+        let (func, args) = (*func, *args);
+        let store = |out: &mut Code| {
+            lower_array_store(ctx, func, args, value_id, expr_arena, out)
+        };
+        // A numeric element takes what was computed from strings, which are
+        // released after the store.
+        return match ctx.module.types.get(&target_id.0) {
+            Some(VbaType::String | VbaType::Variant | VbaType::Object) | None => store(out),
+            _ => releasing(ctx, out, store),
+        };
     }
     // `o.F = v` stores into a class member. `t.X = v` stores into the field of a
     // record, which is a variable like any other; so is `Module.name`.

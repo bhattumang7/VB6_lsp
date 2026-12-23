@@ -179,7 +179,6 @@ fn a_join_that_nothing_would_release_is_refused() {
         "n = InStr(s & t, s)",
         "n = -(s & t)",
         "n = (s + t) + 1",
-        "Select Case s & t\nEnd Select",
         "s = (s & t) + t",
         "s = (n & n)",
     ] {

@@ -35,6 +35,10 @@ const BYTES: u16 = 0x7e;
 const TEMPORARY: u16 = 4;
 /// The node of a conversion.
 const CONVERSION: u16 = 0x78;
+/// The node testing a value for being true, and the flags selecting the
+/// instruction that tests a `Variant`.
+const TRUTH_TEST: u16 = 0xe;
+const TRUTH_OF_VARIANT: u32 = 0x700;
 /// The node of `^`.
 const POWER: u16 = 0x1a;
 pub(super) const VARIANT: u16 = 15;
@@ -79,6 +83,11 @@ fn operand_type(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<Vb
         }
         _ => ctx.module.types.get(&id.0).cloned(),
     }
+}
+
+/// Whether `id` has a `Variant` value, which a comparison of `Variant`s has too.
+pub(super) fn is_variant_value(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    operand_type(ctx, id, expr_arena) == Some(VbaType::Variant)
 }
 
 fn is_variant_operator(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
@@ -264,6 +273,42 @@ pub(super) fn lower_variant_element_value(
         .ok_or(LowerErrorKind::UnsupportedNode)
 }
 
+/// The truth of the `Variant` condition `id`. A comparison other than `Like`
+/// gives a `Boolean` itself; any other value is tested for being true.
+pub(super) fn lower_variant_truth(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+    releases: &mut Releases,
+) -> Result<NodeRef, LowerErrorKind> {
+    let id = without_grouping(id, expr_arena);
+    let boolean = conversion_tag(&VbaType::Boolean).ok_or(LowerErrorKind::UnsupportedType)?;
+    if matches!(expr_arena.get(id), ExprNode::BinOp { op, .. }
+        if is_comparison_op(*op) && !matches!(op, BinOpKind::Like | BinOpKind::Is))
+    {
+        let OperatorParts { opcode, left, right } =
+            lower_operator_parts(ctx, id, expr_arena, arena, releases)?;
+        let mut node = NodeArena::node(opcode, boolean, left.0, right.0, 0, 0);
+        if ctx.compares_text() {
+            node = NodeArena::text_comparison(node);
+        }
+        return Ok(arena.alloc(node));
+    }
+    let value = if is_computed_variant(ctx, id, expr_arena) {
+        lower_computed_variant(ctx, id, expr_arena, arena, releases)?
+    } else {
+        match evaluate_operand(ctx, id, expr_arena, arena)? {
+            Operand::Ready(value) => value,
+            _ => return Err(LowerErrorKind::UnsupportedNode),
+        }
+    };
+    releases.variants.extend(value.owned);
+    let mut node = NodeArena::node(TRUTH_TEST, boolean, value.node.0, 0, 0, 0);
+    node.w[1] |= TRUTH_OF_VARIANT;
+    Ok(arena.alloc(node))
+}
+
 /// The value of `id` made into a `Variant` to be assigned, or `None` for a
 /// value of a shape handled elsewhere or not at all.
 pub(super) fn lower_string_or_variant_value(
@@ -340,6 +385,40 @@ fn lower_operator(
     arena: &mut NodeArena,
     releases: &mut Releases,
 ) -> Result<Value, LowerErrorKind> {
+    let ExprNode::BinOp { op, .. } = expr_arena.get(id) else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    let op = *op;
+    let comparison = is_comparison_op(op);
+    let OperatorParts { opcode, left, right } =
+        lower_operator_parts(ctx, id, expr_arena, arena, releases)?;
+
+    let offset = ctx.take_temp(10, true);
+    let temp = temporary(offset, arena);
+    let mut node = NodeArena::node(opcode, VARIANT, left.0, right.0, temp.0, 0);
+    if comparison && ctx.compares_text() {
+        node = NodeArena::text_comparison(node);
+    }
+    // Only sums and joins can make a string.
+    let owned = matches!(op, BinOpKind::Add | BinOpKind::Cat).then_some(offset);
+    Ok(Value { node: arena.alloc(node), owned, strings: Vec::new() })
+}
+
+/// The instruction of a `Variant` operator and its two operands.
+struct OperatorParts {
+    opcode: u16,
+    left: NodeRef,
+    right: NodeRef,
+}
+
+/// Evaluate both operands of the `Variant` operator `id`.
+fn lower_operator_parts(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+    releases: &mut Releases,
+) -> Result<OperatorParts, LowerErrorKind> {
     let ExprNode::BinOp { op, lhs, rhs } = expr_arena.get(id) else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
@@ -370,16 +449,8 @@ fn lower_operator(
     let right = as_variant(ctx, right, comparison, expr_arena, arena)?;
     releases.variants.extend(left.owned);
     releases.variants.extend(right.owned);
+    Ok(OperatorParts { opcode, left: left.node, right: right.node })
 
-    let offset = ctx.take_temp(10, true);
-    let temp = temporary(offset, arena);
-    let mut node = NodeArena::node(opcode, VARIANT, left.node.0, right.node.0, temp.0, 0);
-    if comparison && ctx.compares_text() {
-        node = NodeArena::text_comparison(node);
-    }
-    // Only sums and joins can make a string.
-    let owned = matches!(op, BinOpKind::Add | BinOpKind::Cat).then_some(offset);
-    Ok(Value { node: arena.alloc(node), owned, strings: Vec::new() })
 }
 
 fn is_numeric(ty: Option<VbaType>) -> bool {

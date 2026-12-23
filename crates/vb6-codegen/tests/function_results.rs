@@ -366,10 +366,8 @@ fn a_reference_to_a_variable_of_another_type_is_refused() {
 
 #[test]
 fn a_variant_result_that_would_be_released_elsewhere_is_refused() {
-    for body in ["If F() Then\nEnd If", "Dim n As Long\nn = CLng(F())"] {
-        let lowered = caller("Variant", body);
-        assert_eq!(lowered.result, Err(LowerErrorKind::UnsupportedType), "{body}");
-    }
+    let lowered = caller("Variant", "Dim n As Long\nn = CLng(F())");
+    assert_eq!(lowered.result, Err(LowerErrorKind::UnsupportedType));
 }
 
 /// A record result is not implemented, whether or not a class has its name.

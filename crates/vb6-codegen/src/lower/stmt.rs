@@ -1,6 +1,8 @@
 use crate::constants::Code;
 use super::*;
-use super::condition::{lower_condition, lower_negated_condition};
+use super::condition::{
+    is_kept, lower_condition, lower_negated_condition, release, releasing, string_case_values,
+};
 use super::assign::*;
 use super::decl::*;
 use super::frame;
@@ -8,7 +10,7 @@ use super::expr::*;
 use super::file_io::lower_file_io;
 use super::intrinsics::*;
 use super::variant_operators::{
-    lower_string_element_value, lower_string_or_variant_value, Transfer,
+    emit_computed_string, lower_string_element_value, lower_string_or_variant_value, Transfer,
 };
 
 
@@ -714,13 +716,13 @@ pub(super) fn lower_while(
 /// Opcode layout variants:
 ///
 ///   PreWhile:  [start:] cond BranchFalse[end] body Jump[start]
-///   PreUntil:  [start:] cond BranchTrue[end]  body Jump[start]
+///   PreUntil:  [start:] !cond BranchFalse[end] body Jump[start]
 ///   PostWhile: [start:] body cond BranchTrue[start]
-///   PostUntil: [start:] body cond BranchFalse[start]
+///   PostUntil: [start:] body !cond BranchTrue[start]
 ///   Inf:       [start:] body Jump[start]
-/// The negated comparison operator. VB6 compiles `Until cond` as `While Not cond`;
-/// for a comparison condition the negation folds into the compare opcode (e.g.
-/// `Until a > 9` emits the `<=` compare + branch-false, identical to `While a <= 9`).
+///
+/// The negated comparison operator. A comparison is negated by comparing the
+/// other way (`Until a > 9` is `While a <= 9`).
 pub(super) fn negate_comparison(op: BinOpKind) -> Option<BinOpKind> {
     Some(match op {
         BinOpKind::Eq => BinOpKind::Ne,
@@ -771,25 +773,13 @@ pub(super) fn lower_do_inner(
             let cond = cond_id.ok_or(LowerErrorKind::UnsupportedNode)?;
             let loop_start = out.len() as u16;
 
-            // VB6 compiles `Do Until cond` as `Do While Not cond`: for a
-            // comparison the negation folds into the compare opcode and the exit
-            // branch is BranchFalse (0x1c) — byte-identical to PreWhile.
-            if lower_negated_condition(ctx, cond, expr_arena, out)? {
-                let branch_false_patch = emit_branch_placeholder(out, 0x1c);
-                lower_block(ctx, body_id, expr_arena, out)?;
-                out.push(0x1e);
-                out.extend_from_slice(&loop_start.to_le_bytes());
-                patch_to_here(out, branch_false_patch);
-                return Ok(());
-            }
-
-            // Non-comparison condition: exit when the condition is true.
-            lower_condition(ctx, cond, expr_arena, out)?;
-            let branch_true_patch = emit_branch_placeholder(out, 0x1d);
+            // `Do Until cond` is `Do While Not cond`.
+            lower_negated_condition(ctx, cond, expr_arena, out)?;
+            let branch_false_patch = emit_branch_placeholder(out, 0x1c);
             lower_block(ctx, body_id, expr_arena, out)?;
             out.push(0x1e);
             out.extend_from_slice(&loop_start.to_le_bytes());
-            patch_to_here(out, branch_true_patch);
+            patch_to_here(out, branch_false_patch);
             Ok(())
         }
         DoKind::PostWhile => {
@@ -815,17 +805,9 @@ pub(super) fn lower_do_inner(
             // The condition is a statement of its own.
             ctx.temps.borrow_mut().end_statement();
 
-            // `Loop Until cond` = `Loop While Not cond`: negated comparison +
-            // BranchTrue back to start (mirrors PostWhile).
-            if lower_negated_condition(ctx, cond, expr_arena, out)? {
-                out.push(0x1d);
-                out.extend_from_slice(&loop_start.to_le_bytes());
-                return Ok(());
-            }
-
-            lower_condition(ctx, cond, expr_arena, out)?;
-            // BranchFalse back to start — "Loop Until" continues when still false
-            out.push(0x1c);
+            // `Loop Until cond` is `Loop While Not cond`.
+            lower_negated_condition(ctx, cond, expr_arena, out)?;
+            out.push(0x1d);
             out.extend_from_slice(&loop_start.to_le_bytes());
             Ok(())
         }
@@ -1034,8 +1016,13 @@ pub(super) fn emit_clause_test(
 ) -> Result<Code, LowerErrorKind> {
     let mut arena = NodeArena::new();
     let temp_load = build_frame_load_node(&mut arena, 0x74, subj_tag, lctx, temp_offset);
+    let string = vba_type_to_node_tag(&VbaType::String) == Some(subj_tag);
     // Every value of a `Case` is converted to the subject's type.
     let value = |id: NodeId, arena: &mut NodeArena| -> Result<NodeRef, LowerErrorKind> {
+        // A number made from a string that has to be kept is not implemented.
+        if is_kept(ctx, id, expr_arena) {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
         let root = lower_expr(ctx, id, expr_arena, arena)?;
         let source = ctx.module.types.get(&id.0).and_then(conversion_tag);
         match source {
@@ -1045,19 +1032,26 @@ pub(super) fn emit_clause_test(
             _ => coerce_assign_value(ctx, id, root, conv_tag, arena),
         }
     };
+    let values = |ids: &[NodeId], arena: &mut NodeArena| {
+        if string {
+            string_case_values(ctx, ids, expr_arena, arena)
+        } else {
+            ids.iter().map(|&id| value(id, arena)).collect::<Result<Vec<_>, _>>()
+        }
+    };
     match expr_arena.get(clause_id) {
         ExprNode::RangeTo { lo, hi } => {
-            let lo_r = value(*lo, &mut arena)?;
-            let hi_r = value(*hi, &mut arena)?;
+            let ends = values(&[*lo, *hi], &mut arena)?;
             let mut em = Emitter::new(&arena);
             em.emit_expr(temp_load, 2);
-            em.emit_expr(lo_r, 2);
-            em.emit_expr(hi_r, 2);
+            for end in ends {
+                em.emit_expr(end, 2);
+            }
             em.emit_range_test(subj_tag, ctx.compares_text() && matches!(subj_tag, 0xf | 0x10));
             Ok(em.into_code())
         }
         ExprNode::CaseIs { op, rhs } => {
-            let rhs_r = value(*rhs, &mut arena)?;
+            let rhs_r = values(&[*rhs], &mut arena)?[0];
             let opcode = binop_node_opcode(*op).ok_or(LowerErrorKind::UnsupportedNode)?;
             let cmp = ctx.alloc_comparison(&mut arena, opcode, 0, temp_load, rhs_r);
             let mut em = Emitter::new(&arena);
@@ -1065,7 +1059,7 @@ pub(super) fn emit_clause_test(
             Ok(em.into_code())
         }
         _ => {
-            let v = value(clause_id, &mut arena)?;
+            let v = values(&[clause_id], &mut arena)?[0];
             let eq = ctx.alloc_comparison(&mut arena, 0x26, 0, temp_load, v);
             let mut em = Emitter::new(&arena);
             em.emit_expr(eq, 2);
@@ -1092,18 +1086,11 @@ pub(super) fn lower_select(
         .ok_or(LowerErrorKind::Unresolved)?;
     let subj_tag = vba_type_to_node_tag(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let subj_frame = crate::bridge::type_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
-    let temp_offset = ctx.temps.borrow_mut().hold(subj_frame);
     let lctx = load_store_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
 
-    // Evaluate the subject once and store it to the hidden temp.
-    {
-        let mut arena = NodeArena::new();
-        let root = lower_expr(ctx, subject_id, expr_arena, &mut arena)?;
-        let mut emitter = Emitter::new(&arena);
-        let on_fpu = emitter.emit_expr(root, 2) & 1 != 0;
-        emitter.emit_store_value(Storage::Frame(temp_offset), lctx, on_fpu);
-        out.append(&emitter.into_code());
-    }
+    // Evaluate the subject once and store it to the hidden temp, which is
+    // taken after what evaluating it needs.
+    let temp_offset = store_select_subject(ctx, subject_id, subj_frame, lctx, expr_arena, out)?;
 
     let conv = conversion_tag(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let subject = SelectSubject { tag: subj_tag, conv, lctx, temp_offset };
@@ -1120,6 +1107,44 @@ pub(super) fn lower_select(
         patch_u16(out, patch, end);
     }
     Ok(())
+}
+
+/// Evaluate a `Select Case` subject into the temporary it is held in, then
+/// release the strings made on the way.
+fn store_select_subject(
+    ctx: &LowerCtx,
+    id: NodeId,
+    subj_frame: usize,
+    lctx: usize,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<i16, LowerErrorKind> {
+    let id = unparenthesized(id, expr_arena);
+    // The order of the temporaries of a class's string read here is not
+    // implemented.
+    if class_string_read(ctx, id, expr_arena).is_some() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut offset = 0;
+    releasing(ctx, out, |out| {
+        if is_kept(ctx, id, expr_arena) {
+            // A computed string is moved into the temporary.
+            release(ctx, emit_computed_string(ctx, id, expr_arena, out)?);
+            offset = ctx.temps.borrow_mut().hold(subj_frame);
+            out.push(0x31);
+            out.extend_from_slice(&offset.to_le_bytes());
+        } else {
+            let mut arena = NodeArena::new();
+            let root = lower_expr(ctx, id, expr_arena, &mut arena)?;
+            offset = ctx.temps.borrow_mut().hold(subj_frame);
+            let mut emitter = Emitter::new(&arena);
+            let on_fpu = emitter.emit_expr(root, 2) & 1 != 0;
+            emitter.emit_store_value(Storage::Frame(offset), lctx, on_fpu);
+            out.append(&emitter.into_code());
+        }
+        Ok(())
+    })?;
+    Ok(offset)
 }
 
 /// The hidden temp a `Select Case` subject is stored in, with the node tag
@@ -1191,10 +1216,17 @@ fn lower_case_clauses(
     let mut body_patches = Vec::new();
     let last = clauses.len() - 1;
     // A clause is on its `Case` line, not on the line of the `Select Case`.
+    // What a clause's test makes is released by the test, before its branch.
     let test = |clause| {
-        emit_clause_test(
-            ctx, clause, subject.tag, subject.conv, subject.lctx, subject.temp_offset, expr_arena,
-        )
+        let mut code = Code::new();
+        releasing(ctx, &mut code, |code| {
+            code.append(&emit_clause_test(
+                ctx, clause, subject.tag, subject.conv, subject.lctx, subject.temp_offset,
+                expr_arena,
+            )?);
+            Ok(())
+        })
+        .map(|()| code)
         .inspect_err(|_| {
             if ctx.error_position.get().is_none() {
                 let position = position::first_token(clause, expr_arena, &ctx.module.node_spans);

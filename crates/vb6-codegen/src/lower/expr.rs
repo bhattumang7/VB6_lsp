@@ -1238,6 +1238,15 @@ pub(super) fn build_global_load_node(
     arena.alloc(NodeArena::node(0x77, 0, packed, ctx as u32, 0, 0))
 }
 
+/// The operation of a unary operator that has one.
+pub(super) fn unary_node_opcode(op: UnOpKind) -> Option<u16> {
+    match op {
+        UnOpKind::Neg => Some(7),
+        UnOpKind::Not => Some(6),
+        UnOpKind::Pos => None,
+    }
+}
+
 /// The value of `-` or `Not` on a whole-number constant, computed now. A
 /// result that does not fit its type is left to run.
 fn fold_unary(op: UnOpKind, operand: NodeRef, tag: u16, arena: &mut NodeArena) -> Option<NodeRef> {
@@ -1473,7 +1482,7 @@ pub(super) fn lower_unop(
             if let Some(folded) = fold_unary(op, value, type_tag, arena) {
                 return Ok(folded);
             }
-            let opcode: u16 = if matches!(op, UnOpKind::Neg) { 7 } else { 6 };
+            let opcode = unary_node_opcode(op).ok_or(LowerErrorKind::UnsupportedNode)?;
             Ok(arena.alloc(NodeArena::node(opcode, type_tag, value.0, 0, 0, 0)))
         }
     }

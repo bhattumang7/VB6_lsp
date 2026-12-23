@@ -160,8 +160,3 @@ fn a_condition_that_is_not_boolean_or_integer_is_converted() {
     check("Dim i As Integer\nIf i Then\nEnd If", "6b 6a ff 1c 06 00 14");
     check("Dim f As Boolean\nIf f Then\nEnd If", "6b 6a ff 1c 06 00 14");
 }
-
-#[test]
-fn a_variant_condition_is_refused() {
-    assert_eq!(code("Dim v As Variant\nIf v Then\nEnd If"), Err(LowerErrorKind::UnsupportedType));
-}

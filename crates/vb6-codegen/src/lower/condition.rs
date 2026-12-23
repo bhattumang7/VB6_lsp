@@ -2,19 +2,25 @@
 //! computes a value.
 
 use vb6_sema::sema::VbaType;
-use vb6_syntax::frontend::ast::{ExprArena, ExprNode};
+use vb6_syntax::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, UnOpKind};
 use vb6_syntax::support::arena::NodeId;
 
 use super::coerce::conversion_tag;
 use super::assign::{class_string_read, emit_class_string_read};
 use super::decl::alloc_concat_temp;
-use super::expr::{lower_binop, lower_expr, unparenthesized};
-use super::intrinsics::emit_temp_release_list;
-use super::stmt::negate_comparison;
-use super::variant_operators::{
-    emit_computed_string, is_computed_string, is_constant_join, string_bytes,
+use super::expr::{
+    lower_binop, lower_expr, lower_lit, unary_node_opcode, unparenthesized, whole_constant,
 };
-use super::{coerce_assign_value, LowerCtx, LowerErrorKind};
+use super::intrinsics::emit_temp_release_list;
+use super::stmt::{lower_converted, negate_comparison};
+use super::variant_operators::{
+    emit_computed_string, is_computed_string, is_constant_join, is_variant_value,
+    lower_variant_truth,
+    string_bytes, Releases,
+};
+use super::{
+    binop_node_opcode, coerce_assign_value, vba_type_to_node_tag, LowerCtx, LowerErrorKind,
+};
 use crate::constants::Code;
 use crate::emit::Emitter;
 use crate::node::{NodeArena, NodeRef};
@@ -28,50 +34,118 @@ pub(super) fn lower_condition(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
-    let convert_to = match ctx.module.types.get(&id.0) {
-        // A `Variant` or an object is made a condition in temporaries, or
-        // through its default member.
-        Some(VbaType::Variant | VbaType::Object) => return Err(LowerErrorKind::UnsupportedType),
-        Some(VbaType::Boolean | VbaType::Integer) | None => None,
-        Some(_) => Some(conversion_tag(&VbaType::Boolean).ok_or(LowerErrorKind::UnsupportedType)?),
-    };
+    if is_variant_value(ctx, id, expr_arena) {
+        return variant_condition(ctx, id, expr_arena, false, out);
+    }
     releasing(ctx, out, |out| {
         let mut arena = NodeArena::new();
-        let mut root = lower_expr(ctx, id, expr_arena, &mut arena)?;
-        if let Some(tag) = convert_to {
-            root = coerce_assign_value(ctx, id, root, tag, &mut arena)?;
-        }
-        let mut emitter = Emitter::new(&arena);
-        emitter.emit_expr(root, 1);
-        out.append(&emitter.into_code());
+        let root = condition_value(ctx, id, expr_arena, &mut arena)?;
+        emit_value(&arena, root, out);
         Ok(())
     })
 }
 
-/// Push the opposite of a condition that is a comparison, made by comparing
-/// the other way. Returns `false`, pushing nothing, for any other condition.
+/// Push the opposite of a condition, as `Until` tests it. A comparison is made
+/// the other way round; any other `Boolean` is inverted with `Not`, and an
+/// `Integer` is compared with zero.
 pub(super) fn lower_negated_condition(
     ctx: &LowerCtx,
     id: NodeId,
     expr_arena: &ExprArena,
     out: &mut Code,
-) -> Result<bool, LowerErrorKind> {
-    let ExprNode::BinOp { op, lhs, rhs } = expr_arena.get(id) else {
-        return Ok(false);
-    };
-    let Some(negated) = negate_comparison(*op) else {
-        return Ok(false);
-    };
-    let (lhs, rhs) = (*lhs, *rhs);
+) -> Result<(), LowerErrorKind> {
+    if is_variant_value(ctx, id, expr_arena) {
+        return variant_condition(ctx, id, expr_arena, true, out);
+    }
     releasing(ctx, out, |out| {
         let mut arena = NodeArena::new();
-        let root = lower_binop(ctx, negated, lhs, rhs, expr_arena, &mut arena)?;
-        let mut emitter = Emitter::new(&arena);
-        emitter.emit_expr(root, 1);
-        out.append(&emitter.into_code());
+        let root = negated_value(ctx, id, expr_arena, &mut arena)?;
+        emit_value(&arena, root, out);
         Ok(())
-    })?;
-    Ok(true)
+    })
+}
+
+/// Push the truth of a `Variant` condition, inverted for `Until`, and release
+/// what was made for it.
+fn variant_condition(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    negated: bool,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    let mut arena = NodeArena::new();
+    let mut releases = Releases::default();
+    let mut root = lower_variant_truth(ctx, id, expr_arena, &mut arena, &mut releases)?;
+    if negated {
+        root = inverted(root, &mut arena)?;
+    }
+    emit_value(&arena, root, out);
+    releases.emit(out);
+    Ok(())
+}
+
+/// `Not` of a `Boolean`.
+fn inverted(value: NodeRef, arena: &mut NodeArena) -> Result<NodeRef, LowerErrorKind> {
+    let boolean = vba_type_to_node_tag(&VbaType::Boolean).ok_or(LowerErrorKind::UnsupportedType)?;
+    let not = unary_node_opcode(UnOpKind::Not).ok_or(LowerErrorKind::UnsupportedNode)?;
+    Ok(arena.alloc(NodeArena::node(not, boolean, value.0, 0, 0, 0)))
+}
+
+fn emit_value(arena: &NodeArena, root: NodeRef, out: &mut Code) {
+    let mut emitter = Emitter::new(arena);
+    emitter.emit_expr(root, 1);
+    out.append(&emitter.into_code());
+}
+
+/// The value a condition is tested by.
+fn condition_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<NodeRef, LowerErrorKind> {
+    let convert_to = match ctx.module.types.get(&id.0) {
+        // An object is made a condition through its default member; a
+        // `Variant` is handled apart.
+        Some(VbaType::Variant | VbaType::Object) => return Err(LowerErrorKind::UnsupportedType),
+        Some(VbaType::Boolean | VbaType::Integer) | None => None,
+        Some(_) => Some(conversion_tag(&VbaType::Boolean).ok_or(LowerErrorKind::UnsupportedType)?),
+    };
+    let root = lower_expr(ctx, id, expr_arena, arena)?;
+    match convert_to {
+        Some(tag) => coerce_assign_value(ctx, id, root, tag, arena),
+        None => Ok(root),
+    }
+}
+
+/// The value a condition is tested by, inverted.
+fn negated_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<NodeRef, LowerErrorKind> {
+    let inner = unparenthesized(id, expr_arena);
+    if let ExprNode::BinOp { op, lhs, rhs } = expr_arena.get(inner) {
+        let boolean = ctx.module.types.get(&inner.0) == Some(&VbaType::Boolean);
+        if let Some(negated) = negate_comparison(*op).filter(|_| boolean) {
+            let root = lower_binop(ctx, negated, *lhs, *rhs, expr_arena, arena)?;
+            // A comparison of constants is a constant, which is inverted as
+            // any other value is.
+            if whole_constant(arena, root).is_none() {
+                return Ok(root);
+            }
+        }
+    }
+    let root = condition_value(ctx, id, expr_arena, arena)?;
+    // The type of the condition was found above, so it is known here.
+    if ctx.module.types.get(&id.0) == Some(&VbaType::Integer) {
+        let zero = lower_lit(&AstLit::Int(0), arena)?;
+        let equals = binop_node_opcode(BinOpKind::Eq).ok_or(LowerErrorKind::UnsupportedNode)?;
+        return Ok(ctx.alloc_comparison(arena, equals, 0, root, zero));
+    }
+    inverted(root, arena)
 }
 
 /// Run `lower` for a statement or a condition, then release the strings it
@@ -107,9 +181,79 @@ enum StringOperand {
 
 /// Whether the string `id` has to be kept in a temporary and released by the
 /// statement using it.
-fn is_kept(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+pub(super) fn is_kept(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     let made = is_computed_string(ctx, id, expr_arena) && !is_constant_join(ctx, id, expr_arena);
     made || class_string_read(ctx, id, expr_arena).is_some()
+}
+
+/// How a value of a `Case` clause of a `String` subject gets its string.
+enum CaseValue {
+    Plain(NodeRef),
+    Made(Code),
+    Read((NodeId, NodeId)),
+}
+
+/// The values of one `Case` clause, in source order, where the subject is a
+/// `String`. A value that is computed, converted from another type or read
+/// from a class instance is kept in a temporary. What the parts of the values
+/// need is taken in source order; the temporaries keeping the values are
+/// taken and released from the last value to the first.
+pub(super) fn string_case_values(
+    ctx: &LowerCtx,
+    ids: &[NodeId],
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<Vec<NodeRef>, LowerErrorKind> {
+    let mut values = Vec::with_capacity(ids.len());
+    for &id in ids {
+        let id = unparenthesized(id, expr_arena);
+        let mut code = Code::new();
+        values.push(if let Some(read) = class_string_read(ctx, id, expr_arena) {
+            CaseValue::Read(read)
+        } else if is_kept(ctx, id, expr_arena) {
+            release(ctx, emit_computed_string(ctx, id, expr_arena, &mut code)?);
+            CaseValue::Made(code)
+        } else {
+            match ctx.module.types.get(&id.0) {
+                Some(VbaType::String) => CaseValue::Plain(lower_expr(ctx, id, expr_arena, arena)?),
+                Some(VbaType::Variant | VbaType::Object) | None => {
+                    return Err(LowerErrorKind::UnsupportedType)
+                }
+                // Another type's value, a constant's too, is converted when run.
+                Some(_) => {
+                    let tag = vba_type_to_node_tag(&VbaType::String)
+                        .ok_or(LowerErrorKind::UnsupportedType)?;
+                    let (value, _) = lower_converted(ctx, id, expr_arena, Some(tag), 2)?;
+                    CaseValue::Made(value)
+                }
+            }
+        });
+    }
+    let mut nodes = Vec::with_capacity(values.len());
+    for value in values.into_iter().rev() {
+        nodes.push(match value {
+            CaseValue::Plain(node) => node,
+            CaseValue::Made(mut code) => {
+                release(ctx, vec![alloc_concat_temp(ctx, &mut code)]);
+                string_bytes(&code, arena)
+            }
+            CaseValue::Read(read) => {
+                let mut code = Code::new();
+                let temp = emit_class_string_read(ctx, read, &mut code)?;
+                release(ctx, vec![temp]);
+                string_bytes(&code, arena)
+            }
+        });
+    }
+    nodes.reverse();
+    Ok(nodes)
+}
+
+/// List temporaries for release by the statement, where it releases any.
+pub(super) fn release(ctx: &LowerCtx, temps: Vec<i16>) {
+    if let Some(releases) = ctx.statement_releases.borrow_mut().as_mut() {
+        releases.extend(temps);
+    }
 }
 
 /// The string operands of an operator, where one of them is a string that has
@@ -131,11 +275,6 @@ pub(super) fn kept_string_operands<const N: usize>(
     {
         return Ok(None);
     }
-    let release = |temps: Vec<i16>| {
-        if let Some(releases) = ctx.statement_releases.borrow_mut().as_mut() {
-            releases.extend(temps);
-        }
-    };
     let mut operands = Vec::with_capacity(N);
     for id in ids {
         let mut code = Code::new();
@@ -143,7 +282,7 @@ pub(super) fn kept_string_operands<const N: usize>(
             let temp = emit_class_string_read(ctx, read, &mut code)?;
             StringOperand::Read(code, temp)
         } else if is_kept(ctx, id, expr_arena) {
-            release(emit_computed_string(ctx, id, expr_arena, &mut code)?);
+            release(ctx, emit_computed_string(ctx, id, expr_arena, &mut code)?);
             StringOperand::Made(code)
         } else {
             StringOperand::Plain(lower_expr(ctx, id, expr_arena, arena)?)
@@ -154,11 +293,11 @@ pub(super) fn kept_string_operands<const N: usize>(
         .map(|operand| match operand {
             StringOperand::Plain(node) => node,
             StringOperand::Made(mut code) => {
-                release(vec![alloc_concat_temp(ctx, &mut code)]);
+                release(ctx, vec![alloc_concat_temp(ctx, &mut code)]);
                 string_bytes(&code, arena)
             }
             StringOperand::Read(code, temp) => {
-                release(vec![temp]);
+                release(ctx, vec![temp]);
                 string_bytes(&code, arena)
             }
         })
