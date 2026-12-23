@@ -120,43 +120,165 @@ fn an_enumeration_of_a_library_has_only_its_constants() {
     }
 }
 
-/// A library constant used by a statement is not compiled yet, wherever it stands.
+/// A module with `statement` in its startup procedure, after its own declarations `own`.
+fn using(own: &str, statement: &str) -> String {
+    format!(
+        "Declare Sub Api Lib \"k\" (ByVal p As String)\n{own}\
+         Dim n As Long\nDim s As String\nDim a(3) As Long\n\n\
+         Sub S1(p As Long)\nEnd Sub\nSub S2(ByVal p As String)\nEnd Sub\n\
+         Sub Main()\n    {statement}\nEnd Sub\n"
+    )
+}
+
+/// Constants of the module's own with the types and values of the library's.
+const OWN: &str = "Const cRed As Long = &HFF&\nConst cInfo As Long = 64\nConst cOk As Long = 0\n\
+                   Const cCrLf As String = vbCrLf\n";
+
+/// Each constant gives the code and constant table that a constant of the module's own gives.
 #[test]
-fn a_library_constant_in_a_procedure_is_refused() {
-    let statements = [
-        "n = vbRed",
-        "n = VBA.vbInformation",
-        "n = ColorConstants.vbRed",
-        "n = -vbRed",
-        "n = (vbRed)",
-        "n = n + vbRed",
-        "s = vbCrLf",
-        "s = VBA.vbCrLf",
-        "s = vbNullString",
-        "s = s & vbCrLf",
-        "S1 vbRed",
-        "S1 (vbRed)",
-        "S2 vbCrLf",
-        "Api vbNullString",
-        "Api VBA.vbNullString",
-        "If n = vbRed Then n = 1",
-        "If s = vbNullString Then n = 1",
-        "For n = 0 To vbRed\nNext",
-        "Select Case n\nCase vbRed\nEnd Select",
-        "a(vbOKOnly) = 1",
-        "n = Len(vbCrLf)",
-    ];
-    for statement in statements {
-        let text = format!(
-            "Declare Sub Api Lib \"k\" (ByVal p As String)\n\
-             Dim n As Long\nDim s As String\nDim a(3) As Long\n\n\
-             Sub S1(p As Long)\nEnd Sub\nSub S2(ByVal p As String)\nEnd Sub\n\
-             Sub Main()\n    {statement}\nEnd Sub\n"
-        );
+fn a_library_constant_in_a_procedure_compiles_as_a_constant_of_the_modules_own() {
+    for (named, own) in [
+        ("n = vbRed", "n = cRed"),
+        ("n = vbInformation", "n = cInfo"),
+        ("n = -vbRed", "n = -cRed"),
+        ("n = (vbRed)", "n = (cRed)"),
+        ("n = n + vbRed", "n = n + cRed"),
+        ("s = vbCrLf", "s = cCrLf"),
+        ("s = s & vbCrLf", "s = s & cCrLf"),
+        ("S1 vbRed", "S1 cRed"),
+        ("S1 (vbRed)", "S1 (cRed)"),
+        ("S1 vbCrLf", "S1 cCrLf"),
+        ("S2 vbCrLf", "S2 cCrLf"),
+        ("Api vbCrLf", "Api cCrLf"),
+        ("If n = vbRed Then n = 1", "If n = cRed Then n = 1"),
+        ("For n = 0 To vbRed\nNext", "For n = 0 To cRed\nNext"),
+        ("Select Case n\nCase vbRed\nEnd Select", "Select Case n\nCase cRed\nEnd Select"),
+        ("n = a(vbOKOnly)", "n = a(cOk)"),
+        ("n = Len(vbCrLf)", "n = Len(cCrLf)"),
+    ] {
+        assert_eq!(object_of(&[&using(OWN, named)]), object_of(&[&using(OWN, own)]), "{named}");
+        // The module's own declarations add nothing to the object file.
+        assert_eq!(object_of(&[&using("", named)]), object_of(&[&using(OWN, named)]), "{named}");
+    }
+}
+
+/// The code section of the program that runs `statement`, and its relocations.
+fn code_of(statement: &str) -> (Vec<u8>, Vec<(u32, String)>) {
+    let object = read(&object_of(&[&using("", statement)]));
+    let text = object.section(".text");
+    let relocations = relocations(text).into_iter().map(|(at, to)| (at, to.to_owned())).collect();
+    (text.data.clone(), relocations)
+}
+
+fn occurrences(data: &[u8], part: &[u8]) -> usize {
+    data.windows(part.len()).filter(|window| *window == part).count()
+}
+
+/// The places of the string literals that are pointed to, with their records.
+fn literals(data: &[u8], relocations: &[(u32, String)], characters: &[u8]) -> Vec<u32> {
+    relocations
+        .iter()
+        .filter(|(_, to)| {
+            let at = to.strip_prefix(".text+0x").and_then(|at| usize::from_str_radix(at, 16).ok());
+            at.and_then(|at| at.checked_sub(4)).is_some_and(|at| data[at..].starts_with(characters))
+        })
+        .map(|(at, _)| *at)
+        .collect()
+}
+
+#[test]
+fn a_library_constant_is_a_literal_or_an_entry_of_the_constant_table() {
+    let (_, empty) = code_of("");
+    for (statement, code) in [
+        ("n = vbRed", "f5 ff 00 00 00 99 08 00 00 00 14"),
+        ("n = vbInformation", "f5 40 00 00 00 99 08 00 00 00 14"),
+    ] {
+        let (data, relocations) = code_of(statement);
+        assert_eq!(occurrences(&data, &hex(code)), 1, "{statement}");
+        assert_eq!(relocations.len(), empty.len(), "{statement}");
+    }
+    // The string is the first entry of the table, holding its length in bytes, its characters
+    // and a terminator.
+    let (data, relocations) = code_of("s = vbCrLf");
+    assert_eq!(occurrences(&data, &hex("1b 00 00 54 08 00 04 00 14")), 1);
+    assert_eq!(relocations.len(), empty.len() + 1);
+    let record = hex("04 00 00 00 0d 00 0a 00 00 00 00 00");
+    assert_eq!(literals(&data, &relocations, &record), [0x58]);
+}
+
+/// No string at all is a zero in the code, with nothing in the constant table for it.
+#[test]
+fn no_string_in_a_procedure_adds_no_constant() {
+    let (_, empty) = code_of("");
+    // A call has one entry in the table, for the procedure it calls.
+    for (statement, code, entries) in [
+        ("s = vbNullString", "f5 00 00 00 00 54 08 00 04 00 14", 0),
+        (
+            "If s = vbNullString Then n = 1",
+            "94 08 00 04 00 f5 00 00 00 00 fb 3c 1c 19 00 f5 01 00 00 00 99 08 00 00 00 14",
+            0,
+        ),
+        ("Api vbNullString", "f5 00 00 00 00 0a 00 00 04 00 3c 14", 1),
+        ("S2 vbNullString", "f5 00 00 00 00 0a 00 00 04 00 14", 1),
+    ] {
+        let (data, relocations) = code_of(statement);
+        assert_eq!(occurrences(&data, &hex(code)), 1, "{statement}");
+        assert_eq!(relocations.len(), empty.len() + entries, "{statement}");
+    }
+}
+
+/// The statements still refused, each with the source text the refusal points at.
+#[test]
+fn a_statement_with_a_library_constant_that_is_not_compiled_is_refused() {
+    for (statement, refused) in [
+        // A qualified name of a library constant.
+        ("n = VBA.vbInformation", "vbInformation"),
+        ("n = Constants.vbObjectError", "vbObjectError"),
+        ("n = VbMsgBoxStyle.vbInformation", "vbInformation"),
+        ("n = ColorConstants.vbRed", "vbRed"),
+        ("n = VBRUN.vbRed", "vbRed"),
+        ("n = VBRUN.ColorConstants.vbRed", "vbRed"),
+        ("s = VBA.vbCrLf", "vbCrLf"),
+        ("s = Constants.vbCrLf", "vbCrLf"),
+        ("s = VBA.vbNullString", "vbNullString"),
+        ("Api VBA.vbNullString", "Api VBA.vbNullString"),
+        // No string at all used as something other than a `String`.
+        ("n = vbNullString", "vbNullString"),
+        ("Dim v As Variant: v = vbNullString", "vbNullString"),
+        ("n = Len(vbNullString)", "vbNullString"),
+        // An element of the array assigned at a constant index.
+        ("a(vbOKOnly) = 1", "a(vbOKOnly) = 1"),
+    ] {
+        let text = using("", statement);
         match compile_modules(&[&text], &[]) {
-            Err(CompileError::Lower { module, .. }) => assert_eq!(module, "Module1", "{statement}"),
+            Err(CompileError::Lower { module, error }) => {
+                let span = error.span.expect(statement);
+                let at = span.start as usize..(span.start + span.len) as usize;
+                assert_eq!(
+                    (module.as_str(), format!("{:?}", error.kind), &text[at]),
+                    ("Module1", "UnsupportedNode".to_owned(), refused),
+                    "{statement}"
+                );
+            }
             other => panic!("{statement}: {:?}", other.map(|object| object.len())),
         }
+    }
+}
+
+#[test]
+fn a_constant_of_another_module_in_a_procedure_compiles_as_its_value() {
+    let constants = "Public Const A As Long = 7\nPublic Const T As String = \"XY\"\n\
+                     Public Enum E\n    one = 8\n    two\nEnd Enum\n";
+    let caller = |statement: &str| format!("Dim n As Long\nDim s As String\nSub Main()\n    {statement}\nEnd Sub\n");
+    for (named, written) in [
+        ("n = A", "n = 7&"),
+        ("n = Module1.A", "n = 7&"),
+        ("n = E.two", "n = 9&"),
+        ("n = one", "n = 8&"),
+        ("s = T", "s = \"XY\""),
+    ] {
+        let made = object_of(&[constants, &caller(named)]);
+        assert_eq!(made, object_of(&[constants, &caller(written)]), "{named}");
     }
 }
 

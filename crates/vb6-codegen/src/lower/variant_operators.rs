@@ -676,7 +676,7 @@ pub(super) fn variant_address(
 }
 
 pub(super) fn is_constant_name(ctx: &LowerCtx, id: NodeId) -> bool {
-    ctx.module.resolutions.get(&id.0).is_some_and(|r| ctx.is_constant(r))
+    ctx.is_constant_node(id)
 }
 
 /// A constant or a variable: taken as it stands, with nothing made on the way.

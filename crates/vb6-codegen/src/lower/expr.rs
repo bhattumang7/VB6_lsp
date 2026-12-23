@@ -1,5 +1,5 @@
 use crate::constants::{Code, Constant};
-use vb6_sema::sema::{operator_types, unary_type};
+use vb6_sema::sema::{operator_types, unary_type, ConstantValue};
 
 use super::project::{named_type, NamedType};
 use super::assign::{variable_slot, Slot};
@@ -64,6 +64,18 @@ fn lower_expr_node(
     if let Some(value) = ctx.enum_value(node_id, qualifier) {
         return lower_lit(&AstLit::Long(value?), arena);
     }
+    // A constant of another module or of a referenced library.
+    if let Some(constant) = ctx.module.outside_constants.get(&node_id.0) {
+        // TODO(not implemented): a name whose type as an operand is not the
+        // constant's, which would be converted from the wrong type.
+        if ctx.module.types.get(&node_id.0) != Some(&constant.vba_type) {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        return match &constant.value {
+            ConstantValue::Literal(literal) => typed_constant(literal, &constant.vba_type, arena),
+            ConstantValue::NoString => Ok(alloc_null_string(arena)),
+        };
+    }
     match expr_arena.get(node_id) {
         ExprNode::Literal { lit } => {
             // A string literal pushes its constant-table entry (synthetic node
@@ -123,6 +135,16 @@ fn lower_expr_node(
 fn alloc_string_literal(s: &str, arena: &mut NodeArena) -> NodeRef {
     let id = arena.alloc_constant(Constant::Str(s.to_string()));
     arena.alloc(NodeArena::node(0x79, 0x10, id, 0, 0, 0))
+}
+
+/// The node flag of a string constant that is no string at all.
+const NO_STRING: u32 = 0x8000;
+
+/// Allocate the push node of no string at all, which is not the empty text.
+fn alloc_null_string(arena: &mut NodeArena) -> NodeRef {
+    let mut node = NodeArena::node(4, 0x10, 0, 0, 0, 0);
+    node.w[1] = NO_STRING;
+    arena.alloc(node)
 }
 
 /// The constant-table entry of the runtime function a call names.
@@ -1462,7 +1484,7 @@ fn require_string_receiver(
         ctx.module.types.get(&id.0) == Some(&VbaType::String)
             && (matches!(expr_arena.get(id), ExprNode::Literal { .. })
                 || ctx.is_variable_name(expr_arena, id)
-                || ctx.module.resolutions.get(&id.0).is_some_and(|r| ctx.is_constant(r)))
+                || ctx.is_constant_node(id))
     };
     if ctx.string_receiver.get() == Some(join) && operands.into_iter().all(plain) {
         Ok(())

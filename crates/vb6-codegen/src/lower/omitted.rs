@@ -103,6 +103,10 @@ fn default_argument(
         // expression of another module cannot be read here.
         VbaType::Variant if own => {
             let written = written_default(ctx, param, expr_arena)?;
+            // TODO(not implemented): no string at all held in a `Variant`.
+            if ctx.is_null_string(written) {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
             // An operation is passed as its value, which is not the code the
             // operation itself compiles to.
             if written_type(ctx, written, expr_arena).as_ref() != Some(source) {

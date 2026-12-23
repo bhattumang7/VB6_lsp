@@ -185,7 +185,7 @@ pub(super) fn fixed_length(ctx: &LowerCtx, node: NodeId) -> Option<u16> {
 fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) -> Result<&'a VbaType, LowerErrorKind> {
     // Only a plain name is supported: an array element or a member needs its own
     // address computation, and any other expression a temporary copy.
-    if ctx.module.resolutions.get(&node.0).is_some_and(|r| ctx.is_constant(r)) {
+    if ctx.is_constant_node(node) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     if !ctx.is_variable_name(expr_arena, node) {

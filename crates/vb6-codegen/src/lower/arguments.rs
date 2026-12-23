@@ -99,6 +99,9 @@ pub(super) fn start_call_arg<'a>(
     if marked && by_val {
         ctx.accept_by_val(arg);
     }
+    if *ty == VbaType::String {
+        ctx.accept_null_string(inner);
+    }
     if bracketed && is_object(ctx, inner) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
@@ -300,6 +303,13 @@ pub(super) fn start_declared_string<'a>(
     // TODO(not implemented): fixed-length strings.
     if fixed_length(ctx, inner).is_some() {
         return Err(LowerErrorKind::UnsupportedNode);
+    }
+    // No string at all is passed as it is: there are no characters to copy.
+    if by_val && ctx.is_null_string(inner) {
+        ctx.accept_null_string(inner);
+        let source =
+            start_byval_arg(ctx, inner, &VbaType::String, false, bracketed, expr_arena)?;
+        return Ok(Box::new(move || Ok(DeclaredString { push: source()?, copy_back: None })));
     }
     let element = is_array_element(ctx, inner, expr_arena);
     let copied_back = !bracketed

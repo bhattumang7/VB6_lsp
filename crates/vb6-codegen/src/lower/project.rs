@@ -2,7 +2,8 @@
 //! of another standard module of the project.
 
 use super::*;
-use vb6_sema::sema::{BoundTypeDecl, ExternalDecl};
+use super::expr::unparenthesized;
+use vb6_sema::sema::{BoundTypeDecl, ConstantValue, ExternalDecl};
 
 /// Where a module variable lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,10 +163,66 @@ impl<'m> LowerCtx<'m> {
         }
     }
 
+    /// True when the expression is a name that stands for a constant, declared
+    /// here or elsewhere.
+    pub(super) fn is_constant_node(&self, node: NodeId) -> bool {
+        self.module.outside_constants.contains_key(&node.0)
+            || self.module.resolutions.get(&node.0).is_some_and(|r| self.is_constant(r))
+    }
+
+    /// True when the expression names the constant that is no string at all.
+    pub(super) fn is_null_string(&self, node: NodeId) -> bool {
+        self.module
+            .outside_constants
+            .get(&node.0)
+            .is_some_and(|c| c.value == ConstantValue::NoString)
+    }
+
+    /// Note that a call has taken the argument `node` as a `String`.
+    pub(super) fn accept_null_string(&self, node: NodeId) {
+        if self.is_null_string(node) {
+            self.accepted_null_strings.borrow_mut().insert(node);
+        }
+    }
+
+    /// The first use under `root`, in source order, of no string at all as
+    /// something other than a `String`, or in a place where that is not
+    /// implemented. It is implemented as the value assigned to a `String`, as
+    /// an operand joined or compared with a `String`, and as the argument of a
+    /// `String` parameter.
+    pub(super) fn unaccepted_null_string(
+        &self,
+        root: NodeId,
+        expr_arena: &ExprArena,
+    ) -> Option<NodeId> {
+        let string = |id: &NodeId| self.module.types.get(&id.0) == Some(&VbaType::String);
+        let mut stack = vec![root];
+        while let Some(id) = stack.pop() {
+            let accept = |operand: NodeId| {
+                self.accept_null_string(unparenthesized(operand, expr_arena));
+            };
+            match expr_arena.get(id) {
+                ExprNode::Assign { target, value } if string(target) => accept(*value),
+                ExprNode::BinOp { lhs, rhs, .. } if string(lhs) && string(rhs) => {
+                    accept(*lhs);
+                    accept(*rhs);
+                }
+                _ => {}
+            }
+            if self.is_null_string(id) && !self.accepted_null_strings.borrow().contains(&id) {
+                return Some(id);
+            }
+            let first_child = stack.len();
+            expr_arena.get(id).for_each_child(&mut |child| stack.push(child));
+            stack[first_child..].reverse();
+        }
+        None
+    }
+
     /// True when the expression is a variable written as a name, alone or
     /// qualified by its module or project.
     pub(super) fn is_variable_name(&self, expr_arena: &ExprArena, node: NodeId) -> bool {
-        if self.module.resolutions.get(&node.0).is_some_and(|r| self.is_constant(r)) {
+        if self.is_constant_node(node) {
             return false;
         }
         match expr_arena.get(node) {

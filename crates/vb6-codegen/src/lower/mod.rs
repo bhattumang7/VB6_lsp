@@ -549,6 +549,7 @@ fn lower_body<'m>(
         released_strings: RefCell::new(None),
         statement_releases: RefCell::new(None),
         accepted_by_val: RefCell::new(HashSet::new()),
+        accepted_null_strings: RefCell::new(HashSet::new()),
         error_position: Cell::new(None),
         statement_position: Cell::new(None),
     };
@@ -573,6 +574,9 @@ fn lower_body<'m>(
         .map_err(|kind| ctx.locate(kind))?;
     // A `ByVal` at an argument that no call took into account would be lost.
     if let Some(id) = ctx.unaccepted_by_val(NodeId(proc.body), expr_arena) {
+        return Err(LowerErrorKind::UnsupportedNode.at(module.node_spans.get(id)));
+    }
+    if let Some(id) = ctx.unaccepted_null_string(NodeId(proc.body), expr_arena) {
         return Err(LowerErrorKind::UnsupportedNode.at(module.node_spans.get(id)));
     }
     // …and closes with a trailer marker (delta 0).
@@ -944,6 +948,8 @@ struct LowerCtx<'m> {
     statement_releases: RefCell<Option<Releases>>,
     /// The arguments written with `ByVal` that a call has passed accordingly.
     accepted_by_val: RefCell<HashSet<NodeId>>,
+    /// The uses of no string at all that are implemented where they stand.
+    accepted_null_strings: RefCell<HashSet<NodeId>>,
 }
 
 impl<'m> LowerCtx<'m> {
