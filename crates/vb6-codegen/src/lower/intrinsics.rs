@@ -40,6 +40,39 @@ pub(super) fn lower_call_with(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<Option<i16>, LowerErrorKind> {
+    lower_project_call(ctx, callee_id, args_id, is_value, force_value, false, expr_arena, out)
+}
+
+/// The value of a call of one of the class's own `Function`s whose result is
+/// not a `Variant`: the call, then the read of the temporary it wrote. `false`,
+/// with nothing emitted, for any other call.
+pub(super) fn lower_own_function_value(
+    ctx: &LowerCtx,
+    callee_id: NodeId,
+    args_id: NodeId,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<bool, LowerErrorKind> {
+    if class::own_function_result(ctx, callee_id).is_none_or(|ty| *ty == VbaType::Variant) {
+        return Ok(false);
+    }
+    lower_project_call(ctx, callee_id, args_id, true, false, true, expr_arena, out)?;
+    Ok(true)
+}
+
+/// [`lower_call_with`]; `reads_own` is set by a caller that takes the value of
+/// an own `Function` from its temporary.
+#[allow(clippy::too_many_arguments)]
+fn lower_project_call(
+    ctx: &LowerCtx,
+    callee_id: NodeId,
+    args_id: NodeId,
+    is_value: bool,
+    force_value: bool,
+    reads_own: bool,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<Option<i16>, LowerErrorKind> {
     let (proc, callee) = ctx
         .module
         .resolutions
@@ -64,11 +97,22 @@ pub(super) fn lower_call_with(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     let result = ResultKind::of(ctx.module, proc)?;
-    // Of a class's own procedures, only a call of a `Sub` is implemented.
-    if ctx.class.is_some()
-        && matches!(callee, Constant::Procedure(_))
-        && proc.kind != ProcKind::Sub
+    // Of a class's own procedures, calls of a `Sub` and of a `Function` or
+    // `Property Get` are implemented. A property read is never discarded.
+    let own = ctx.class.is_some() && matches!(callee, Constant::Procedure(_));
+    if own
+        && !match proc.kind {
+            ProcKind::Sub | ProcKind::Function => true,
+            ProcKind::PropGet => is_value,
+            ProcKind::PropLet | ProcKind::PropSet => false,
+        }
     {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    // An own `Function` or `Property Get` writes any result through a pointer.
+    // A value that is not a `Variant` is read only where the caller asks for it.
+    let own_function = own && matches!(proc.kind, ProcKind::Function | ProcKind::PropGet);
+    if own_function && is_value && !reads_own && result != Some(ResultKind::Variant) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     // A discarded string, object or array has to be released, which is not
@@ -97,12 +141,24 @@ pub(super) fn lower_call_with(
         arg_bytes += size;
         pushes.push(buf);
     }
+    // The temporary is taken after whatever the arguments needed.
+    let result_temp = match result {
+        Some(kind) if own_function || kind.by_reference() => {
+            let type_ctx = crate::bridge::type_ctx(&proc.ret_type)
+                .ok_or(LowerErrorKind::UnsupportedType)?;
+            Some(ctx.take_temp(type_ctx, true))
+        }
+        _ => None,
+    };
+    // An own procedure takes the pointer to its result as its last parameter,
+    // so it is pushed first; a module's procedure takes it as its first.
+    if let Some(temp) = result_temp.filter(|_| own_function) {
+        Slot::Frame(temp).emit_address(ctx, out);
+    }
     for buf in pushes.iter().rev() {
         out.append(buf);
     }
-    // Taken after whatever the arguments needed.
-    let result_temp = result.filter(|kind| kind.by_reference()).map(|_| ctx.take_temp(10, true));
-    if let Some(temp) = result_temp {
+    if let Some(temp) = result_temp.filter(|_| !own_function) {
         Slot::Frame(temp).emit_address(ctx, out);
         arg_bytes += 4;
     }
@@ -111,11 +167,19 @@ pub(super) fn lower_call_with(
         .filter(|_| is_value)
         .map_or(&[0x0a][..], ResultKind::call_opcode);
     emit_call_op(ctx, opcode, callee, arg_bytes, out)?;
-    if let (false, Some(temp)) = (is_value, result_temp) {
-        emit_variant_temp_free(out, &[temp]);
-        return Ok(None);
+    match result_temp {
+        Some(temp) if result == Some(ResultKind::Variant) && !is_value => {
+            emit_variant_temp_free(out, &[temp]);
+            Ok(None)
+        }
+        Some(temp) if result != Some(ResultKind::Variant) => {
+            if is_value {
+                class::emit_result_read(&proc.ret_type, temp, out)?;
+            }
+            Ok(None)
+        }
+        _ => Ok(result_temp),
     }
-    Ok(result_temp)
 }
 
 /// The argument node ids of an `ArgList` node (empty for any other node).
@@ -508,6 +572,12 @@ fn validate_class_call_args(
     // something this function can add on its own). Reject any arg-count
     // mismatch rather than guess a short/padded argument list.
     if args.len() != params.len() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    // The result of an own `Function` passed `ByRef` is not implemented.
+    if args.iter().zip(params).any(|(&arg, &(_, by_val))| {
+        !by_val && class::is_own_value_call(ctx, unparenthesized(arg, expr_arena), expr_arena)
+    }) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     if params.iter().any(|(ty, by_val)| !class_method_param_is_supported(ty, *by_val)) {

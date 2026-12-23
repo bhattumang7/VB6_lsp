@@ -4,11 +4,14 @@
 use vb6_sema::frontend::ast::{ExprArena, ExprNode, NodeId, ProcKind};
 use vb6_sema::sema::{BoundModule, BoundProc, VbaType};
 
+use crate::bridge::emit_local_load;
 use crate::constants::Constant;
+use crate::emit::Emitter;
 use crate::module_data::{DataItem, LayoutError};
+use crate::node::NodeArena;
 
 use super::result::ResultKind;
-use super::{Code, LowerError, LowerErrorKind};
+use super::{Code, LowerCtx, LowerError, LowerErrorKind};
 
 /// Where the running procedure of a class finds its instance in the frame.
 pub(super) const INSTANCE_WORD: u16 = 8;
@@ -42,6 +45,49 @@ pub(super) fn variable_supported(module: &BoundModule, idx: usize) -> bool {
             }
             _ => true,
         }
+}
+
+/// The result type of the class's own `Function` or `Property Get` that
+/// `func` names.
+pub(super) fn own_function_result<'a>(ctx: &LowerCtx<'a>, func: NodeId) -> Option<&'a VbaType> {
+    ctx.class?;
+    let (proc, callee) = ctx.procedure(ctx.module.resolutions.get(&func.0)?)?;
+    (matches!(callee, Constant::Procedure(_))
+        && matches!(proc.kind, ProcKind::Function | ProcKind::PropGet))
+    .then_some(&proc.ret_type)
+}
+
+/// Whether `id` is a call of an own `Function` whose result is not a
+/// `Variant`, with or without an argument list.
+pub(super) fn is_own_value_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    let func = match expr_arena.get(id) {
+        ExprNode::Call { func, .. } => *func,
+        _ => id,
+    };
+    own_function_result(ctx, func).is_some_and(|ty| *ty != VbaType::Variant)
+}
+
+/// Push the result a called `Function` wrote to the temporary at `temp`. A
+/// string or an object reference is moved out of it.
+pub(super) fn emit_result_read(
+    ty: &VbaType,
+    temp: i16,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    let moved = match ty {
+        VbaType::String => 0x3e,
+        VbaType::Object => 0x51,
+        _ => {
+            let arena = NodeArena::new();
+            let mut emitter = Emitter::new(&arena);
+            emit_local_load(&mut emitter, ty, temp).map_err(|_| LowerErrorKind::UnsupportedType)?;
+            out.append(&emitter.into_code());
+            return Ok(());
+        }
+    };
+    out.push(moved);
+    out.extend_from_slice(&temp.to_le_bytes());
+    Ok(())
 }
 
 /// Refuse what a class procedure may hold that is not implemented.

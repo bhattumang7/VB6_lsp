@@ -210,8 +210,16 @@ fn lower_user_function_operand(
     ) {
         return Err(LowerErrorKind::UnsupportedType);
     }
+    let own = super::class::own_function_result(ctx, func).is_some();
+    // How a floating result of an own `Function` is held as an operand is not
+    // implemented.
+    if own && matches!(result, Some(ResultKind::Single | ResultKind::Double)) {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
     let mut bytes = Code::new();
-    lower_call(ctx, func, args_id, true, expr_arena, &mut bytes)?;
+    if !lower_own_function_value(ctx, func, args_id, expr_arena, &mut bytes)? {
+        lower_call(ctx, func, args_id, true, expr_arena, &mut bytes)?;
+    }
     let off = arena.alloc_code(&bytes);
     let ret = ctx
         .module

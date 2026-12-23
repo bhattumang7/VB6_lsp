@@ -236,6 +236,13 @@ fn lower_returned_object(
     if needs_cast(target, source) {
         return Err(LowerErrorKind::UnsupportedType);
     }
-    intrinsics::lower_call(ctx, func, args, true, expr_arena, out)?;
+    // An own `Function` declared of a class hands its object back differently,
+    // which is not implemented.
+    if super::class::own_function_result(ctx, func).is_some() && proc.ret_type != VbaType::Object {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
+    if !intrinsics::lower_own_function_value(ctx, func, args, expr_arena, out)? {
+        intrinsics::lower_call(ctx, func, args, true, expr_arena, out)?;
+    }
     Ok(true)
 }

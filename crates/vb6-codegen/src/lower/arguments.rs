@@ -66,6 +66,10 @@ pub(super) fn build_call_arg(
         let code = build_byval_arg(ctx, inner, ty, place, bracketed, expr_arena)?;
         return Ok((code, call_arg_bytes(ty)));
     }
+    // The result of an own `Function` passed `ByRef` is not implemented.
+    if super::class::is_own_value_call(ctx, inner, expr_arena) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     if let VbaType::UserDefined(sym) = *ty {
         // A record is passed by the address of the variable holding it.
         if !bracketed && !ctx.module.class_field_info.contains_key(&sym) {

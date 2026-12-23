@@ -841,7 +841,9 @@ fn assign_proc_result(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
         return Ok(false);
     }
     let sctx = store_ctx_of(ty, true)?;
-    lower_call(ctx, *func, *args, true, site.expr_arena, out)?;
+    if !lower_own_function_value(ctx, *func, *args, site.expr_arena, out)? {
+        lower_call(ctx, *func, *args, true, site.expr_arena, out)?;
+    }
     target.emit_store(ctx, sctx, out);
     Ok(true)
 }

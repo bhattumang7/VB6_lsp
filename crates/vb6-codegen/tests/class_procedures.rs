@@ -151,14 +151,181 @@ fn a_call_of_a_sub_without_a_place_is_refused() {
     assert_eq!(result.map(|_| ()), Err(LowerErrorKind::Unresolved));
 }
 
+/// The code of the first procedure, a `Sub S` calling the `Function F` after it.
+#[track_caller]
+fn caller(source: &str) -> Vec<u8> {
+    codes(source).remove(0)
+}
+
 #[test]
-fn a_call_of_an_own_function_or_property_is_refused() {
-    for source in [
-        "Sub S()\nDim n As Long\nn = F()\nEnd Sub\nFunction F() As Long\nEnd Function\n",
-        "Sub S()\nF\nEnd Sub\nFunction F() As Long\nEnd Function\n",
-        "Function F(ByVal a As Long) As Long\nF = F(a)\nEnd Function\n",
+fn an_own_function_writes_its_result_to_a_temporary_read_after_the_call() {
+    // `x = F()`: the temporary's address, the call, the read, the store.
+    for (ty, expected) in [
+        ("Byte", "04 78 ff 10 20 00 00 00 fc e0 78 ff fc f0 7a ff 13"),
+        ("Integer", "04 78 ff 10 20 00 00 00 6b 78 ff 70 7a ff 13"),
+        ("Boolean", "04 78 ff 10 20 00 00 00 6b 78 ff 70 7a ff 13"),
+        ("Long", "04 74 ff 10 20 00 00 00 6c 74 ff 71 78 ff 13"),
+        ("Single", "04 74 ff 10 20 00 00 00 6e 74 ff 73 78 ff 13"),
+        ("Double", "04 6c ff 10 20 00 00 00 6f 6c ff 74 74 ff 13"),
+        ("Currency", "04 6c ff 10 20 00 00 00 6d 6c ff 72 74 ff 13"),
+        ("Date", "04 6c ff 10 20 00 00 00 6f 6c ff 74 74 ff 13"),
+        ("String", "04 74 ff 10 20 00 00 00 3e 74 ff 31 78 ff 13"),
+        ("Variant", "04 5c ff 10 20 00 00 00 04 5c ff fc f6 6c ff 13"),
     ] {
-        assert_eq!(refused(source), LowerErrorKind::UnsupportedNode, "{source}");
+        let source = format!(
+            "Sub S()\nDim x As {ty}\nx = F()\nEnd Sub\nFunction F() As {ty}\nEnd Function\n"
+        );
+        assert_eq!(caller(&source), bytes(expected), "{ty}");
+    }
+}
+
+#[test]
+fn a_call_of_an_own_function_names_its_place_and_the_class() {
+    let module =
+        lowered("Sub S()\nDim n As Long\nn = F\nEnd Sub\nFunction F() As Long\nEnd Function\n");
+    assert_eq!(module.procs[0].code, bytes("04 74 ff 10 20 00 00 00 6c 74 ff 71 78 ff 13"));
+    assert_eq!(module.procs[0].constants, [ConstantUse { offset: 6, index: 0 }]);
+    assert_eq!(module.constants, [Constant::OwnInterface]);
+}
+
+#[test]
+fn a_discarded_result_of_an_own_function_still_has_a_temporary() {
+    // Only a `Variant` result has something to release.
+    for (ty, expected) in [
+        ("Byte", "04 7a ff f5 02 00 00 00 10 20 00 00 00 13"),
+        ("Long", "04 78 ff f5 02 00 00 00 10 20 00 00 00 13"),
+        ("Double", "04 74 ff f5 02 00 00 00 10 20 00 00 00 13"),
+        ("Variant", "04 6c ff f5 02 00 00 00 10 20 00 00 00 35 6c ff 13"),
+    ] {
+        for call in ["F 2", "Call F(2)"] {
+            let source = format!(
+                "Sub S()\n{call}\nEnd Sub\nFunction F(ByVal a As Long) As {ty}\nEnd Function\n"
+            );
+            assert_eq!(caller(&source), bytes(expected), "{ty} {call}");
+        }
+    }
+}
+
+#[test]
+fn the_result_pointer_is_pushed_before_the_arguments() {
+    let source = "Sub S()\nDim n As Long\nn = F(1, n) + 1\nEnd Sub\n\
+                  Function F(ByVal a As Long, b As Long) As Long\nEnd Function\n";
+    let expected = "04 74 ff 04 78 ff f5 01 00 00 00 10 20 00 00 00 6c 74 ff \
+                    f5 01 00 00 00 aa 71 78 ff 13";
+    assert_eq!(caller(source), bytes(expected));
+    let nested = "Sub S()\nCall F(F(1))\nEnd Sub\nFunction F(ByVal a As Long) As Long\n\
+                  End Function\n";
+    let expected = "04 74 ff 04 78 ff f5 01 00 00 00 10 20 00 00 00 6c 78 ff 10 20 00 00 00 13";
+    assert_eq!(caller(nested), bytes(expected));
+}
+
+#[test]
+fn a_function_calls_itself_as_any_other_of_its_class() {
+    let source = "Function F(ByVal a As Long) As Long\nIf a > 0 Then F = F(a - 1)\nEnd Function\n";
+    let expected = "6c 0c 00 f5 00 00 00 00 db 1c 23 00 04 74 ff 6c 0c 00 f5 01 00 00 00 ae \
+                    10 1c 00 00 00 6c 74 ff 71 78 ff ff 2f 10 00 04 00";
+    assert_eq!(codes(source), [bytes(expected)]);
+}
+
+#[test]
+fn an_object_an_own_function_returns_is_moved_into_the_variable() {
+    let source =
+        "Sub S()\nDim x As Object\nSet x = F()\nEnd Sub\nFunction F() As Object\nEnd Function\n";
+    assert_eq!(caller(source), bytes("04 74 ff 10 20 00 00 00 51 74 ff 19 78 ff 13"));
+    let own =
+        "Private x As Object\nSub S()\nSet x = F\nEnd Sub\nFunction F() As Object\nEnd Function\n";
+    assert_eq!(caller(own), bytes("04 78 ff 10 20 00 00 00 51 78 ff fd ef 08 00 34 00 13"));
+}
+
+#[test]
+fn what_an_own_function_result_is_not_implemented_for_is_refused() {
+    use LowerErrorKind::{UnsupportedNode, UnsupportedType};
+    for (ty, statement, kind) in [
+        ("Long", "G F()", UnsupportedNode),
+        ("Long", "G (F())", UnsupportedNode),
+        ("Double", "d = F() + 1", UnsupportedType),
+        ("Single", "H F()", UnsupportedType),
+        ("String", "s = F() & \"a\"", UnsupportedNode),
+        ("String", "F", UnsupportedType),
+        ("Object", "F", UnsupportedType),
+    ] {
+        let source = format!(
+            "Sub S()\nDim d As Double\nDim s As String\n{statement}\nEnd Sub\n\
+             Function F() As {ty}\nEnd Function\nSub G(p As Long)\nEnd Sub\n\
+             Sub H(ByVal p As Single)\nEnd Sub\n"
+        );
+        assert_eq!(refused(&source), kind, "{ty} {statement}");
+    }
+}
+
+#[test]
+fn an_own_property_get_is_read_as_an_own_function_is() {
+    // `x = P`: the temporary's address, the call, the read, the store.
+    for (ty, expected) in [
+        ("Byte", "04 78 ff 10 20 00 00 00 fc e0 78 ff fc f0 7a ff 13"),
+        ("Integer", "04 78 ff 10 20 00 00 00 6b 78 ff 70 7a ff 13"),
+        ("Boolean", "04 78 ff 10 20 00 00 00 6b 78 ff 70 7a ff 13"),
+        ("Long", "04 74 ff 10 20 00 00 00 6c 74 ff 71 78 ff 13"),
+        ("Single", "04 74 ff 10 20 00 00 00 6e 74 ff 73 78 ff 13"),
+        ("Double", "04 6c ff 10 20 00 00 00 6f 6c ff 74 74 ff 13"),
+        ("Currency", "04 6c ff 10 20 00 00 00 6d 6c ff 72 74 ff 13"),
+        ("Date", "04 6c ff 10 20 00 00 00 6f 6c ff 74 74 ff 13"),
+        ("String", "04 74 ff 10 20 00 00 00 3e 74 ff 31 78 ff 13"),
+        ("Variant", "04 5c ff 10 20 00 00 00 04 5c ff fc f6 6c ff 13"),
+    ] {
+        let source = format!(
+            "Sub S()\nDim x As {ty}\nx = P\nEnd Sub\nProperty Get P() As {ty}\nEnd Property\n"
+        );
+        assert_eq!(caller(&source), bytes(expected), "{ty}");
+    }
+    let object = "Sub S()\nDim x As Object\nSet x = P\nEnd Sub\n\
+                  Property Get P() As Object\nEnd Property\n";
+    assert_eq!(caller(object), bytes("04 74 ff 10 20 00 00 00 51 74 ff 19 78 ff 13"));
+}
+
+#[test]
+fn the_arguments_of_an_own_property_get_follow_the_result_pointer() {
+    let module = lowered(
+        "Sub S()\nDim n As Long\nn = P(1, n) + 1\nEnd Sub\n\
+         Property Get P(ByVal a As Long, b As Long) As Long\nEnd Property\n\
+         Property Let P(ByVal a As Long, b As Long, ByVal v As Long)\nEnd Property\n",
+    );
+    let expected = "04 74 ff 04 78 ff f5 01 00 00 00 10 20 00 00 00 6c 74 ff \
+                    f5 01 00 00 00 aa 71 78 ff 13";
+    assert_eq!(module.procs[0].code, bytes(expected));
+    assert_eq!(module.procs[0].constants, [ConstantUse { offset: 14, index: 0 }]);
+    assert_eq!(module.constants, [Constant::OwnInterface]);
+}
+
+#[test]
+fn a_property_get_calls_itself_with_an_argument_list() {
+    let source = "Property Get P(ByVal a As Long) As Long\nP = P(a)\nEnd Property\n";
+    let expected = "04 74 ff 6c 0c 00 10 1c 00 00 00 6c 74 ff 71 78 ff ff 2f 10 00 04 00";
+    assert_eq!(codes(source), [bytes(expected)]);
+}
+
+#[test]
+fn what_an_own_property_is_not_implemented_for_is_refused() {
+    let get = "Property Get P(ByVal a As Long) As Long\nEnd Property\n";
+    let let_ = "Property Let P(ByVal a As Long, ByVal v As Long)\nEnd Property\n";
+    let set = "Property Set Q(ByVal v As Object)\nEnd Property\n";
+    for (statement, accessors) in [
+        // A read discarded.
+        ("P 1", get.to_string()),
+        ("Call P(1)", get.to_string()),
+        // Writes.
+        ("P(1) = 2", format!("{get}{let_}")),
+        ("P(1) = 2", format!("{let_}{get}")),
+        ("Set Q = Nothing", set.to_string()),
+        // A read where the name stands for the `Property Let` declared first.
+        ("n = P(1)", format!("{let_}{get}")),
+        // Passed by reference.
+        ("G P(1)", get.to_string()),
+    ] {
+        let source = format!(
+            "Sub S()\nDim n As Long\n{statement}\nEnd Sub\nSub G(p As Long)\nEnd Sub\n{accessors}"
+        );
+        assert_eq!(refused(&source), LowerErrorKind::UnsupportedNode, "{statement} {accessors}");
     }
 }
 
