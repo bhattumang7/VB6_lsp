@@ -2139,11 +2139,14 @@ impl<'a> Binder<'a> {
             (Some(VbaType::Array(element)), _) => Some((**element).clone()),
             _ => None,
         };
-        let indexed = self.arena.get(args);
+        let indexed = matches!(self.arena.get(args), ExprNode::ArgList { args } if !args.is_empty());
+        let procedure = matches!(
+            self.resolutions.get(&func.0),
+            Some(NameResolution::External { decl: ExternalDecl::Proc(_), .. })
+        );
         let ret = match element {
-            Some(element) if matches!(indexed, ExprNode::ArgList { args } if !args.is_empty()) => {
-                element
-            }
+            Some(element) if indexed => element,
+            Some(element) if !procedure => VbaType::Array(Box::new(element)),
             _ => self.call_return_type(id, func),
         };
         if self.project.is_some() {

@@ -44,8 +44,12 @@ pub(super) fn build_call_arg(
 ) -> Result<(Code, u16), LowerErrorKind> {
     let param = proc.params.get(i).ok_or(LowerErrorKind::UnsupportedNode)?;
     let ty = &param.vba_type;
-    let inner = unparenthesized(arg, expr_arena);
-    let bracketed = force_value || inner != arg;
+    let unwrapped = unparenthesized(arg, expr_arena);
+    let bracketed = force_value || unwrapped != arg;
+    let inner = named_by(ctx, unwrapped, expr_arena);
+    if bracketed && is_object(ctx, inner) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     let place = !bracketed
         && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
     if param.flags.by_val {
@@ -81,6 +85,28 @@ pub(super) fn build_call_arg(
         _ => number_by_ref(ctx, inner, ty, expr_arena)?,
     };
     Ok((code, 4))
+}
+
+/// Whether `id` is an object. In brackets it stands for the value of its
+/// default member, which is not implemented.
+pub(super) fn is_object(ctx: &LowerCtx, id: NodeId) -> bool {
+    // Records are included: none is passed in brackets either.
+    matches!(ctx.module.types.get(&id.0), Some(VbaType::Object | VbaType::UserDefined(_)))
+}
+
+/// The argument `id` with the empty brackets of `a()` taken away: after the name
+/// of an array variable they change nothing.
+pub(super) fn named_by(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> NodeId {
+    let ExprNode::Call { func, args } = *expr_arena.get(id) else {
+        return id;
+    };
+    let empty = matches!(expr_arena.get(args), ExprNode::ArgList { args } if args.is_empty());
+    let array = matches!(ctx.module.types.get(&func.0), Some(VbaType::Array(_)));
+    if empty && array && is_variable(ctx, func, expr_arena) {
+        func
+    } else {
+        id
+    }
 }
 
 /// Push the address of the record variable `id`, passed to a parameter of

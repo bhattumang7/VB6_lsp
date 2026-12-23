@@ -194,6 +194,35 @@ fn arrays_of_each_element_type_are_passed() {
     ]);
 }
 
+/// Empty brackets after the name of an array change nothing: the whole array is
+/// passed.
+#[test]
+fn empty_brackets_after_an_array_name_pass_the_whole_array() {
+    check(&[
+        ("Dim a() As Long", "Ra a()", "04 78 ff 0a 00 00 04 00 14"),
+        ("Dim a(3) As Long", "Ra a()", "04 64 ff 59 5c ff 0a 00 00 04 00 14"),
+        ("", "Ra ma()", "07 08 00 18 00 0a 00 00 04 00 14"),
+        ("", "Ra mf()", "07 08 00 20 00 59 78 ff 0a 00 00 04 00 14"),
+        ("", "Ra pa()", "6c 14 00 0a 00 00 04 00 14"),
+        ("Dim a() As Long", "Call R2a(a(), a)", "04 78 ff 04 78 ff 0a 00 00 08 00 14"),
+        ("Dim a() As String", "Sa a()", "04 78 ff 0a 00 00 04 00 14"),
+    ]);
+}
+
+#[test]
+fn empty_brackets_are_refused_where_the_name_alone_is() {
+    for (declarations, statement) in [
+        // A bracketed array, a value parameter's place and a `Variant`.
+        ("Dim a() As Long", "Ra (a())"),
+        ("Dim a() As Long", "Rl a()"),
+        ("Dim v As Variant", "Ra v()"),
+        ("Dim a() As Long, n As Long", "n = a()"),
+        ("Dim a() As Long, v As Variant", "v = a()"),
+    ] {
+        assert!(compile(declarations, statement).is_err(), "{declarations}: {statement}");
+    }
+}
+
 #[test]
 fn some_whole_arrays_are_refused() {
     // A `Static` array has no place in a procedure's static block yet.
@@ -289,6 +318,23 @@ fn a_method_refuses_a_dynamic_array() {
         ),
         Err(LowerErrorKind::UnsupportedNode)
     );
+    assert_eq!(
+        method_call(
+            &[VbaType::Array(Box::new(VbaType::Long))],
+            "Dim a() As Long",
+            "c.M a()",
+        ),
+        Err(LowerErrorKind::UnsupportedNode)
+    );
+}
+
+/// A method takes `a()` as it takes `a`.
+#[test]
+fn a_method_takes_a_fixed_array_named_with_empty_brackets() {
+    let ty = [VbaType::Array(Box::new(VbaType::Long))];
+    let alone = method_call(&ty, "Dim a(3) As Long", "c.M a");
+    assert!(alone.is_ok());
+    assert_eq!(method_call(&ty, "Dim a(3) As Long", "c.M a()"), alone);
 }
 
 /// An object passed from an `As New` variable is written back after the call;

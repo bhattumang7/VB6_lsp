@@ -178,3 +178,39 @@ fn values_made_for_a_runtime_function() {
         ("s = Left$(s, Len(s & t))", "6c 78 ff 6c 74 ff 2a 23 3c ff 4a 6c 78 ff 0b 00 00 08 00 31 78 ff 2f 3c ff 14"),
     ]);
 }
+
+/// An object in brackets stands for the value of its default member, so it is
+/// not passed as the object itself.
+#[test]
+fn a_bracketed_object_is_refused() {
+    const OBJECTS: &str = "Sub Ov(ByVal x As Object)\nEnd Sub\nSub Or_(x As Object)\nEnd Sub\n\
+        Function F(ByVal x As Object) As Long\nEnd Function\n";
+    let compile = |statement: &str| {
+        let source = format!(
+            "{OBJECTS}Sub S(p As Object)\nDim o As Object, l As Long\n{statement}\nEnd Sub\n"
+        );
+        let lowered = lower(&source);
+        match &lowered.result {
+            Ok(_) => Ok(lowered.module().procs.last().expect("S").code.to_vec()),
+            Err(error) => Err(*error),
+        }
+    };
+    for statement in [
+        "Ov (o)",
+        "Ov(p)",
+        "Call Ov((o))",
+        "Ov ((o))",
+        "Or_ (o)",
+        "Call Or_((o))",
+        "l = F((o))",
+    ] {
+        assert_eq!(compile(statement), Err(LowerErrorKind::UnsupportedNode), "{statement}");
+    }
+    for (statement, expected) in [
+        ("Call Ov(o)", "6c 78 ff 0a 00 00 04 00 14"),
+        ("Ov o", "6c 78 ff 0a 00 00 04 00 14"),
+        ("Or_ o", "04 78 ff 0a 00 00 04 00 14"),
+    ] {
+        assert_eq!(compile(statement), Ok(bytes(expected)), "{statement}");
+    }
+}

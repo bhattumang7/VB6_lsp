@@ -3,7 +3,7 @@ use super::*;
 use super::assign::Slot;
 use super::variant_operators::{is_computed_value, is_plain_value};
 use super::arguments::{
-    build_byval_arg, build_call_arg, byref_place, is_held_string, is_own_dynamic_array, is_place,
+    build_byval_arg, build_call_arg, byref_place, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
 };
 use super::decl::*;
 use super::expr::*;
@@ -423,7 +423,17 @@ fn resolve_class_call(
         .ok_or(LowerErrorKind::Unresolved)?;
     let method_slot = resolved.method_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
     let params = resolved.method_params.clone();
-    let args = call_arg_list(expr_arena, args_id);
+    let args: Vec<NodeId> = call_arg_list(expr_arena, args_id)
+        .into_iter()
+        .map(|arg| named_by(ctx, arg, expr_arena))
+        .collect();
+    let bracketed_object = args.iter().any(|&arg| {
+        let inner = unparenthesized(arg, expr_arena);
+        (mode.copy_args || inner != arg) && is_object(ctx, inner)
+    });
+    if bracketed_object {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     validate_class_call_args(ctx, &params, &args, mode.copy_args, expr_arena)?;
     let ret_type = resolved.method_ret_type.clone();
     if mode.is_value
