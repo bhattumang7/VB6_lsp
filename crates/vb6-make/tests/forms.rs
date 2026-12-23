@@ -996,6 +996,25 @@ fn the_bindings_of_an_embedded_object_container_are_never_stored() {
 }
 
 #[test]
+fn an_embedded_object_container_without_a_saved_object() {
+    let lines = control("OLE", "O", "Class = \"Package\"\n TabIndex = 0");
+    let mut properties = vec![3];
+    properties.extend(POSITION_BYTES);
+    properties.extend([15, 0, 0, 17]);
+    properties.extend(text("Package"));
+    properties.push(45);
+    let expected = body_with(&[record(1, None, "O", 38, &properties)]);
+    assert_eq!(body_of(&encode(&form(&lines))), expected);
+}
+
+#[test]
+#[should_panic(expected = "store the saved state of the embedded object of O")]
+fn the_saved_object_of_a_container_is_not_handled() {
+    let lines = control("OLE", "O", "OleObjectBlob = \"F.frx\":0000\n TabIndex = 0");
+    let _ = encode_with(&form(&lines), &[1, 0]);
+}
+
+#[test]
 fn wide_text_is_what_the_system_makes_of_the_bytes() {
     let lines = "Begin VB.Data D\n Connect = \"F.frx\":0000\n DatabaseName = \"\"\n \
                  Exclusive = 0\n ReadOnly = 0\n RecordSource = \"\"\n Options = 0\n \

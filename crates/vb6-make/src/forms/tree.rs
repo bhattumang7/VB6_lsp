@@ -133,8 +133,9 @@ fn stored<'a>(
     environment: &Environment,
 ) -> Result<Vec<&'a BeginBlock>, FormError> {
     let mut stored = Vec::new();
-    for (at, block) in siblings.iter().enumerate() {
-        if !is_menu(block) && !loading::is_superseded(siblings, at, environment)? {
+    let superseded = loading::superseded(siblings, environment)?;
+    for (block, superseded) in siblings.iter().zip(superseded) {
+        if !is_menu(block) && !superseded {
             stored.push(block);
         }
     }
@@ -240,7 +241,8 @@ fn tab_order(
         taken: &mut HashSet<i16>,
         order: &mut Vec<(&'a BeginBlock, i16, bool)>,
     ) -> Result<(), FormError> {
-        for (at, child) in block.children.iter().enumerate() {
+        let superseded = loading::superseded(&block.children, environment)?;
+        for (child, superseded) in block.children.iter().zip(superseded) {
             let external = external_of(child, environment, companions)?;
             if external.map_or_else(|| class_of(child).knows("TabIndex"), |e| e.has("TabIndex")) {
                 let index = match value::find(child, "TabIndex", companions) {
@@ -251,8 +253,7 @@ fn tab_order(
                     },
                     None => UNNUMBERED,
                 };
-                // Each reading takes its number, also one that is read over.
-                let superseded = loading::is_superseded(&block.children, at, environment)?;
+                // Each reading takes its number, also one that is not stored.
                 order.push((child, index, superseded));
             }
             load(child, environment, companions, taken, order)?;
@@ -318,12 +319,17 @@ impl Walk<'_> {
     /// A block that is read over is not stored, but what cannot be loaded from it
     /// is still refused.
     fn check_superseded(&self, siblings: &[BeginBlock], container: Scale) -> Result<(), FormError> {
-        for (at, block) in siblings.iter().enumerate() {
-            if loading::is_superseded(siblings, at, self.environment)? {
+        let superseded = loading::superseded(siblings, self.environment)?;
+        for (block, superseded) in siblings.iter().zip(superseded) {
+            if superseded {
                 let (id, name) = self.names.find(&block.name, self.environment)?;
                 let context = self.context(block, container, None)?;
                 let class = class_of(block);
-                record::write(&mut Vec::new(), class, id, name, block, &context)?;
+                match record::write(&mut Vec::new(), class, id, name, block, &context) {
+                    // Only what is stored has to fit.
+                    Err(FormError::TooLong) => {}
+                    written => written?,
+                }
             }
         }
         Ok(())

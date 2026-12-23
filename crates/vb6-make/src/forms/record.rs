@@ -623,6 +623,8 @@ fn write_property(
             }
         }
         Kind::Unported(_) if property.name == "DataSource" => {}
+        // Without a saved object the container stores the property with nothing after it.
+        Kind::Unported(_) if property.name == "OleObjectBlob" && line.is_none() => out.push(code),
         Kind::Unported(what) => unimplemented!("store {what} of {}", block.name),
         // A line that was moved starts on a whole pixel, and its ends keep their places
         // relative to its corner.

@@ -582,6 +582,69 @@ fn controls_inside_one_written_twice_are_not_handled() {
     let _ = encoded(&[empty, filled]);
 }
 
+/// The record of a label at the usual place.
+fn label_record(id: u8, name: &str, caption: &str, tab: u8) -> Vec<u8> {
+    let mut properties = Vec::new();
+    if !caption.is_empty() {
+        properties.push(1);
+        properties.extend(text(caption));
+    }
+    properties.push(5);
+    properties.extend(POSITION_BYTES);
+    properties.extend([18, tab, 0]);
+    record(id, None, name, 1, &properties)
+}
+
+#[test]
+fn a_control_written_again_after_others_without_a_window_replaces_them_all() {
+    let label = |name: &str, lines: &str| control("Label", name, lines);
+    let blocks = [
+        label("T", "Caption = \"first\"\n TabIndex = 1"),
+        label("M", "TabIndex = 0"),
+        label("N", ""),
+        label("t", "Caption = \"x\""),
+        label("U", ""),
+        button_block("B"),
+    ];
+    let output = encode(&form(&blocks.join("\n")));
+    // The names of the lost controls keep their numbers, and the number one of them
+    // took stays taken; the lost ones get none of the free numbers.
+    assert_eq!(output[4], 5);
+    let expected = body_with(&[
+        button(5, "B", None, 4),
+        label_record(1, "T", "x", 2),
+        label_record(4, "U", "", 3),
+    ]);
+    assert_eq!(body_of(&output), expected);
+}
+
+#[test]
+fn a_control_lost_to_a_second_writing_is_still_checked() {
+    let blocks = [
+        control("Shape", "T", ""),
+        control("Shape", "M", "Bogus = 1"),
+        control("Shape", "T", ""),
+    ];
+    assert_eq!(
+        refused_load(&blocks),
+        Err(FormError::UnknownProperty {
+            control: "M".into(),
+            property: "Bogus".into(),
+        })
+    );
+}
+
+#[test]
+#[should_panic(expected = "load T, which repeats a name without being an array element")]
+fn a_control_written_again_past_one_with_a_window_is_not_handled() {
+    let _ = encoded(&[
+        control("Shape", "T", ""),
+        button_block("C"),
+        control("Shape", "M", ""),
+        control("Shape", "T", ""),
+    ]);
+}
+
 #[test]
 #[should_panic(expected = "load T, which repeats a name without being an array element")]
 fn an_earlier_control_written_again_is_not_handled() {

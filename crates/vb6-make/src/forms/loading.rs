@@ -108,24 +108,47 @@ struct Repeat {
     completed_at: Option<usize>,
 }
 
-/// Whether the block at `at` was written again right after itself, which leaves
-/// only the second block to be stored.
-pub(super) fn is_superseded(
+/// Which blocks of one list are not stored: those of a control that is written
+/// again, from the first writing up to the second. The second writing follows the
+/// first at once, or only controls without a window stand between the two, which
+/// are then lost with it.
+pub(super) fn superseded(
     siblings: &[BeginBlock],
-    at: usize,
     environment: &Environment,
-) -> Result<bool, FormError> {
-    let has_index = |b: &BeginBlock| {
-        b.properties
-            .iter()
-            .any(|p| p.name.eq_ignore_ascii_case("Index"))
-    };
-    Ok(match siblings.get(at + 1) {
-        Some(next) if !has_index(next) && !has_index(&siblings[at]) => {
-            super::names::same(&siblings[at].name, &next.name, environment)?
+) -> Result<Vec<bool>, FormError> {
+    let mut out = vec![false; siblings.len()];
+    for (first, block) in siblings.iter().enumerate() {
+        if has_index(block) {
+            continue;
         }
-        _ => false,
-    })
+        for (again, next) in siblings.iter().enumerate().skip(first + 1) {
+            let adjacent = again == first + 1;
+            let plain = is_plain(block) && is_plain(next);
+            if !(adjacent || plain) {
+                break;
+            }
+            if !has_index(next) && super::names::same(&block.name, &next.name, environment)? {
+                out[first..again].fill(true);
+                break;
+            }
+            if !plain {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn has_index(block: &BeginBlock) -> bool {
+    block
+        .properties
+        .iter()
+        .any(|p| p.name.eq_ignore_ascii_case("Index"))
+}
+
+/// Whether the block is a control without a window that has nothing inside it.
+fn is_plain(block: &BeginBlock) -> bool {
+    is_windowless_type(&block.control_type) && block.children.is_empty()
 }
 
 fn is_windowless_type(control_type: &str) -> bool {
@@ -279,6 +302,21 @@ impl Loader<'_> {
                     }
                     continue;
                 }
+                Some(holder)
+                    if !holder.array
+                        && index.is_none()
+                        && !menu
+                        && self.unending.is_none()
+                        && is_plain(block) =>
+                {
+                    match self.earlier_writing(&loaded, &block.name)? {
+                        Some(earlier) => read_again(&mut control, earlier),
+                        None => unimplemented!(
+                            "load {}, which repeats a name without being an array element",
+                            block.name
+                        ),
+                    }
+                }
                 Some(holder) => {
                     if !holder.array
                         && index.is_none()
@@ -361,6 +399,25 @@ impl Loader<'_> {
             return Err(FormError::LoadNeverEnds(block.name.clone()));
         }
         Ok(())
+    }
+
+    /// The writing of a control among `loaded` that writing it once more, after
+    /// others, replaces: it and everything after it have no window and hold nothing.
+    fn earlier_writing<'b>(
+        &self,
+        loaded: &'b [BeginBlock],
+        name: &str,
+    ) -> Result<Option<&'b BeginBlock>, FormError> {
+        for block in loaded.iter().rev() {
+            if !is_plain(block) {
+                return Ok(None);
+            }
+            if self.same_name(&block.name, name)? {
+                let same_length = block.name.len() == name.len() && !has_index(block);
+                return Ok(Some(block).filter(|_| same_length));
+            }
+        }
+        Ok(None)
     }
 
     fn is_last(&self, name: &str) -> Result<bool, FormError> {
