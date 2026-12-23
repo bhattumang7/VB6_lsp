@@ -26,7 +26,7 @@ mod variable;
 pub use class_declarations::class_variable_declarations;
 pub use class_layout::{instance_layout, InstanceLayout};
 pub use class_method::{
-    method_description, method_places, method_stub, sink_entry, table_entry, ClassEvent, ClassSub,
+    method_description, method_places, method_stub, sink_entry, table_entry, ClassEvent, ClassProcedure,
     MethodParameter, MethodPlace,
 };
 pub use class_object::{ClassFacts, ClassIdentity, ClassModule};

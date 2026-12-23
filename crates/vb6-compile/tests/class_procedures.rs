@@ -1,4 +1,4 @@
-//! Private classes with `Sub`s that have no parameters.
+//! Private classes with `Sub`s.
 
 mod common;
 
@@ -150,10 +150,16 @@ fn a_class_with_only_private_subs_lists_no_names() {
 fn what_is_not_implemented_for_a_procedure_of_a_class_is_refused() {
     let module = "Class1".to_owned();
     for body in [
-        "Public Sub Go(ByVal a As Long)\nEnd Sub\n",
-        "Public Function Go() As Long\nEnd Function\n",
-        "Private Function Go() As Long\nEnd Function\n",
-        "Public Property Get Go() As Long\nEnd Property\n",
+        "Public Sub Go(Optional ByVal a As Long)\nEnd Sub\n",
+        "Private Sub Go(Optional a As Long)\nEnd Sub\n",
+        "Public Sub Go(ParamArray a() As Variant)\nEnd Sub\n",
+        "Public Sub Go(a() As Long)\nEnd Sub\n",
+        "Public Sub Go(a As Class1)\nEnd Sub\n",
+        "Public Function Go() As Long()\nEnd Function\n",
+        "Public Function Go() As Class1\nEnd Function\n",
+        "Public Property Get Go() As Class1\nEnd Property\n",
+        "Public Function Main() As Long\nEnd Function\n",
+        "Private Sub Go(a As Class1)\nEnd Sub\n",
         "Private Sub Class_Initialize()\nEnd Sub\n",
         "Private Sub class_terminate()\nEnd Sub\n",
         "Public Sub Main()\nEnd Sub\n",
@@ -242,5 +248,142 @@ fn subs_without_a_keyword_are_public_and_private_ones_take_the_last_places() {
     }
     for (at, name) in [(names + 4, b"B\0"), (names + 12, b"D\0")] {
         assert_eq!(text_at(&object, follow(&object, at).unwrap(), 2), name);
+    }
+}
+
+#[test]
+fn the_parameters_of_a_public_sub_are_described_and_named_once() {
+    let source = format!(
+        "{HEAD}Public Sub Go(ByVal n As Long, Other As String)\nEnd Sub\n\
+         Public Sub Other(o As Object, ByVal n As Variant)\nEnd Sub\n\
+         Private Sub Hidden(ByVal secret As Byte)\nEnd Sub\n"
+    );
+    let object = read(&build_with(&source, false).unwrap());
+    let (info, private) = class_records(&object);
+    let text = &object.section(".text").data;
+    let methods = follow(&object, private + 0x18).unwrap();
+    let described = |at: u32| follow(&object, methods + at).unwrap();
+    let (go, other) = (described(0), described(4));
+    assert_eq!((follow(&object, methods + 8), le32(text, methods + 8)), (None, 0));
+
+    // Two parameters; the table places; the member numbers; the status and the two elements.
+    assert_eq!(text_at(&object, go, 0x10), hex("08 00 1d 00 ff ff 00 00 00 00 00 00 00 00 03 60"));
+    assert_eq!(text_at(&object, go + 0x14, 0x0F), hex("00 00 00 00 00 00 00 00 00 00 00 00 1e 08 30"));
+    assert_eq!(
+        text_at(&object, other, 0x10),
+        hex("08 00 21 00 ff ff 00 00 00 00 00 00 01 00 03 60")
+    );
+    assert_eq!(text_at(&object, other + 0x20, 3), hex("1e 3b 0f"));
+
+    // Each description lists the names of its parameters. A name is kept once among the
+    // parameters' names, apart from the procedure of the same name.
+    let names_of = |description: u32| {
+        let list = follow(&object, description + 0x10).unwrap();
+        [0, 4].map(|at| follow(&object, list + at).unwrap())
+    };
+    let [n, parameter_other] = names_of(go);
+    let [o, second_n] = names_of(other);
+    assert_eq!(second_n, n);
+    for (at, name) in [(n, "n"), (parameter_other, "Other"), (o, "o")] {
+        let spelled = [name.as_bytes(), b"\0"].concat();
+        assert_eq!(text_at(&object, at, spelled.len() as u32), spelled);
+    }
+    let descriptor = follow(&object, info + 0x18).unwrap();
+    let names = follow(&object, descriptor + 0x20).unwrap();
+    let procedure_other = follow(&object, names + 4).unwrap();
+    assert_eq!(text_at(&object, procedure_other, 6), b"Other\0");
+    assert_ne!(procedure_other, parameter_other);
+    assert!(!text.windows(7).any(|window| window == b"secret\0"), "not named");
+
+    // Each descriptor counts the instance and the parameters.
+    let table = follow(&object, info + 0x24).unwrap();
+    for (index, taken) in [(0, 0x0C), (1, 0x18), (2, 8)] {
+        let descriptor = follow(&object, table + 4 * index).unwrap();
+        assert_eq!(le16(text, descriptor + 4), taken, "procedure {index}");
+    }
+}
+
+#[test]
+fn functions_and_properties_are_described_with_their_results() {
+    let source = format!(
+        "{HEAD}Public Function F(ByVal a As Long) As String\nEnd Function\n\
+         Public Property Get P() As Long\nEnd Property\n\
+         Public Property Let P(ByVal n As Long)\nEnd Property\n\
+         Public Property Set Q(o As Object)\nEnd Property\n\
+         Private Function H()\nEnd Function\n"
+    );
+    let object = read(&build_with(&source, false).unwrap());
+    let (info, private) = class_records(&object);
+    let text = &object.section(".text").data;
+    assert_eq!(le16(text, info + 0x60), 5);
+
+    // Every accessor of a property has a stub of its own, named after what it does.
+    let stubs = ["F", "P__Get", "P__Let", "Q__Set", "H"]
+        .map(|name| symbol(&object, &format!("?{name}@Class1@@AAGXXZ")));
+    let table = follow(&object, info + 0x68).unwrap();
+    for (index, stub) in stubs.into_iter().enumerate() {
+        assert_eq!(follow(&object, table + 4 * index as u32), Some(stub + 7), "entry {index}");
+    }
+
+    let methods = follow(&object, private + 0x18).unwrap();
+    assert_eq!((follow(&object, methods + 16), le32(text, methods + 16)), (None, 0));
+    let expected: [(&str, &str, &[Option<&str>]); 4] = [
+        ("08 01 1d 00 ff ff 00 00 00 00 00 00 02 00 03 60", "1e 08 30", &[Some("a"), None]),
+        ("05 01 21 00 ff ff 00 00 00 00 00 00 01 00 03 68", "1e 28", &[None]),
+        ("06 00 25 00 ff ff 00 00 00 00 00 00 01 00 03 68", "1e 08", &[Some("n")]),
+        ("07 00 29 00 ff ff 00 00 00 00 00 00 00 00 03 68", "1e 3b", &[Some("o")]),
+    ];
+    for (index, (fixed, elements, names)) in expected.into_iter().enumerate() {
+        let description = follow(&object, methods + 4 * index as u32).unwrap();
+        assert_eq!(text_at(&object, description, 0x10), hex(fixed), "description {index}");
+        let elements = hex(elements);
+        assert_eq!(text_at(&object, description + 0x20, elements.len() as u32), elements);
+        let list = follow(&object, description + 0x10).unwrap();
+        for (at, name) in (list..).step_by(4).zip(names) {
+            let named = follow(&object, at);
+            match name {
+                Some(name) => {
+                    let spelled = [name.as_bytes(), b"\0"].concat();
+                    assert_eq!(text_at(&object, named.unwrap(), spelled.len() as u32), spelled);
+                }
+                None => assert_eq!((named, le32(text, at)), (None, 0)),
+            }
+        }
+    }
+
+    // The module's descriptor names the procedures as they are written.
+    let descriptor = follow(&object, info + 0x18).unwrap();
+    let names = follow(&object, descriptor + 0x20).unwrap();
+    let listed = [0, 4, 8, 12].map(|at| follow(&object, names + at).unwrap());
+    assert_eq!(listed[1], listed[2], "one name for both accessors");
+    for (at, name) in listed.into_iter().zip([b"F\0", b"P\0", b"P\0", b"Q\0"]) {
+        assert_eq!(text_at(&object, at, 2), name);
+    }
+    assert_eq!((follow(&object, names + 16), le32(text, names + 16)), (None, 0));
+
+    // A procedure that returns a value copies it where its caller said and returns a status.
+    let procedures = follow(&object, info + 0x24).unwrap();
+    let descriptors: Vec<u32> =
+        (0..5).map(|i| follow(&object, procedures + 4 * i).unwrap()).collect();
+    let code = [
+        "ff 2f 10 00 04 00 00 00",
+        "ff 2f 0c 00 04 00 00 00",
+        "13 00 00 00",
+        "13 00 00 00",
+        "ff 2f 0c 00 10 00 00 00",
+    ];
+    for ((&descriptor, code), taken) in descriptors.iter().zip(code).zip([0x0C, 8, 8, 8, 8]) {
+        let code = hex(code);
+        let len = code.len() as u32;
+        assert_eq!(text_at(&object, descriptor - len, len), code);
+        assert_eq!(le16(text, descriptor + 4), taken);
+    }
+    // A `String` and a `Variant` result are the first entry of the frame's table, marked as
+    // the result.
+    for (index, table) in [
+        (0, "10 00 00 00 00 00 01 00 00 00 00 01 78 ff 01 00"),
+        (4, "10 00 00 00 00 00 01 00 00 00 00 01 6c ff 02 00"),
+    ] {
+        assert_eq!(text_at(&object, descriptors[index] + 0x18, 0x10), hex(table));
     }
 }

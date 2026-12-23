@@ -222,8 +222,6 @@ fn refusal(class: &str) -> Unsupported {
 #[test]
 fn a_class_that_declares_anything_is_refused() {
     for text in [
-        "Public Function F() As Long\nEnd Function\n",
-        "Public Sub F(ByVal a As Long)\nEnd Sub\n",
         "Const C = 1\n",
         "Private Type T\n    a As Long\nEnd Type\n",
         "Enum E\n    A\nEnd Enum\n",

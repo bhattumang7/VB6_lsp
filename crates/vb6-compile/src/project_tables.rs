@@ -115,6 +115,7 @@ pub struct ModuleEntry {
 #[derive(Debug)]
 pub struct ProjectTables {
     pub names: NameRecords,
+    pub parameter_names: NameRecords,
     table: Ref,
     info: Ref,
     modules: Vec<(Vec<u8>, Ref)>,
@@ -166,6 +167,7 @@ impl ProjectTables {
         let help_file = text(&facts.help_file);
         ProjectTables {
             names,
+            parameter_names: NameRecords::parameters(project),
             table,
             info,
             modules,

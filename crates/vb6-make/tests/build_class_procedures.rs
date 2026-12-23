@@ -1,4 +1,4 @@
-//! Programs whose private classes have `Sub`s, and `Static` and `Friend` procedures.
+//! Programs whose private classes have procedures, and `Static` and `Friend` ones.
 
 mod build_support;
 
@@ -43,6 +43,28 @@ fn a_private_class_with_subs_lists_the_public_ones_by_name() {
     let info = image.dword(descriptor);
     assert_eq!(word(image.at(info + 0x20, 2), 0), 2);
     assert_eq!(word(image.at(info + 0x60, 2), 0), 2);
+}
+
+#[test]
+fn parameters_functions_and_properties_are_listed_by_name() {
+    let procedures = "Public Function Twice(ByVal n As Long) As Long\r\nEnd Function\r\n\
+         Public Property Get Size() As Long\r\nEnd Property\r\n\
+         Public Property Let Size(ByVal value As Long)\r\nEnd Property\r\n";
+    let folder = folder("class_functions", MODULE, procedures);
+    let path = build(&folder.input("p.vbp")).unwrap();
+    let image = Image::read(&std::fs::read(path).unwrap());
+
+    let header = dword(image.at(image.entry, 5), 1);
+    let object_table = image.dword(image.dword(header + 0x30) + 4);
+    let descriptor = image.dword(object_table + 0x30);
+    assert_eq!(image.dword(descriptor + 0x1C), 3);
+    let names = image.dword(descriptor + 0x20);
+    for (index, name) in [(0, &b"Twice\0"[..]), (1, b"Size\0"), (2, b"Size\0")] {
+        assert_eq!(image.at(image.dword(names + 4 * index), name.len()), name, "{index}");
+    }
+    let info = image.dword(descriptor);
+    assert_eq!(word(image.at(info + 0x20, 2), 0), 3);
+    assert_eq!(word(image.at(info + 0x60, 2), 0), 3);
 }
 
 #[test]

@@ -1,28 +1,39 @@
 //! The procedures of a class module: which are implemented, and the records and table entries
 //! they give the class.
 
-use vb6_image::{ProcCode, Record, Ref};
-use vb6_sema::frontend::ast::{ExprNode, NodeId, ProcKind};
-use vb6_sema::sema::{BoundModule, BoundProc};
+use encoding_rs::Encoding;
+use vb6_image::{Arenas, ProcCode, Record, Ref};
+use vb6_sema::frontend::ast::{ExprNode, NodeId};
+use vb6_sema::sema::{BoundModule, BoundParam, BoundProc};
 
-use crate::class_method::{method_places, method_stub, ClassSub, MethodPlace};
-use crate::compile::{CompileError, ModuleSource, Unsupported};
+use crate::class_method::{method_places, method_stub, ClassProcedure, MethodParameter, MethodPlace};
+use crate::compile::{encode, kind, CompileError, ModuleSource, Unsupported};
+use crate::public_variable::public_type;
 use crate::stubs::is_startup_procedure;
-use crate::{table_entry, ProcedureKind};
+use crate::{table_entry, NameRecords, ProcedureKind};
 
 /// The names of the handlers of the events every class has.
 const HANDLERS: [&str; 2] = ["class_initialize", "class_terminate"];
 
+/// The name records of a class's procedures. Each list has an item for each procedure, which
+/// is empty for one that is not `Public`.
+pub(crate) struct MethodNames {
+    pub procedures: Vec<Option<Ref>>,
+    pub parameters: Vec<Vec<Ref>>,
+}
+
 /// A class's procedures with their places, in declaration order.
 #[derive(Debug, Default)]
 pub(crate) struct ClassMethods {
-    pub subs: Vec<ClassSub>,
+    pub subs: Vec<ClassProcedure>,
     pub places: Vec<MethodPlace>,
 }
 
 impl ClassMethods {
-    /// The procedures of the class bound as `bound`. A `Sub` without parameters that does not
-    /// handle an event is implemented, in a private class without `Public` variables.
+    /// The procedures of the class bound as `bound`. A procedure that does not handle an event
+    /// is implemented, in a private class without `Public` variables. Its parameters are
+    /// neither `Optional`, a `ParamArray` nor an array, and they and its result have a type a
+    /// `Public` variable can have.
     ///
     /// `qualified` says that a procedure is written `Friend` or `Static`, and `public` that
     /// other programs can see the class.
@@ -45,10 +56,35 @@ impl ClassMethods {
         let subs = bound
             .procs
             .iter()
-            .map(|proc| class_sub(source, proc).ok_or_else(refused))
+            .map(|proc| class_procedure(source, proc).ok_or_else(refused))
             .collect::<Result<Vec<_>, _>>()?;
         let places = method_places(&[], &subs).map_err(|_| refused())?;
         Ok(ClassMethods { subs, places })
+    }
+
+    /// Makes the name records of the `Public` procedures and of their parameters.
+    pub(crate) fn intern_names(
+        &self,
+        arenas: &mut Arenas,
+        names: &mut NameRecords,
+        parameter_names: &mut NameRecords,
+        code_page: &'static Encoding,
+    ) -> Result<MethodNames, CompileError> {
+        let mut procedures = Vec::with_capacity(self.subs.len());
+        let mut parameters = Vec::with_capacity(self.subs.len());
+        for sub in &self.subs {
+            if !sub.public {
+                procedures.push(None);
+                parameters.push(vec![]);
+                continue;
+            }
+            procedures.push(Some(names.intern(arenas, &encode(&sub.name, code_page)?)));
+            let of_sub = sub.parameters.iter().map(|parameter| {
+                Ok(parameter_names.intern(arenas, &encode(&parameter.name, code_page)?))
+            });
+            parameters.push(of_sub.collect::<Result<_, CompileError>>()?);
+        }
+        Ok(MethodNames { procedures, parameters })
     }
 
     /// The byte offset of each procedure in the class's function table.
@@ -58,10 +94,15 @@ impl ClassMethods {
 }
 
 /// `None` for a procedure that is not implemented.
-fn class_sub(source: &ModuleSource, proc: &BoundProc) -> Option<ClassSub> {
-    if proc.kind != ProcKind::Sub || proc.body == u32::MAX || !proc.params.is_empty() {
+fn class_procedure(source: &ModuleSource, proc: &BoundProc) -> Option<ClassProcedure> {
+    if proc.body == u32::MAX {
         return None;
     }
+    let kind = kind(proc);
+    let result = match kind {
+        ProcedureKind::Function | ProcedureKind::PropertyGet => Some(public_type(&proc.ret_type)?),
+        _ => None,
+    };
     let name = source.context.sym_name(proc.sym_id as usize);
     let handler = HANDLERS.iter().any(|handler| name.eq_ignore_ascii_case(handler));
     // What a procedure named `Main` is called in a class is not implemented.
@@ -71,11 +112,27 @@ fn class_sub(source: &ModuleSource, proc: &BoundProc) -> Option<ClassSub> {
     if has_attribute(source, NodeId(proc.body)) {
         return None;
     }
-    Some(ClassSub {
+    let parameters =
+        proc.params.iter().map(|param| parameter(source, param)).collect::<Option<Vec<_>>>()?;
+    Some(ClassProcedure {
         name: name.to_owned(),
         public: proc.is_public,
         handles: None,
-        parameters: Vec::new(),
+        kind,
+        result,
+        parameters,
+    })
+}
+
+/// `None` for a parameter that is not implemented.
+fn parameter(source: &ModuleSource, param: &BoundParam) -> Option<MethodParameter> {
+    if param.flags.optional || param.flags.param_array || param.flags.is_array {
+        return None;
+    }
+    Some(MethodParameter {
+        name: source.context.sym_name(param.sym_id as usize).to_owned(),
+        ty: public_type(&param.vba_type)?,
+        by_value: param.flags.by_val,
     })
 }
 
@@ -96,7 +153,7 @@ fn has_attribute(source: &ModuleSource, body: NodeId) -> bool {
 pub(crate) fn stub_and_entry(
     module: &[u8],
     spelled: &[u8],
-    sub: &ClassSub,
+    sub: &ClassProcedure,
     code: ProcCode,
     at: Ref,
 ) -> (Record, Ref) {

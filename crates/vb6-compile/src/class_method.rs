@@ -1,4 +1,4 @@
-//! What a `Sub` of a class adds to the class: its stub, its places in the class's function
+//! What a procedure of a class adds to the class: its stub, its places in the class's function
 //! tables and, when it is `Public`, its description.
 
 use std::collections::BTreeMap;
@@ -48,13 +48,16 @@ pub struct MethodParameter {
     pub by_value: bool,
 }
 
-/// A `Sub` of a class that is `Public` or `Private`.
+/// A procedure of a class that is `Public` or `Private`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClassSub {
+pub struct ClassProcedure {
     pub name: String,
     pub public: bool,
     /// Set for `Class_Initialize` and `Class_Terminate`.
     pub handles: Option<ClassEvent>,
+    pub kind: ProcedureKind,
+    /// What a `Function` or `Property Get` returns.
+    pub result: Option<PublicType>,
     pub parameters: Vec<MethodParameter>,
 }
 
@@ -78,7 +81,7 @@ fn visibility(public: bool) -> Visibility {
 /// `Public` procedures follow them, and the others come last.
 pub fn method_places(
     variables: &[PublicMember],
-    subs: &[ClassSub],
+    subs: &[ClassProcedure],
 ) -> Result<Vec<MethodPlace>, SignatureError> {
     let variables: Vec<VariableDeclaration> = variables
         .iter()
@@ -94,7 +97,7 @@ pub fn method_places(
         .iter()
         .map(|sub| ProcedureDeclaration {
             name: sub.name.clone(),
-            kind: DeclaredKind::Sub,
+            kind: declared_kind(sub),
             visibility: visibility(sub.public),
             params: sub.parameters.iter().map(declared).collect(),
             attributes: Attributes::default(),
@@ -125,6 +128,28 @@ pub fn method_places(
         .collect())
 }
 
+fn declared_kind(sub: &ClassProcedure) -> DeclaredKind {
+    let result = || TypeDesc::Simple(sub.result.expect("a result for what returns one").automation);
+    match sub.kind {
+        ProcedureKind::Sub => DeclaredKind::Sub,
+        ProcedureKind::Function => DeclaredKind::Function(result()),
+        ProcedureKind::PropertyGet => DeclaredKind::PropertyGet(result()),
+        ProcedureKind::PropertyLet => DeclaredKind::PropertyLet,
+        ProcedureKind::PropertySet => DeclaredKind::PropertySet,
+    }
+}
+
+/// How a description says a procedure is called: as a method, or as one of the accessors of
+/// a property.
+fn call_kind(kind: ProcedureKind) -> u8 {
+    match kind {
+        ProcedureKind::Sub | ProcedureKind::Function => 0,
+        ProcedureKind::PropertyGet => 1,
+        ProcedureKind::PropertyLet => 2,
+        ProcedureKind::PropertySet => 3,
+    }
+}
+
 fn declared(parameter: &MethodParameter) -> Parameter {
     Parameter {
         name: parameter.name.clone(),
@@ -137,21 +162,24 @@ fn declared(parameter: &MethodParameter) -> Parameter {
 }
 
 /// The description of `sub`, which only a `Public` one has. `names` are the records holding
-/// the names of its parameters.
+/// the names of its parameters, and are not looked at for one that is not `Public`.
 ///
 /// # Panics
 ///
 /// If there is not one name for each parameter, or there are more parameters than a class
-/// member can have.
-pub fn method_description(sub: &ClassSub, place: MethodPlace, names: &[Ref]) -> Option<Method> {
-    assert_eq!(names.len(), sub.parameters.len(), "one name per parameter");
+/// member can have, the result counting as one.
+pub fn method_description(sub: &ClassProcedure, place: MethodPlace, names: &[Ref]) -> Option<Method> {
     if !sub.public {
         return None;
     }
-    let count = u8::try_from(sub.parameters.len()).ok().filter(|&count| count < 0x40);
+    assert_eq!(names.len(), sub.parameters.len(), "one name per parameter");
+    // The result is passed as one more parameter, after the others and without a name.
+    let count = sub.parameters.len() + usize::from(sub.result.is_some());
+    let count = u8::try_from(count).ok().filter(|&count| count < 0x40);
     let count = count.expect("the places of the members were found");
     let mut data = vec![0; ELEMENTS];
-    data[0] = count << 2;
+    data[0] = count << 2 | call_kind(sub.kind);
+    data[1] = u8::from(sub.result.is_some());
     data[2..4].copy_from_slice(&(place.slot | PUBLIC).to_le_bytes());
     data[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
     data[0x0C..0x10].copy_from_slice(&place.id.to_le_bytes());
@@ -160,10 +188,16 @@ pub fn method_description(sub: &ClassSub, place: MethodPlace, names: &[Ref]) -> 
         let reference = if parameter.by_value { 0 } else { BY_REFERENCE };
         parameter.ty.element | reference
     }));
+    data.extend(sub.result.map(|result| result.element | BY_REFERENCE));
     Some(Method {
         data,
         constants: None,
-        parameters: names.iter().copied().map(Some).collect(),
+        parameters: names
+            .iter()
+            .copied()
+            .map(Some)
+            .chain(sub.result.map(|_| None))
+            .collect(),
         link_14: None,
         link_18: None,
         element_links: BTreeMap::new(),
@@ -175,10 +209,10 @@ pub fn method_description(sub: &ClassSub, place: MethodPlace, names: &[Ref]) -> 
 pub fn method_stub(
     module: &[u8],
     spelled: &[u8],
-    sub: &ClassSub,
+    sub: &ClassProcedure,
     code: ProcCode,
 ) -> Record {
-    let name = decorated_name(module, spelled, ProcedureKind::Sub);
+    let name = decorated_name(module, spelled, sub.kind);
     let adjustment = if sub.handles.is_some() { HANDLER_ADJUSTMENT } else { 0 };
     Record { name: Some(name), body: Body::MethodStub { len: STUB_LEN, proc: code, slot: adjustment } }
 }

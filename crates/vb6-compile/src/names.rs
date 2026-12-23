@@ -24,6 +24,12 @@ impl NameRecords {
         NameRecords { arena, kind: CopyKind::Type8, records: HashMap::new() }
     }
 
+    /// The names of the parameters of classes' procedures, kept apart from the other names.
+    /// `arena` is the one holding the object table.
+    pub fn parameters(arena: ArenaId) -> Self {
+        NameRecords { arena, kind: CopyKind::Type8, records: HashMap::new() }
+    }
+
     /// The record holding `name`, given in the project's ANSI code page, appended on first use.
     /// A NUL ends the name. Names are shared only when their bytes are identical.
     pub fn intern(&mut self, arenas: &mut Arenas, name: &[u8]) -> Ref {

@@ -1,6 +1,7 @@
 use vb6_compile::{
     method_description, method_places, method_stub, public_type, sink_entry, table_entry,
-    ClassEvent, ClassSub, MethodParameter, MethodPlace, PublicMember, PublicType,
+    ClassEvent, ClassProcedure, MethodParameter, MethodPlace, ProcedureKind, PublicMember,
+    PublicType,
 };
 use vb6_image::{ArenaId, Body, ProcCode, Ref};
 use vb6_object::ObjectBuilder;
@@ -10,8 +11,9 @@ fn ty(vba: VbaType) -> PublicType {
     public_type(&vba).unwrap()
 }
 
-fn sub(name: &str, public: bool, parameters: Vec<MethodParameter>) -> ClassSub {
-    ClassSub { name: name.to_owned(), public, handles: None, parameters }
+fn sub(name: &str, public: bool, parameters: Vec<MethodParameter>) -> ClassProcedure {
+    let (kind, result) = (ProcedureKind::Sub, None);
+    ClassProcedure { name: name.to_owned(), public, handles: None, kind, result, parameters }
 }
 
 fn parameter(name: &str, vba: VbaType, by_value: bool) -> MethodParameter {
@@ -178,4 +180,29 @@ fn a_stub_takes_nothing_from_its_object_unless_it_handles_an_event_of_the_class(
 fn the_table_points_past_the_adjustment_and_the_sink_at_it() {
     assert_eq!(table_entry(at(3)), Ref { offset: 11, ..at(3) });
     assert_eq!(sink_entry(at(3)), Ref { offset: 4, ..at(3) });
+}
+
+#[test]
+fn a_result_is_one_more_parameter_without_a_name() {
+    for (kind, first) in [(ProcedureKind::Function, 2 << 2), (ProcedureKind::PropertyGet, 2 << 2 | 1)]
+    {
+        let procedure = ClassProcedure {
+            kind,
+            result: Some(ty(VbaType::Variant)),
+            ..sub("Go", true, vec![parameter("i", VbaType::Long, true)])
+        };
+        let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
+        let method = method_description(&procedure, place, &[at(1)]).unwrap();
+
+        let mut expected = vec![0; 0x20];
+        expected[0x00] = first;
+        expected[0x01] = 1;
+        expected[0x02] = 0x1D;
+        expected[0x04..0x06].copy_from_slice(&[0xFF, 0xFF]);
+        expected[0x0C..0x10].copy_from_slice(&[0, 0, 3, 0x60]);
+        expected.extend([0x1E, 0x08, 0x2F]);
+        assert_eq!(method.data, expected, "{kind:?}");
+        assert_eq!(method.parameters, [Some(at(1)), None]);
+        assert!(method.element_links.is_empty());
+    }
 }

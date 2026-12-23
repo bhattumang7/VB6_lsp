@@ -276,8 +276,8 @@ pub fn compile_project(
 }
 
 /// [`compile_project`] for a project in which the modules named by `classes` are class modules.
-/// A class module may declare variables, and a private one without `Public` variables `Sub`s
-/// without parameters.
+/// A class module may declare variables, and a private one without `Public` variables
+/// procedures.
 pub fn compile_project_with_classes(
     project: ProjectSource,
     classes: &[ClassModule],
@@ -661,14 +661,12 @@ fn compile_module(
         spelled.push(names.intern(&mut shared.arenas, &encode(&member.name, place.code_page)?));
     }
     // The names of a class's `Public` procedures are made along with those of its variables.
-    let mut method_names = Vec::with_capacity(own.methods.subs.len());
-    for sub in &own.methods.subs {
-        method_names.push(if sub.public {
-            Some(names.intern(&mut shared.arenas, &encode(&sub.name, place.code_page)?))
-        } else {
-            None
-        });
-    }
+    let method_names = own.methods.intern_names(
+        &mut shared.arenas,
+        names,
+        &mut tables.parameter_names,
+        place.code_page,
+    )?;
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let variables = variables(source, bound, &places, &mut kinds)?;
@@ -765,7 +763,8 @@ fn compile_module(
                 .subs
                 .iter()
                 .zip(&own.methods.places)
-                .map(|(sub, &place)| method_description(sub, place, &[]))
+                .zip(&method_names.parameters)
+                .map(|((sub, &place), names)| method_description(sub, place, names))
                 .collect();
             let object =
                 ClassFacts::private_object(info, attributes.creatable, layout, variables, methods);
@@ -786,7 +785,7 @@ fn compile_module(
     // The number of procedures fits, or their places would not have been found.
     let method_count = own.methods.subs.len() as u32;
     if own.class.is_some() {
-        tables.set_method_names(place.index, method_names);
+        tables.set_method_names(place.index, method_names.procedures);
     }
     shared.arenas.0[arena.0].records = records;
 
@@ -842,7 +841,7 @@ fn enter_constants(
     Ok(())
 }
 
-fn kind(proc: &BoundProc) -> ProcedureKind {
+pub(crate) fn kind(proc: &BoundProc) -> ProcedureKind {
     match proc.kind {
         ProcKind::Sub => ProcedureKind::Sub,
         ProcKind::Function => ProcedureKind::Function,
