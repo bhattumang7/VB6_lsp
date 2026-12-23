@@ -14,7 +14,7 @@ fn identity() -> ClassIdentity {
 }
 
 fn class_at(module: usize) -> ClassModule {
-    ClassModule { module, identity: identity() }
+    ClassModule { module, identity: identity(), has_qualified_procedures: false }
 }
 
 const CLASS: &str = "Attribute VB_Name = \"Class1\"\n\
@@ -222,7 +222,8 @@ fn refusal(class: &str) -> Unsupported {
 #[test]
 fn a_class_that_declares_anything_is_refused() {
     for text in [
-        "Public Sub F()\nEnd Sub\n",
+        "Public Function F() As Long\nEnd Function\n",
+        "Public Sub F(ByVal a As Long)\nEnd Sub\n",
         "Const C = 1\n",
         "Private Type T\n    a As Long\nEnd Type\n",
         "Enum E\n    A\nEnd Enum\n",

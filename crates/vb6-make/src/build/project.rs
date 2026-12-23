@@ -34,6 +34,10 @@ pub(super) struct Module {
     pub visibility: HashMap<u32, bool>,
     /// The module bound on its own, which is enough to see what it declares.
     pub declarations: BoundModule,
+    /// A procedure of the module is written `Friend`.
+    pub friend_procedures: bool,
+    /// A procedure of the module is written `Static`.
+    pub static_procedures: bool,
     /// The number its descriptor records as the module's methods.
     pub method_count: u32,
     pub class: bool,
@@ -232,6 +236,8 @@ impl Project {
                 let errors = parser.diagnostics.items().to_vec();
                 let spans = std::mem::take(&mut parser.node_spans);
                 let visibility = std::mem::take(&mut parser.decl_public);
+                let friend_procedures = !parser.decl_friend.is_empty();
+                let static_procedures = !parser.decl_static.is_empty();
                 drop(parser);
                 if !errors.is_empty() && first_errors.is_none() {
                     first_errors = Some(BuildError::Source { module: name.clone(), errors });
@@ -247,6 +253,8 @@ impl Project {
                     top,
                     spans,
                     visibility,
+                    friend_procedures,
+                    static_procedures,
                     declarations,
                     method_count,
                     class,

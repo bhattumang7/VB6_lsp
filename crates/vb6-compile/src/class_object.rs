@@ -45,6 +45,9 @@ pub struct ClassIdentity {
 pub struct ClassModule {
     pub module: usize,
     pub identity: ClassIdentity,
+    /// A procedure of the class is written `Friend` or `Static`, which its parser records
+    /// and its nodes do not.
+    pub has_qualified_procedures: bool,
 }
 
 /// The records and values the object information of a class is made of.

@@ -16,7 +16,7 @@ pub(crate) struct ClassAttributes {
 }
 
 /// Refuses a class module that has an attribute or a declaration that is not implemented for
-/// it. A class may declare variables and be documented by `VB_Description` and `VB_HelpID`.
+/// it. A class may declare variables and procedures and be documented by `VB_Description` and `VB_HelpID`.
 /// Only an in-process server (`in_process`) may hold a public one. The documentation of a
 /// private class goes nowhere in the program.
 pub(crate) fn check_class(
@@ -33,7 +33,9 @@ pub(crate) fn check_class(
             | ExprNode::OptionExplicit
             | ExprNode::OptionBase { .. }
             | ExprNode::OptionCompare { .. }
-            | ExprNode::DefType { .. } => {}
+            | ExprNode::DefType { .. }
+            // What a procedure may be is checked once the module is bound.
+            | ExprNode::ProcDecl { .. } => {}
             ExprNode::Attribute { target: None, name, values } => {
                 let name = source.context.sym_name(*name as usize);
                 if !read_attribute(&mut attributes, source, name, values, in_process) {

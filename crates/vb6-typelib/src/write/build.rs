@@ -87,6 +87,12 @@ pub enum BuildError {
     UnsupportedType(u16),
     /// A signature names a coclass of another library instead of its default interface.
     CoClassType(String),
+    /// The named procedure has the id of a public variable: the names it takes are not
+    /// implemented.
+    VariableId(String),
+    /// The first accessor of the named property is not public and names the parameters
+    /// otherwise than the first public one: the names it takes are not implemented.
+    HiddenAccessorNames(String),
 }
 
 pub(super) struct Builder<'p> {

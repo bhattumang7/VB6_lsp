@@ -1,4 +1,4 @@
-//! A project of standard modules and empty class modules, from its bound modules to the bytes
+//! A project of standard modules and class modules, from its bound modules to the bytes
 //! of its object file.
 
 use std::collections::{BTreeSet, HashMap};
@@ -6,7 +6,8 @@ use std::fmt;
 
 use encoding_rs::Encoding;
 use vb6_codegen::{
-    lower_module_in_project, module_data::{DataItem, LayoutError}, Constant as Operand, FrameInfo, FrameVariable, LowerError, ModuleCode,
+    lower_class_module_in_project, lower_module_in_project, module_data::{DataItem, LayoutError}, ClassPlaces,
+    Constant as Operand, FrameInfo, FrameVariable, LowerError, ModuleCode,
     ModuleVariable, ProcCode as Lowered, StaticVariable, ProcedureFrame, TemporaryKind,
     TemporaryList,
 };
@@ -25,6 +26,8 @@ use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::class_attributes::{check_class, ClassAttributes};
 use crate::class_declarations;
+use crate::class_method::method_description;
+use crate::class_procedures::{stub_and_entry, ClassMethods};
 use crate::class_object::{CLASS_STORAGE, CONSTANT_TABLE};
 use crate::public_variable::{
     accessors, description, entries as member_entries, member_places, public_type, ClassTarget,
@@ -36,7 +39,7 @@ use crate::variable::{ClassNames, Declared, KindError, Kinds, NamedTypes, TypedM
 use crate::{
     instance_layout, order_locals, procedure_stub, ClassFacts, ClassIdentity, ClassModule,
     ConstantEntry, ConstantTable, InstanceLayout, LineNumber, ModuleDataRecords, ModuleEntry, ModuleOption, ModuleStatics,
-    NameRecords, Procedure, ProcedureError, ProcedureKind, ProjectFacts, ProjectTables, Slot,
+    Procedure, ProcedureError, ProcedureKind, ProjectFacts, ProjectTables, Slot,
     SlotKind, StandardModule, StringLiterals,
 };
 
@@ -88,8 +91,8 @@ pub struct ProjectSource<'a> {
 /// A part of a project that cannot be compiled.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
-    /// A class module that declares something other than variables, or a `WithEvents`
-    /// variable, or a public class that declares anything at all.
+    /// A class module that declares something that is not implemented for a class, or a
+    /// `WithEvents` variable.
     ClassMember { module: String },
     /// A `Public` variable of a class module of a type that is not implemented for one, or
     /// that cannot be `Public` there.
@@ -273,7 +276,8 @@ pub fn compile_project(
 }
 
 /// [`compile_project`] for a project in which the modules named by `classes` are class modules.
-/// A class module must declare nothing but variables.
+/// A class module may declare variables, and a private one without `Public` variables `Sub`s
+/// without parameters.
 pub fn compile_project_with_classes(
     project: ProjectSource,
     classes: &[ClassModule],
@@ -286,7 +290,8 @@ pub fn compile_project_with_classes(
         .map(|class| {
             let module = &project.modules[class.module];
             let attributes = check_class(module, project.facts.table_option)?;
-            Ok((class.module, Class { identity: class.identity, attributes }))
+            let qualified = class.has_qualified_procedures;
+            Ok((class.module, Class { identity: class.identity, attributes, qualified }))
         })
         .collect::<Result<HashMap<_, _>, CompileError>>()?;
     let code_page = project.code_page;
@@ -358,9 +363,24 @@ pub fn compile_project_with_classes(
     let mut lowered = Vec::new();
     let mut next_arena = shared.arenas.0.len();
     for (index, module) in project.modules.iter().enumerate() {
-        let code = lower_module_in_project(&standard, index, module.arena, OWN_DATA_WORD)
-            .map_err(|error| CompileError::Lower { module: module.name.to_owned(), error })?;
         let class = checked.get(&index).copied();
+        let methods = match class {
+            Some(class) => {
+                let public = class.attributes.public;
+                ClassMethods::of(module, &bound[index], public, class.qualified)?
+            }
+            None => ClassMethods::default(),
+        };
+        let code = if methods.subs.is_empty() {
+            lower_module_in_project(&standard, index, module.arena, OWN_DATA_WORD)
+        } else {
+            let places = ClassPlaces {
+                instance_layout: &|items| instance_layout(items).map(|layout| layout.placements),
+                method_slots: &methods.slots(),
+            };
+            lower_class_module_in_project(&standard, index, module.arena, places)
+        }
+        .map_err(|error| CompileError::Lower { module: module.name.to_owned(), error })?;
         let data_base = builder.reserve_uninitialized(match class {
             Some(_) => CLASS_STORAGE,
             None => MODULE_STORAGE,
@@ -388,7 +408,7 @@ pub fn compile_project_with_classes(
                 })
             })
             .collect();
-        lowered.push(Laid { arena, data_base, storage, statics, code, class, stubs });
+        lowered.push(Laid { arena, data_base, storage, statics, code, class, methods, stubs });
     }
 
     let mut entries = Vec::new();
@@ -406,7 +426,7 @@ pub fn compile_project_with_classes(
         let (entry, output) = compile_module(
             &mut builder,
             &mut shared,
-            &mut tables.names,
+            &mut tables,
             module,
             &typed,
             &lowered,
@@ -515,6 +535,8 @@ struct Laid {
     statics: Option<u32>,
     /// Set for a class module.
     class: Option<Class>,
+    /// The procedures of a class.
+    methods: ClassMethods,
     /// The record of each procedure's stub. A `Declare` has no code, so it has none.
     stubs: Vec<Option<usize>>,
 }
@@ -523,6 +545,8 @@ struct Laid {
 struct Class {
     identity: ClassIdentity,
     attributes: ClassAttributes,
+    /// A procedure of it is written `Friend` or `Static`.
+    qualified: bool,
 }
 
 impl Laid {
@@ -550,12 +574,13 @@ const CREATED_CLASSES: std::ops::Range<usize> = 0x2C..0x2E;
 fn compile_module(
     builder: &mut ObjectBuilder,
     shared: &mut Shared,
-    names: &mut NameRecords,
+    tables: &mut ProjectTables,
     source: &ModuleSource,
     typed: &[TypedModule],
     modules: &[Laid],
     place: &Place,
 ) -> Result<(ModuleEntry, ModuleOutput), CompileError> {
+    let names = &mut tables.names;
     let index = usize::from(place.index);
     let bound = typed[index].bound;
     let own = &modules[usize::from(place.index)];
@@ -635,6 +660,15 @@ fn compile_module(
     for member in &members {
         spelled.push(names.intern(&mut shared.arenas, &encode(&member.name, place.code_page)?));
     }
+    // The names of a class's `Public` procedures are made along with those of its variables.
+    let mut method_names = Vec::with_capacity(own.methods.subs.len());
+    for sub in &own.methods.subs {
+        method_names.push(if sub.public {
+            Some(names.intern(&mut shared.arenas, &encode(&sub.name, place.code_page)?))
+        } else {
+            None
+        });
+    }
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let variables = variables(source, bound, &places, &mut kinds)?;
@@ -666,6 +700,8 @@ fn compile_module(
     let mut records = Vec::new();
     let mut outputs = Vec::new();
     let mut flagged = 0;
+    // Where in a class's function table each procedure's entry goes.
+    let mut table = Vec::new();
     let mut procedures = procedures.into_iter();
     for (proc, lowered) in bound.procs.iter().zip(&code.procs) {
         // A `Declare` takes its place among the procedures and has no code.
@@ -679,7 +715,17 @@ fn compile_module(
             .map_err(|_| ProcedureError::TooLarge)?;
         let code = ProcCode { section, code_len };
         let spelled = encode(source.context.sym_name(proc.sym_id as usize), place.code_page)?;
-        records.push(procedure_stub(place.name, &spelled, kind(proc), place.code_page, code));
+        if own.class.is_some() {
+            let method = slots.len();
+            // The object information goes ahead of these records.
+            let at = Ref { arena, record: records.len() + 1, offset: 0 };
+            let sub = &own.methods.subs[method];
+            let (record, entry) = stub_and_entry(place.name, &spelled, sub, code, at);
+            records.push(record);
+            table.push((own.methods.places[method].slot, entry));
+        } else {
+            records.push(procedure_stub(place.name, &spelled, kind(proc), place.code_page, code));
+        }
         slots.push(Some(code));
         outputs.push((section, Some(descriptor)));
         flagged += u16::from(flags & COUNTED_PROCEDURE != 0);
@@ -712,7 +758,17 @@ fn compile_module(
                     Some(description(member, place, name))
                 })
                 .collect();
-            let object = ClassFacts::private_object(info, attributes.creatable, layout, variables, Vec::new());
+            table.sort_by_key(|&(slot, _)| slot);
+            entries.extend(table.into_iter().map(|(_, entry)| Some(entry)));
+            let methods = own
+                .methods
+                .subs
+                .iter()
+                .zip(&own.methods.places)
+                .map(|(sub, &place)| method_description(sub, place, &[]))
+                .collect();
+            let object =
+                ClassFacts::private_object(info, attributes.creatable, layout, variables, methods);
             let body = Body::PrivateObject(Box::new(object));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
             let mut object_info = class.object_info(object_info, at, entries, [None, None]);
@@ -727,6 +783,11 @@ fn compile_module(
         _ => object_info,
     };
     records.insert(0, object_info);
+    // The number of procedures fits, or their places would not have been found.
+    let method_count = own.methods.subs.len() as u32;
+    if own.class.is_some() {
+        tables.set_method_names(place.index, method_names);
+    }
     shared.arenas.0[arena.0].records = records;
 
     let entry = ModuleEntry {
@@ -734,7 +795,7 @@ fn compile_module(
         data,
         storage: own.storage,
         statics,
-        method_count: if class.is_some() { 0 } else { source.method_count },
+        method_count: if class.is_some() { method_count } else { source.method_count },
         word_24: place.code_page_id.into(),
         option,
         class: class.is_some(),

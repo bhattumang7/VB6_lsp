@@ -2,6 +2,7 @@
 
 mod class_layout;
 mod class_method;
+mod class_procedures;
 mod class_attributes;
 mod class_declarations;
 mod class_object;

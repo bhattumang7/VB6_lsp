@@ -73,7 +73,7 @@ fn declared_names(member: &Member) -> Vec<String> {
 /// The names a public procedure is published with. They are those of the first procedure
 /// with its id, so the accessors of a property all take the names of the one declared first,
 /// each as many as it has places for.
-fn published_names(class: &Class, procedure: &Procedure) -> Vec<String> {
+fn published_names(class: &Class, procedure: &Procedure) -> Result<Vec<String>, BuildError> {
     let member = &procedure.member;
     let shares_id = |p: &&Procedure| p.member.id == member.id;
     let assigns = matches!(member.invoke, InvokeKind::PropertyLet | InvokeKind::PropertySet);
@@ -84,18 +84,15 @@ fn published_names(class: &Class, procedure: &Procedure) -> Vec<String> {
         names
     };
     if class.variables.iter().chain(&class.with_events_variables).any(|v| v.getter.id == member.id) {
-        unimplemented!("name the parameters of `{}`, which has the id of a public variable", member.name);
+        return Err(BuildError::VariableId(member.name.clone()));
     }
     let first_public = class.procedures.iter().filter(|p| p.public).find(shares_id).unwrap_or(procedure);
     let names = taken(first_public);
     let first = class.procedures.iter().find(shares_id).unwrap_or(procedure);
     if !first.public && taken(first) != names {
-        unimplemented!(
-            "name the parameters of `{}`, whose first accessor is not public and names them differently",
-            member.name
-        );
+        return Err(BuildError::HiddenAccessorNames(member.name.clone()));
     }
-    names
+    Ok(names)
 }
 
 /// A member as a dispatch interface of events declares it.
@@ -234,7 +231,7 @@ impl Builder<'_> {
         for procedure in class.procedures.iter().filter(|p| p.public) {
             let mut member = procedure.member.clone();
             member.kind = FunctionKind::PureVirtual;
-            self.add_function(ty, next, &member, published_names(class, procedure))?;
+            self.add_function(ty, next, &member, published_names(class, procedure)?)?;
             next += 1;
         }
         if class.repeat_base_members {

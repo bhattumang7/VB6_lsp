@@ -16,6 +16,7 @@ fn compiled(main: &str, class: &str) -> Result<Vec<u8>, CompileError> {
         &[ClassModule {
             module: 1,
             identity: ClassIdentity { build_id: [0xA1; 16], interface_id: [0xB2; 16] },
+            has_qualified_procedures: false,
         }],
         start,
         b"a.obj",
@@ -263,6 +264,7 @@ fn compiled_with_two_classes(variables: &str) -> Result<Vec<u8>, CompileError> {
     let identity = |module, seed: u8| ClassModule {
         module,
         identity: ClassIdentity { build_id: [seed; 16], interface_id: [seed + 1; 16] },
+        has_qualified_procedures: false,
     };
     compile_project_with_classes(
         project(vec![main.module(), other.module(), class.module()]),

@@ -21,7 +21,7 @@ use super::link_program::{link_program, OutputFile};
 use super::project::{Module, Project};
 use super::public_items::is_public_class;
 use super::type_library::add_type_library;
-use super::{BuildError, BuildInput};
+use super::{BuildError, BuildInput, Unsupported};
 use crate::icon::{icon_resources, IconIds};
 use crate::options::BuildOptions;
 use crate::program::{
@@ -209,6 +209,12 @@ pub(super) fn make(
             .collect(),
     };
 
+    // The locals of a `Static` procedure are not compiled as `Static` ones.
+    if let Some(module) = modules.iter().find(|module| !module.class && module.static_procedures) {
+        let (part, name) = (Unsupported::StaticProcedure, module.name.clone());
+        return Err(BuildError::Unsupported { part, name });
+    }
+
     let new_identifier = || (input.new_identifier)().ok_or(BuildError::NoIdentifier);
     let classes = modules
         .iter()
@@ -223,7 +229,9 @@ pub(super) fn make(
                     None => new_identifier()?,
                 },
             };
-            Ok(ClassModule { module, identity })
+            let Module { friend_procedures, static_procedures, .. } = modules[module];
+            let has_qualified_procedures = friend_procedures || static_procedures;
+            Ok(ClassModule { module, identity, has_qualified_procedures })
         })
         .collect::<Result<Vec<_>, BuildError>>()?;
 

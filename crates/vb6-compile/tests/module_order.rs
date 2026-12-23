@@ -61,6 +61,7 @@ fn a_class_naming_a_later_class_is_refused() {
     let at = |module: usize| ClassModule {
         module,
         identity: ClassIdentity { build_id: [module as u8; 16], interface_id: [0xB2; 16] },
+        has_qualified_procedures: false,
     };
     for text in ["Public c As Class2\n", "Public c As New Class2\n"] {
         let (one, two) = (class("Class1", text), class("Class2", ""));

@@ -312,21 +312,25 @@ fn a_hidden_first_accessor_that_names_alike_changes_nothing() {
 }
 
 #[test]
-#[should_panic(expected = "first accessor is not public")]
 fn a_hidden_first_accessor_that_names_otherwise_is_not_implemented() {
     use InvokeKind::{PropertyGet as Get, PropertyLet as Let};
-    published(vec![(false, accessor(Get, &["a"], "")), (true, accessor(Let, &["b"], "v"))]);
+    let mut c = class("Thing");
+    c.procedures = vec![
+        Procedure { public: false, member: accessor(Get, &["a"], "") },
+        Procedure { public: true, member: accessor(Let, &["b"], "v") },
+    ];
+    let refused = build(&project(vec![c]));
+    assert_eq!(refused, Err(BuildError::HiddenAccessorNames("P".into())));
 }
 
 #[test]
-#[should_panic(expected = "id of a public variable")]
 fn a_procedure_with_the_id_of_a_variable_is_not_implemented() {
     let mut c = class("Thing");
     let v = variable("X", TypeDesc::Simple(3));
     let id = v.getter.id;
     c.variables.push(v);
     c.procedures = vec![Procedure { public: true, member: member("Run", id, InvokeKind::Method, vec![]) }];
-    built(&project(vec![c]));
+    assert_eq!(build(&project(vec![c])), Err(BuildError::VariableId("Run".into())));
 }
 
 #[test]

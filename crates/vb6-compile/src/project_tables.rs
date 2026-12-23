@@ -1,5 +1,7 @@
 //! The object table and the project information of a project.
 
+use std::collections::BTreeMap;
+
 use vb6_image::{
     ArenaId, Arenas, Body, BssSymbol, ObjectDescriptor, ObjectStorage, ObjectTable, ProjectInfo,
     Record, Ref, Word,
@@ -116,6 +118,8 @@ pub struct ProjectTables {
     table: Ref,
     info: Ref,
     modules: Vec<(Vec<u8>, Ref)>,
+    /// The names each class module lists for its procedures, by the module's position.
+    method_names: BTreeMap<u16, Vec<Option<Ref>>>,
     project_name: Ref,
     description: Option<Ref>,
     help_file: Option<Ref>,
@@ -160,7 +164,17 @@ impl ProjectTables {
         };
         let description = text(&facts.description);
         let help_file = text(&facts.help_file);
-        ProjectTables { names, table, info, modules, project_name, description, help_file, facts }
+        ProjectTables {
+            names,
+            table,
+            info,
+            modules,
+            method_names: BTreeMap::new(),
+            project_name,
+            description,
+            help_file,
+            facts,
+        }
     }
 
     /// Where the object table is.
@@ -173,14 +187,22 @@ impl ProjectTables {
         Ref { offset: 0x54 + 0x30 * u32::from(index), ..self.table }
     }
 
+    /// What the class module at `index` lists for its procedures: one item per procedure in
+    /// declaration order, set for those that are `Public`. Their number is the module's
+    /// `method_count`.
+    pub fn set_method_names(&mut self, index: u16, names: Vec<Option<Ref>>) {
+        self.method_names.insert(index, names);
+    }
+
     /// Fills the two records. `entries` has one item per module, in the project's order.
-    pub fn finish(self, arenas: &mut Arenas, entries: &[ModuleEntry]) {
+    pub fn finish(mut self, arenas: &mut Arenas, entries: &[ModuleEntry]) {
         assert_eq!(entries.len(), self.modules.len(), "one entry per module");
         let count = u16::try_from(entries.len()).expect("fewer than 0x10000 modules");
         let objects = entries
             .iter()
             .zip(&self.modules)
-            .map(|(entry, (module, name))| {
+            .zip(0u16..)
+            .map(|((entry, (module, name)), index)| {
                 let symbol = [b"_", module.as_slice()].concat();
                 ObjectDescriptor {
                     info: Some(entry.info),
@@ -192,7 +214,9 @@ impl ProjectTables {
                     }),
                     name: Some(*name),
                     method_count: entry.method_count,
-                    method_names: entry.class.then(Vec::new),
+                    method_names: entry
+                        .class
+                        .then(|| self.method_names.remove(&index).unwrap_or_default()),
                     header_24: entry.word_24,
                     flags: if entry.class {
                         class_descriptor_flags(entry.option, entry.public)

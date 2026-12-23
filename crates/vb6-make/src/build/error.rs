@@ -18,6 +18,8 @@ use crate::user_resources::ResourceFileError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsupported {
     Form,
+    /// A `Static` procedure of a standard module.
+    StaticProcedure,
     /// A class module whose header is missing or says more than that the class
     /// is for its own project.
     ClassHeader,

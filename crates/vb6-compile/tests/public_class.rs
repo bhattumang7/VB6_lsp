@@ -22,7 +22,7 @@ fn compiled(class: &str, in_process: bool) -> Result<Object, CompileError> {
     let identity = ClassIdentity { build_id: [0xA1; 16], interface_id: [0xB2; 16] };
     let bytes = compile_project_with_classes(
         project,
-        &[ClassModule { module: 0, identity }],
+        &[ClassModule { module: 0, identity, has_qualified_procedures: false }],
         start,
         b"a.obj",
         0x1234_5678,
