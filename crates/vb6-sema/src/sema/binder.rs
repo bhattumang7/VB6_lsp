@@ -80,7 +80,7 @@ pub const ERR_SUB_OR_FUNCTION_NOT_DEFINED: u16 = 0x23;
 /// reachable from the use site.
 pub const ERR_METHOD_OR_DATA_MEMBER_NOT_FOUND: u16 = 461;
 
-use crate::frontend::ast::{ExprArena, ExprNode, FileIoKind, NodeId, NodeSpans, ProcKind, Span};
+use crate::frontend::ast::{AstLit, ExprArena, ExprNode, FileIoKind, NodeId, NodeSpans, ProcKind, Span};
 use crate::frontend::diagnostics::Diagnostics;
 use crate::frontend::scanner::ScannerContext;
 use crate::sema::builtins::is_builtin;
@@ -91,7 +91,8 @@ use crate::sema::project::{
 };
 use crate::sema::symbol::{
     ArrayBound,
-    AccessorKind, BoundEnumDecl, BoundEnumMember, BoundModule, BoundParam, BoundProc,
+    AccessorKind, BoundEnumDecl, BoundEnumMember, BoundImport, BoundModule, BoundParam, BoundProc,
+    ParamDefault,
     BoundTypeDecl, BoundTypeMember, BoundVar, BuiltinCall, ClassMemberSlot, CompareMode, DeclTypeNames,
     ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RuntimeArg,
     TypeName, UnaryIntrinsic,
@@ -244,6 +245,12 @@ enum Inference {
 }
 
 // ── Internal binder state ─────────────────────────────────────────────────────
+
+/// What the named type of an `Optional` parameter is.
+enum NamedParam {
+    Enum,
+    Object,
+}
 
 struct Binder<'a> {
     ctx: &'a ScannerContext,
@@ -562,6 +569,7 @@ impl<'a> Binder<'a> {
         if self.project.is_some() {
             self.compute_declaration_types();
         }
+        self.evaluate_defaults();
 
         // Pass 2: bind module-level declaration expressions in module scope —
         // array bounds (`Dim a(1 To MAX)`), `Const`/enum values, and type-member
@@ -593,6 +601,61 @@ impl<'a> Binder<'a> {
         self.check_byval_user_types();
         self.check_name_uses();
         self.check_assignment_targets();
+    }
+
+    /// Work out the defaults of the `Optional` parameters, which can use every
+    /// constant and enumeration of the module.
+    fn evaluate_defaults(&mut self) {
+        for proc_idx in 0..self.procs.len() {
+            let Some(ExprNode::ArgList { args }) = self.proc_param_nodes[proc_idx].map(|p| self.arena.get(p)) else {
+                continue;
+            };
+            for (param_idx, &node) in args.iter().enumerate() {
+                if let ExprNode::ParamDef { default: Some(init), .. } = self.arena.get(node) {
+                    let default = self.default_of_param(proc_idx, param_idx, *init);
+                    self.procs[proc_idx].params[param_idx].default = Some(default);
+                }
+            }
+        }
+    }
+
+    fn default_of_param(&self, proc_idx: usize, param_idx: usize, init: NodeId) -> ParamDefault {
+        let evaluated = |ty: Option<&VbaType>| {
+            self.with_constants(&[], Context::Other, |names| names.default(init, ty))
+        };
+        match &self.procs[proc_idx].params[param_idx].vba_type {
+            VbaType::Array(_) => ParamDefault::Unevaluated,
+            VbaType::Variant | VbaType::Object => evaluated(None),
+            ty @ VbaType::UserDefined(_) => {
+                let written = self.param_names[proc_idx][param_idx].as_ref();
+                match self.named_param_kind(ty, written) {
+                    Some(NamedParam::Enum) => evaluated(Some(&VbaType::Long)),
+                    Some(NamedParam::Object) => evaluated(None),
+                    // Only an object can be `Nothing`, whatever its type is.
+                    None => match evaluated(None) {
+                        ParamDefault::Nothing => ParamDefault::Nothing,
+                        _ => ParamDefault::Unevaluated,
+                    },
+                }
+            }
+            ty => evaluated(Some(ty)),
+        }
+    }
+
+    /// What the named type of a parameter is, if that is known here.
+    fn named_param_kind(&self, ty: &VbaType, written: Option<&TypeName>) -> Option<NamedParam> {
+        let written = written?;
+        let own = written.qualifier.is_none()
+            && self.enum_decls.iter().any(|e| self.name_of(e.sym_id) == written.name);
+        if own {
+            return Some(NamedParam::Enum);
+        }
+        self.project?;
+        match self.sem_of_declared(ty, Some(written)) {
+            SemType::Value(VbaType::Long) => Some(NamedParam::Enum),
+            SemType::Class { .. } | SemType::Lib { .. } => Some(NamedParam::Object),
+            _ => None,
+        }
     }
 
     /// A user-defined type cannot be passed `ByVal`.
@@ -798,12 +861,21 @@ impl<'a> Binder<'a> {
                 let is_public = self.vis(id, true); // enums default Public
                 self.collect_enum_decl(sym_id, &members_clone, name_span, is_public);
             }
-            ExprNode::DeclareDecl { kind, name, params, ret_type, .. } => {
+            ExprNode::DeclareDecl { kind, name, lib, alias, params, ret_type } => {
                 // A `Declare` (external API) is a callable procedure with no body.
                 // Collecting it lets calls resolve (so they are not falsely
                 // flagged "Sub or Function not defined"). `body = u32::MAX` marks
                 // the missing body; the body-binding pass skips it.
                 self.collect_top_proc(id, *kind, *name, *params, *ret_type, NodeId(u32::MAX));
+                let text = |node: NodeId| match self.arena.get(node) {
+                    ExprNode::Literal { lit: AstLit::Str(text) } => Some(text.clone()),
+                    _ => None,
+                };
+                let import = text(*lib)
+                    .map(|library| BoundImport { library, alias: alias.and_then(text) });
+                if let Some(declared) = self.procs.last_mut() {
+                    declared.import = import;
+                }
             }
             ExprNode::OptionExplicit => {
                 self.option_explicit = true;
@@ -948,6 +1020,7 @@ impl<'a> Binder<'a> {
             locals: Vec::new(),  // filled in during body pass
             body: body_id.0,
             is_public,
+            import: None,
             name_span,
         }
     }
@@ -990,12 +1063,14 @@ impl<'a> Binder<'a> {
                     if flags & 0x08 != 0 { VbaType::Array(Box::new(t)) } else { t }
                 },
                 flags: ParamFlags::from_bits(*flags),
+                default: None, // filled in once every constant is known
                 name_span: self.spans.get(id),
             },
             _ => BoundParam {
                 sym_id:   0,
                 vba_type: VbaType::Variant,
                 flags:    ParamFlags::default(),
+                default:  None,
                 name_span: Span::DUMMY,
             },
         }

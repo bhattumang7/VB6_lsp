@@ -6,7 +6,7 @@
 //! compiles, so a constant that needs it (other than the digits of a whole
 //! number) is left without a value.
 
-use super::symbol::{BoundEnumDecl, BoundVar, CompareMode};
+use super::symbol::{BoundEnumDecl, BoundVar, CompareMode, ParamDefault};
 use super::types::VbaType;
 use crate::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, NodeId};
 use crate::frontend::const_eval::{evaluate, Binding, ConstEnv, Context, Evaluated};
@@ -77,6 +77,25 @@ impl Constants<'_> {
             ConstValue::Nothing => return None,
         };
         Some(Constant { vba_type, number, literal })
+    }
+
+    /// The default of an `Optional` parameter written as the expression `init`,
+    /// converted to `ty`, or kept in its own type if `ty` is `None`.
+    pub fn default(&self, init: NodeId, ty: Option<&VbaType>) -> ParamDefault {
+        if matches!(self.operand(init).map(|o| o.value), Some(ConstValue::Nothing)) {
+            return if ty.is_none() { ParamDefault::Nothing } else { ParamDefault::Unevaluated };
+        }
+        let Constant { vba_type: Some(vba_type), number, literal } = self.value(init, ty) else {
+            return ParamDefault::Unevaluated;
+        };
+        let whole = |v: i64| match vba_type {
+            VbaType::Long => i32::try_from(v).ok().map(AstLit::Long),
+            _ => i32::try_from(v).ok().map(AstLit::Int),
+        };
+        match number.map_or(literal, whole) {
+            Some(value) => ParamDefault::Value { vba_type, value },
+            None => ParamDefault::Unevaluated,
+        }
     }
 
     /// The value of an `Enum` member written as the expression `init`, which is

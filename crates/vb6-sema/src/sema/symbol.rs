@@ -1,6 +1,6 @@
 //! Symbol table entries produced by the binder.
 
-use crate::frontend::ast::{ProcKind, Span};
+use crate::frontend::ast::{AstLit, ProcKind, Span};
 use crate::frontend::diagnostics::Diagnostics;
 use crate::sema::types::VbaType;
 
@@ -31,6 +31,34 @@ impl ParamFlags {
     }
 }
 
+/// The default an `Optional` parameter is declared with.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ParamDefault {
+    /// The value, converted to the parameter's type (`Long` for an `Enum`). A
+    /// `Variant` or object parameter keeps the value in its own type.
+    Value {
+        /// The type of the value.
+        vba_type: VbaType,
+        /// The value; a `Byte` is written as an `Integer`.
+        value: AstLit,
+    },
+    /// `Nothing`.
+    Nothing,
+    /// A default is written but could not be worked out here: it uses a name
+    /// this module does not declare, or depends on the locale.
+    Unevaluated,
+}
+
+/// Where the procedure of a `Declare` comes from, as written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BoundImport {
+    /// The text after `Lib`.
+    pub library: Box<str>,
+    /// The text after `Alias`; `#` and a number for a procedure imported by
+    /// ordinal. Without one the procedure is imported by its own name.
+    pub alias: Option<Box<str>>,
+}
+
 /// A bound procedure parameter.
 #[derive(Debug, Clone)]
 pub struct BoundParam {
@@ -39,6 +67,8 @@ pub struct BoundParam {
     /// Declared type (Variant if no `As` clause).
     pub vba_type: VbaType,
     pub flags: ParamFlags,
+    /// The default written for an `Optional` parameter, if one is.
+    pub default: Option<ParamDefault>,
     /// Source span of the parameter-name identifier (for LSP go-to-definition).
     pub name_span: Span,
 }
@@ -233,6 +263,8 @@ pub struct BoundProc {
     /// NodeId of the body block node.
     pub body: u32,
     pub is_public: bool,
+    /// For a `Declare`, the library and name it is imported by.
+    pub import: Option<BoundImport>,
     /// Source span of the procedure-name identifier (for LSP go-to-definition).
     pub name_span: Span,
 }

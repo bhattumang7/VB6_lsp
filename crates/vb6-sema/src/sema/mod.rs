@@ -17,9 +17,9 @@ pub use project::{
     Access, Arity, MemberHit, MemberLookup, MemberStatus, ProjectScope, Qualifier, SemType,
 };
 pub use symbol::{
-    AccessorKind, BoundEnumDecl, BoundEnumMember, BoundModule, BoundParam, BoundProc,
+    AccessorKind, BoundEnumDecl, BoundEnumMember, BoundImport, BoundModule, BoundParam, BoundProc,
     ArrayBound, BoundTypeDecl, BoundTypeMember, BoundVar, BuiltinCall, ClassMemberSlot, CompareMode, DeclTypeNames,
-    ExternalClass, ExternalDecl, NameResolution, ParamFlags, ResolvedClassMember, RuntimeArg, TypeName,
+    ExternalClass, ExternalDecl, NameResolution, ParamDefault, ParamFlags, ResolvedClassMember, RuntimeArg, TypeName,
     UnaryIntrinsic,
 };
 pub use operators::{operator_types, unary_type, OperatorTypes};

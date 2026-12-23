@@ -92,6 +92,7 @@ fn long_param(sym_id: u32, by_val: bool) -> BoundParam {
             is_array: false,
             param_array: false,
         },
+        default: None,
         name_span: Span::default(),
     }
 }
@@ -117,6 +118,7 @@ fn make_proc(
         locals,
         body: body.0,
         is_public: false,
+        import: None,
         name_span: Span::default(),
     }
 }
