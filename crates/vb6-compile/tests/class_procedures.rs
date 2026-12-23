@@ -150,8 +150,7 @@ fn a_class_with_only_private_subs_lists_no_names() {
 fn what_is_not_implemented_for_a_procedure_of_a_class_is_refused() {
     let module = "Class1".to_owned();
     for body in [
-        "Public Sub Go(ParamArray a() As Variant)\nEnd Sub\n",
-        "Public Sub Go(a() As Long)\nEnd Sub\n",
+        "Public Sub Go(a() As Class1)\nEnd Sub\n",
         "Public Sub Go(a As Class1)\nEnd Sub\n",
         "Public Function Go() As Long()\nEnd Function\n",
         "Public Function Go() As Class1\nEnd Function\n",
@@ -568,5 +567,34 @@ fn a_procedure_named_like_a_handler_of_no_event_of_a_class_is_an_ordinary_one() 
         let table = follow(&object, info + 0x24).unwrap();
         let descriptor = follow(&object, table).unwrap();
         assert_eq!(le16(text, descriptor + 0x0C), 0, "{name}");
+    }
+}
+
+#[test]
+fn the_array_parameters_of_a_public_procedure_are_described() {
+    let source = format!(
+        "{HEAD}Public Sub Go(a() As Long, ByVal n As Long, s() As String)\nEnd Sub\n\
+         Private Sub Hidden(v() As Variant)\nEnd Sub\n"
+    );
+    let object = read(&build_with(&source, false).unwrap());
+    let (info, private) = class_records(&object);
+    let text = &object.section(".text").data;
+    let methods = follow(&object, private + 0x18).unwrap();
+    let go = follow(&object, methods).unwrap();
+    assert_eq!((follow(&object, methods + 4), le32(text, methods + 4)), (None, 0));
+
+    assert_eq!(text_at(&object, go, 4), hex("0c 00 1d 00"));
+    assert_eq!(text_at(&object, go + 0x20, 8), hex("1e 68 00 00 08 70 00 00"));
+    let list = follow(&object, go + 0x10).unwrap();
+    for (index, name) in [b"a\0", b"n\0", b"s\0"].into_iter().enumerate() {
+        let at = follow(&object, list + 4 * index as u32).unwrap();
+        assert_eq!(text_at(&object, at, 2), name);
+    }
+
+    // Each array is passed as one address.
+    let table = follow(&object, info + 0x24).unwrap();
+    for (index, taken) in [(0, 0x10), (1, 8)] {
+        let descriptor = follow(&object, table + 4 * index).unwrap();
+        assert_eq!(le16(text, descriptor + 4), taken, "procedure {index}");
     }
 }

@@ -1,7 +1,7 @@
 use vb6_compile::{
     method_description, method_places, method_stub, public_type, sink_entry, table_entry,
     ClassEvent, ClassProcedure, MethodParameter, MethodPlace, ProcedureKind, PublicMember,
-    PublicType,
+    ParameterShape, PublicType,
 };
 use vb6_image::{ArenaId, Body, ProcCode, Ref};
 use vb6_object::ObjectBuilder;
@@ -17,7 +17,7 @@ fn sub(name: &str, public: bool, parameters: Vec<MethodParameter>) -> ClassProce
 }
 
 fn parameter(name: &str, vba: VbaType, by_value: bool) -> MethodParameter {
-    MethodParameter { name: name.to_owned(), ty: ty(vba), by_value, optional: false, default: None }
+    MethodParameter { name: name.to_owned(), ty: ty(vba), by_value, shape: ParameterShape::Single, optional: false, default: None }
 }
 
 fn variable(name: &str, vba: VbaType, position: u16) -> PublicMember {
@@ -180,6 +180,72 @@ fn a_stub_takes_nothing_from_its_object_unless_it_handles_an_event_of_the_class(
 fn the_table_points_past_the_adjustment_and_the_sink_at_it() {
     assert_eq!(table_entry(at(3)), Ref { offset: 11, ..at(3) });
     assert_eq!(sink_entry(at(3)), Ref { offset: 4, ..at(3) });
+}
+
+fn shaped(vba: VbaType, shape: ParameterShape) -> MethodParameter {
+    MethodParameter { shape, ..parameter("a", vba, false) }
+}
+
+/// The description of a `Public` `Sub`, or `Function` returning a `Long`, with `parameters`.
+fn described(function: bool, parameters: Vec<MethodParameter>) -> Vec<u8> {
+    let names: Vec<Ref> = (0..parameters.len()).map(at).collect();
+    let mut procedure = sub("Go", true, parameters);
+    if function {
+        procedure.kind = ProcedureKind::Function;
+        procedure.result = Some(ty(VbaType::Long));
+    }
+    let place = MethodPlace { id: 0x6003_0000, slot: 0x1C };
+    method_description(&procedure, place, &names).unwrap().data
+}
+
+fn header(count: u8, variants: u8) -> Vec<u8> {
+    let mut header = vec![0; 0x20];
+    header[0x00] = count << 2;
+    header[0x01] = variants;
+    header[0x02] = 0x1D;
+    header[0x04..0x06].copy_from_slice(&[0xFF, 0xFF]);
+    header[0x0C..0x10].copy_from_slice(&[0, 0, 3, 0x60]);
+    header
+}
+
+#[test]
+fn an_array_parameter_is_followed_by_its_number_of_dimensions() {
+    // Each array starts at an odd place, and ends before the next even pair of bytes.
+    let parameters = vec![
+        shaped(VbaType::Long, ParameterShape::Array),
+        parameter("k", VbaType::Long, true),
+        shaped(VbaType::String, ParameterShape::Array),
+    ];
+    let mut expected = header(4, 1);
+    expected.extend([0x1E, 0x68, 0, 0, 0x08, 0x70, 0, 0, 0x28]);
+    assert_eq!(described(true, parameters), expected);
+
+    // At an even place a byte stands between the element and the number.
+    let parameters = vec![
+        parameter("k", VbaType::Long, true),
+        shaped(VbaType::Object, ParameterShape::Array),
+        parameter("v", VbaType::Variant, true),
+    ];
+    let mut expected = header(3, 0);
+    expected.extend([0x1E, 0x08, 0x7B, 0, 0, 0, 0x0F]);
+    assert_eq!(described(false, parameters), expected);
+}
+
+#[test]
+fn a_param_array_is_an_array_of_variants_that_fills_the_optional_count() {
+    let parameters = || {
+        vec![
+            parameter("n", VbaType::Long, true),
+            shaped(VbaType::Variant, ParameterShape::ParamArray),
+        ]
+    };
+    let mut expected = header(2, 0xFC);
+    expected.extend([0x1E, 0x08, 0x6F, 0, 0, 0]);
+    assert_eq!(described(false, parameters()), expected);
+
+    let mut expected = header(3, 0xFD);
+    expected.extend([0x1E, 0x08, 0x6F, 0, 0, 0, 0x28]);
+    assert_eq!(described(true, parameters()), expected);
 }
 
 #[test]

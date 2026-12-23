@@ -29,7 +29,7 @@ pub use class_declarations::{class_member_declarations, class_variable_declarati
 pub use class_layout::{instance_layout, InstanceLayout};
 pub use class_method::{
     method_description, method_places, method_stub, sink_entry, table_entry, ClassEvent, ClassProcedure,
-    MethodParameter, MethodPlace,
+    MethodParameter, MethodPlace, ParameterShape,
 };
 pub use class_object::{ClassFacts, ClassIdentity, ClassModule};
 pub use compile::{

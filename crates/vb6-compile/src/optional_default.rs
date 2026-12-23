@@ -5,7 +5,7 @@ use vb6_sema::frontend::ast::AstLit;
 use vb6_sema::sema::{ParamDefault, VbaType};
 use vb6_typelib::write::Value;
 
-use crate::class_method::MethodParameter;
+use crate::class_method::{MethodParameter, ParameterShape};
 use crate::compile::{encode, CompileError};
 
 const VT_EMPTY: u16 = 0;
@@ -46,8 +46,12 @@ pub(crate) fn declared_default(default: &ParamDefault) -> Option<Value> {
     })
 }
 
-/// How many of the last `Optional` parameters are `Variant`s without a default.
+/// How many of the last `Optional` parameters are `Variant`s without a default, or
+/// [`PARAM_ARRAY`] for a procedure with a `ParamArray`.
 pub(crate) fn optional_variants(parameters: &[MethodParameter]) -> u8 {
+    if parameters.iter().any(|parameter| parameter.shape == ParameterShape::ParamArray) {
+        return PARAM_ARRAY;
+    }
     let mut count: u8 = 0;
     for parameter in parameters.iter().filter(|parameter| parameter.optional) {
         let plain = parameter.default.is_none() && parameter.ty.automation == VT_VARIANT;

@@ -107,7 +107,8 @@ fn a_function_counts_the_optional_variants_beside_its_result() {
 
 fn parameter(ty: VbaType, default: Option<Value>) -> MethodParameter {
     let ty = public_type(&ty).unwrap();
-    MethodParameter { name: "p".to_owned(), ty, by_value: true, optional: true, default }
+    let shape = ParameterShape::Single;
+    MethodParameter { name: "p".to_owned(), ty, shape, by_value: true, optional: true, default }
 }
 
 #[test]
@@ -176,7 +177,6 @@ fn defaults_that_are_not_implemented_are_refused() {
         "Optional a As Byte = 1",
         "Optional a As Variant = Nothing",
         "Optional a As Object = Nothing",
-        "ParamArray a()",
     ] {
         let refused = build(&format!("Public Sub Go({parameter})\nEnd Sub\n"));
         let module = "Class1".to_owned();
@@ -186,4 +186,14 @@ fn defaults_that_are_not_implemented_are_refused() {
             "{parameter}: {refused:?}"
         );
     }
+}
+
+/// The code of a procedure with a `ParamArray` is not implemented.
+#[test]
+fn the_code_of_a_param_array_procedure_is_refused() {
+    let refused = build("Public Sub Go(ParamArray a())\nEnd Sub\n");
+    assert!(
+        matches!(&refused, Err(CompileError::Lower { module, .. }) if module == "Class1"),
+        "{refused:?}"
+    );
 }

@@ -8,7 +8,7 @@ use vb6_sema::sema::{BoundModule, BoundParam, BoundProc, VbaType};
 
 use crate::class_method::{
     method_description, method_stub, places_after, ClassEvent, ClassProcedure, MethodParameter,
-    MethodPlace,
+    MethodPlace, ParameterShape,
 };
 use crate::compile::{encode, kind, CompileError, ModuleSource, Unsupported};
 use crate::optional_default::{declared_default, default_constants};
@@ -41,8 +41,8 @@ pub(crate) struct ClassMethods {
 }
 
 impl ClassMethods {
-    /// The procedures of the class bound as `bound`. Their parameters are neither a `ParamArray` nor an array, and they and their
-    /// results have a type a `Public` variable can have. `Class_Initialize` and
+    /// The procedures of the class bound as `bound`. Their parameters, the elements of their
+    /// array parameters and their results have a type a `Public` variable can have. `Class_Initialize` and
     /// `Class_Terminate` are implemented as `Private Sub`s without parameters.
     ///
     /// `qualified` says that a procedure is written `Friend` or `Static`.
@@ -186,7 +186,20 @@ fn class_procedure(source: &ModuleSource, proc: &BoundProc) -> Option<ClassProce
 
 /// `None` for a parameter that is not implemented.
 fn parameter(source: &ModuleSource, param: &BoundParam) -> Option<MethodParameter> {
-    if param.flags.param_array || param.flags.is_array {
+    let shape = if param.flags.param_array {
+        ParameterShape::ParamArray
+    } else if param.flags.is_array {
+        ParameterShape::Array
+    } else {
+        ParameterShape::Single
+    };
+    // An array is passed by reference and is never `Optional`; a `ParamArray` holds `Variant`s.
+    let ty = match (&param.vba_type, shape) {
+        (ty, ParameterShape::Single) => ty,
+        (VbaType::Array(element), _) if !param.flags.by_val && !param.flags.optional => element,
+        _ => return None,
+    };
+    if shape == ParameterShape::ParamArray && *ty != VbaType::Variant {
         return None;
     }
     let default = match &param.default {
@@ -195,7 +208,8 @@ fn parameter(source: &ModuleSource, param: &BoundParam) -> Option<MethodParamete
     };
     Some(MethodParameter {
         name: source.context.sym_name(param.sym_id as usize).to_owned(),
-        ty: public_type(&param.vba_type)?,
+        ty: public_type(ty)?,
+        shape,
         by_value: param.flags.by_val,
         optional: param.flags.optional,
         default,

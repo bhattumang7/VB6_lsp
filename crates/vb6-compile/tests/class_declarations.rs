@@ -261,3 +261,20 @@ fn a_procedure_that_is_not_implemented_is_not_listed_but_refused() {
         }
     }
 }
+
+#[test]
+fn array_parameters_are_declared_as_safe_arrays_passed_by_reference() {
+    let declared = members(
+        "Public Sub Go(a() As Long, ParamArray rest() As Variant)\nEnd Sub\n",
+        false,
+    )
+    .unwrap();
+    let array = |name: &str, automation: u16, param_array: bool| Parameter {
+        ty: TypeDesc::SafeArray(Box::new(TypeDesc::Simple(automation))),
+        param_array,
+        ..parameter(name, automation, Passing::ByRef)
+    };
+    let params = vec![array("a", 3, false), array("rest", 12, true)];
+    let expected = procedure("Go", ProcedureKind::Sub, Visibility::Public, params);
+    assert_eq!(declared.procedures, [expected]);
+}

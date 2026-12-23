@@ -33,6 +33,8 @@ const ELEMENTS: usize = 0x20;
 const STATUS_ELEMENT: u8 = 0x1E;
 /// The flag of a type element that is passed by reference.
 const BY_REFERENCE: u8 = 0x20;
+/// The flag of an array's type element.
+const ARRAY: u8 = 0x40;
 /// The flag of an `Optional` parameter's type element.
 const OPTIONAL: u8 = 0x80;
 /// The flag of a `Public` method, in the word holding its place in the function table.
@@ -45,11 +47,23 @@ pub enum ClassEvent {
     Terminate,
 }
 
-/// A parameter of a class's procedure, neither a `ParamArray` nor an array.
+/// Whether a parameter takes one value, an array, or the rest of the arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterShape {
+    Single,
+    /// `a() As Long`, which is passed by reference.
+    Array,
+    /// `ParamArray a() As Variant`, the last parameter of its procedure.
+    ParamArray,
+}
+
+/// A parameter of a class's procedure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MethodParameter {
     pub name: String,
+    /// The type of the value, or of each element of an array.
     pub ty: PublicType,
+    pub shape: ParameterShape,
     pub by_value: bool,
     pub optional: bool,
     /// Only an `Optional` parameter has one.
@@ -179,11 +193,16 @@ fn call_kind(kind: ProcedureKind) -> u8 {
 fn declared(parameter: &MethodParameter) -> Parameter {
     Parameter {
         name: parameter.name.clone(),
-        ty: TypeDesc::Simple(parameter.ty.automation),
+        ty: match parameter.shape {
+            ParameterShape::Single => TypeDesc::Simple(parameter.ty.automation),
+            ParameterShape::Array | ParameterShape::ParamArray => {
+                TypeDesc::SafeArray(Box::new(TypeDesc::Simple(parameter.ty.automation)))
+            }
+        },
         passing: if parameter.by_value { Passing::ByVal } else { Passing::ByRef },
         optional: parameter.optional,
         default: parameter.default.clone(),
-        param_array: false,
+        param_array: parameter.shape == ParameterShape::ParamArray,
     }
 }
 
@@ -211,11 +230,9 @@ pub fn method_description(sub: &ClassProcedure, place: MethodPlace, names: &[Ref
     data[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
     data[0x0C..0x10].copy_from_slice(&place.id.to_le_bytes());
     data.push(STATUS_ELEMENT);
-    data.extend(sub.parameters.iter().map(|parameter| {
-        let reference = if parameter.by_value { 0 } else { BY_REFERENCE };
-        let optional = if parameter.optional { OPTIONAL } else { 0 };
-        parameter.ty.element | reference | optional
-    }));
+    for parameter in &sub.parameters {
+        push_element(parameter, &mut data);
+    }
     data.extend(sub.result.map(|result| result.element | BY_REFERENCE));
     Some(Method {
         data,
@@ -230,6 +247,24 @@ pub fn method_description(sub: &ClassProcedure, place: MethodPlace, names: &[Ref
         link_18: None,
         element_links: BTreeMap::new(),
     })
+}
+
+/// Adds the type element of `parameter` to a description.
+fn push_element(parameter: &MethodParameter, data: &mut Vec<u8>) {
+    let reference = if parameter.by_value { 0 } else { BY_REFERENCE };
+    let optional = if parameter.optional { OPTIONAL } else { 0 };
+    let element = parameter.ty.element | reference | optional;
+    match parameter.shape {
+        ParameterShape::Single => data.push(element),
+        ParameterShape::Array | ParameterShape::ParamArray => {
+            let at = data.len();
+            data.push(element | ARRAY);
+            // The number of dimensions, none being declared, is the next word of the
+            // description that starts after the element.
+            let dimensions = (at + 2) & !1;
+            data.resize(dimensions + 2, 0);
+        }
+    }
 }
 
 /// The stub record of `sub`, registered under its decorated name. `module` and `spelled` are

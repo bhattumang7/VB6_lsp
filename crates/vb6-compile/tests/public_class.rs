@@ -188,7 +188,8 @@ const PROCEDURES: &str = "Public Total As Long\n\
 
 #[test]
 fn the_procedures_of_a_public_class_are_compiled_as_those_of_a_private_one() {
-    for body in ["Public Sub Plain()\nEnd Sub\n", PROCEDURES] {
+    let arrays = "Public Sub Take(a() As Long, b() As Object)\nEnd Sub\n";
+    for body in ["Public Sub Plain()\nEnd Sub\n", PROCEDURES, arrays] {
         let private = compiled(&class_text("True", "False", body), true).unwrap();
         let public = compiled(&class_text("True", "True", body), true).unwrap();
         let changed = differences(&private, &public);
@@ -213,8 +214,6 @@ fn the_procedures_of_a_public_class_are_compiled_as_those_of_a_private_one() {
 fn what_a_private_class_refuses_of_a_procedure_a_public_one_refuses_too() {
     for body in [
         "Public Sub Go(Optional ByVal a As Byte = 1)\nEnd Sub\n",
-        "Public Sub Go(ParamArray a() As Variant)\nEnd Sub\n",
-        "Public Sub Go(a() As Long)\nEnd Sub\n",
         "Public Function Go() As Class1\nEnd Function\n",
         "Public Sub Class_Initialize()\nEnd Sub\n",
         "Public Sub Go()\nAttribute Go.VB_UserMemId = 0\nEnd Sub\n",
@@ -226,4 +225,15 @@ fn what_a_private_class_refuses_of_a_procedure_a_public_one_refuses_too() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn the_code_of_a_param_array_procedure_is_refused() {
+    let body = "Public Sub Go(ParamArray a() As Variant)\nEnd Sub\n";
+    let refused = compiled(&class_text("True", "True", body), true);
+    assert!(
+        matches!(&refused, Err(CompileError::Lower { module, .. }) if module == "Class1"),
+        "{:?}",
+        refused.map(|_| "compiled")
+    );
 }
