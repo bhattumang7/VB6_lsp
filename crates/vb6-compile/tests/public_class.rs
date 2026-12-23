@@ -212,7 +212,7 @@ fn the_procedures_of_a_public_class_are_compiled_as_those_of_a_private_one() {
 #[test]
 fn what_a_private_class_refuses_of_a_procedure_a_public_one_refuses_too() {
     for body in [
-        "Public Sub Go(Optional ByVal a As Long)\nEnd Sub\n",
+        "Public Sub Go(Optional ByVal a As Byte = 1)\nEnd Sub\n",
         "Public Sub Go(ParamArray a() As Variant)\nEnd Sub\n",
         "Public Sub Go(a() As Long)\nEnd Sub\n",
         "Public Function Go() As Class1\nEnd Function\n",

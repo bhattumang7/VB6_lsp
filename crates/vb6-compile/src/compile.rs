@@ -27,7 +27,7 @@ use vb6_syntax::frontend::diagnostics::Diagnostic;
 use crate::class_attributes::{check_class, ClassAttributes};
 use crate::class_declarations;
 use crate::libraries::{Libraries, ReferencedLibrary};
-use crate::class_method::{method_description, sink_entry};
+use crate::class_method::sink_entry;
 use crate::class_procedures::{stub_and_entry, ClassMethods};
 use crate::class_object::{CLASS_STORAGE, CONSTANT_TABLE};
 use crate::public_variable::{
@@ -974,14 +974,7 @@ fn compile_module(
             let at = Ref { arena: private, record: 0, offset: 0 };
             table.sort_by_key(|&(slot, _)| slot);
             entries.extend(table.into_iter().map(|(_, entry)| Some(entry)));
-            let methods = own
-                .methods
-                .subs
-                .iter()
-                .zip(&own.methods.places)
-                .zip(&method_names.parameters)
-                .map(|((sub, &place), names)| method_description(sub, place, names))
-                .collect();
+            let methods = own.methods.descriptions(&method_names);
             let object =
                 ClassFacts::private_object(info, attributes.creatable, layout, descriptions, methods);
             let body = Body::PrivateObject(Box::new(object));

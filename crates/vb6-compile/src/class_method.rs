@@ -6,8 +6,11 @@ use std::collections::BTreeMap;
 use vb6_image::{Body, Method, ProcCode, Record, Ref};
 use vb6_typelib::write::{
     member_signatures, Attributes, Parameter, Passing, ProcedureDeclaration,
-    ProcedureKind as DeclaredKind, SignatureError, TypeDesc, VariableDeclaration, Visibility,
+    ProcedureKind as DeclaredKind, SignatureError, TypeDesc, Value, VariableDeclaration,
+    Visibility,
 };
+
+use crate::optional_default::optional_variants;
 
 use crate::public_variable::{PublicMember, PublicType, CREATING, DISPATCH};
 use crate::stubs::decorated_name;
@@ -30,6 +33,8 @@ const ELEMENTS: usize = 0x20;
 const STATUS_ELEMENT: u8 = 0x1E;
 /// The flag of a type element that is passed by reference.
 const BY_REFERENCE: u8 = 0x20;
+/// The flag of an `Optional` parameter's type element.
+const OPTIONAL: u8 = 0x80;
 /// The flag of a `Public` method, in the word holding its place in the function table.
 const PUBLIC: u16 = 1;
 
@@ -40,16 +45,19 @@ pub enum ClassEvent {
     Terminate,
 }
 
-/// A parameter of a class's `Sub`, neither `Optional` nor a `ParamArray` nor an array.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A parameter of a class's procedure, neither a `ParamArray` nor an array.
+#[derive(Debug, Clone, PartialEq)]
 pub struct MethodParameter {
     pub name: String,
     pub ty: PublicType,
     pub by_value: bool,
+    pub optional: bool,
+    /// Only an `Optional` parameter has one.
+    pub default: Option<Value>,
 }
 
 /// A procedure of a class that is `Public` or `Private`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClassProcedure {
     pub name: String,
     pub public: bool,
@@ -173,14 +181,15 @@ fn declared(parameter: &MethodParameter) -> Parameter {
         name: parameter.name.clone(),
         ty: TypeDesc::Simple(parameter.ty.automation),
         passing: if parameter.by_value { Passing::ByVal } else { Passing::ByRef },
-        optional: false,
-        default: None,
+        optional: parameter.optional,
+        default: parameter.default.clone(),
         param_array: false,
     }
 }
 
 /// The description of `sub`, which only a `Public` one has. `names` are the records holding
-/// the names of its parameters, and are not looked at for one that is not `Public`.
+/// the names of its parameters, and are not looked at for one that is not `Public`. The
+/// description has no constants; those of the defaults are [`crate::default_constants`].
 ///
 /// # Panics
 ///
@@ -197,14 +206,15 @@ pub fn method_description(sub: &ClassProcedure, place: MethodPlace, names: &[Ref
     let count = count.expect("the places of the members were found");
     let mut data = vec![0; ELEMENTS];
     data[0] = count << 2 | call_kind(sub.kind);
-    data[1] = u8::from(sub.result.is_some());
+    data[1] = optional_variants(&sub.parameters) << 2 | u8::from(sub.result.is_some());
     data[2..4].copy_from_slice(&(place.slot | PUBLIC).to_le_bytes());
     data[4..6].copy_from_slice(&u16::MAX.to_le_bytes());
     data[0x0C..0x10].copy_from_slice(&place.id.to_le_bytes());
     data.push(STATUS_ELEMENT);
     data.extend(sub.parameters.iter().map(|parameter| {
         let reference = if parameter.by_value { 0 } else { BY_REFERENCE };
-        parameter.ty.element | reference
+        let optional = if parameter.optional { OPTIONAL } else { 0 };
+        parameter.ty.element | reference | optional
     }));
     data.extend(sub.result.map(|result| result.element | BY_REFERENCE));
     Some(Method {

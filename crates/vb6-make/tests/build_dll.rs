@@ -738,7 +738,7 @@ fn a_name_of_a_public_procedure_that_would_be_spelled_otherwise_is_refused() {
 #[test]
 fn a_procedure_a_class_cannot_yet_have_is_refused_in_a_public_one() {
     for (test, body) in [
-        ("dll_optional", "Public Sub Go(Optional a As Long)\r\nEnd Sub\r\n"),
+        ("dll_optional", "Public Sub Go(Optional a As Byte = 1)\r\nEnd Sub\r\n"),
         ("dll_friend", "Friend Sub Go()\r\nEnd Sub\r\n"),
         ("dll_static", "Public Static Sub Go()\r\nEnd Sub\r\n"),
     ] {

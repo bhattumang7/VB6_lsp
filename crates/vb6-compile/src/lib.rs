@@ -17,6 +17,7 @@ mod local_order;
 mod module_data;
 mod names;
 mod object_info;
+mod optional_default;
 mod procedure;
 mod project_tables;
 mod public_variable;
@@ -38,6 +39,7 @@ pub use compile::{
 pub use constants::{ConstantEntry, ConstantTable};
 pub use event_source::event_source;
 pub use form_source::{form_event_source, FORM_EVENTS};
+pub use optional_default::default_constants;
 pub use libraries::ReferencedLibrary;
 pub use literals::StringLiterals;
 pub use local_order::order_locals;

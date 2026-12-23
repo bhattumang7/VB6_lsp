@@ -2,14 +2,16 @@
 //! they give the class.
 
 use encoding_rs::Encoding;
-use vb6_image::{Arenas, ProcCode, Record, Ref};
+use vb6_image::{Arenas, Method, ProcCode, Record, Ref};
 use vb6_sema::frontend::ast::{ExprNode, NodeId};
 use vb6_sema::sema::{BoundModule, BoundParam, BoundProc, VbaType};
 
 use crate::class_method::{
-    method_stub, places_after, ClassEvent, ClassProcedure, MethodParameter, MethodPlace,
+    method_description, method_stub, places_after, ClassEvent, ClassProcedure, MethodParameter,
+    MethodPlace,
 };
 use crate::compile::{encode, kind, CompileError, ModuleSource, Unsupported};
+use crate::optional_default::{declared_default, default_constants};
 use crate::public_variable::{public_type, DISPATCH};
 use crate::stubs::is_startup_procedure;
 use crate::{table_entry, NameRecords, ProcedureKind};
@@ -27,6 +29,8 @@ const HANDLES_INITIALIZE: u16 = 0x20;
 pub(crate) struct MethodNames {
     pub procedures: Vec<Option<Ref>>,
     pub parameters: Vec<Vec<Ref>>,
+    /// The constants of each description.
+    constants: Vec<Option<Vec<Vec<u8>>>>,
 }
 
 /// A class's procedures with their places, in declaration order.
@@ -37,7 +41,7 @@ pub(crate) struct ClassMethods {
 }
 
 impl ClassMethods {
-    /// The procedures of the class bound as `bound`. Their parameters are neither `Optional`, a `ParamArray` nor an array, and they and their
+    /// The procedures of the class bound as `bound`. Their parameters are neither a `ParamArray` nor an array, and they and their
     /// results have a type a `Public` variable can have. `Class_Initialize` and
     /// `Class_Terminate` are implemented as `Private Sub`s without parameters.
     ///
@@ -86,10 +90,12 @@ impl ClassMethods {
     ) -> Result<MethodNames, CompileError> {
         let mut procedures = Vec::with_capacity(self.subs.len());
         let mut parameters = Vec::with_capacity(self.subs.len());
+        let mut constants = Vec::with_capacity(self.subs.len());
         for sub in &self.subs {
             if !sub.public {
                 procedures.push(None);
                 parameters.push(vec![]);
+                constants.push(None);
                 continue;
             }
             procedures.push(Some(names.intern(arenas, &encode(&sub.name, code_page)?)));
@@ -97,8 +103,21 @@ impl ClassMethods {
                 Ok(parameter_names.intern(arenas, &encode(&parameter.name, code_page)?))
             });
             parameters.push(of_sub.collect::<Result<_, CompileError>>()?);
+            constants.push(default_constants(&sub.parameters, code_page)?);
         }
-        Ok(MethodNames { procedures, parameters })
+        Ok(MethodNames { procedures, parameters, constants })
+    }
+
+    /// The description of each procedure that has one, with the records `names` made.
+    pub(crate) fn descriptions(&self, names: &MethodNames) -> Vec<Option<Method>> {
+        let subs = self.subs.iter().zip(&self.places);
+        subs.zip(names.parameters.iter().zip(&names.constants))
+            .map(|((sub, &place), (parameters, constants))| {
+                let mut method = method_description(sub, place, parameters)?;
+                method.constants.clone_from(constants);
+                Some(method)
+            })
+            .collect()
     }
 
     /// The descriptor flags the procedure at `index` has for the event it handles.
@@ -167,13 +186,19 @@ fn class_procedure(source: &ModuleSource, proc: &BoundProc) -> Option<ClassProce
 
 /// `None` for a parameter that is not implemented.
 fn parameter(source: &ModuleSource, param: &BoundParam) -> Option<MethodParameter> {
-    if param.flags.optional || param.flags.param_array || param.flags.is_array {
+    if param.flags.param_array || param.flags.is_array {
         return None;
     }
+    let default = match &param.default {
+        Some(default) => Some(declared_default(default)?),
+        None => None,
+    };
     Some(MethodParameter {
         name: source.context.sym_name(param.sym_id as usize).to_owned(),
         ty: public_type(&param.vba_type)?,
         by_value: param.flags.by_val,
+        optional: param.flags.optional,
+        default,
     })
 }
 

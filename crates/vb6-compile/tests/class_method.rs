@@ -17,7 +17,7 @@ fn sub(name: &str, public: bool, parameters: Vec<MethodParameter>) -> ClassProce
 }
 
 fn parameter(name: &str, vba: VbaType, by_value: bool) -> MethodParameter {
-    MethodParameter { name: name.to_owned(), ty: ty(vba), by_value }
+    MethodParameter { name: name.to_owned(), ty: ty(vba), by_value, optional: false, default: None }
 }
 
 fn variable(name: &str, vba: VbaType, position: u16) -> PublicMember {

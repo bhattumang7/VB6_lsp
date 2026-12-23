@@ -251,7 +251,7 @@ fn a_procedure_that_is_not_implemented_is_not_listed_but_refused() {
     let module = "Class1".to_owned();
     for (body, qualified) in [
         ("Public Sub Go()\nEnd Sub\n", true),
-        ("Public Sub Go(Optional a As Long)\nEnd Sub\n", false),
+        ("Public Sub Go(Optional a As Byte = 1)\nEnd Sub\n", false),
     ] {
         match members(body, qualified) {
             Err(CompileError::Unsupported(part)) => {
