@@ -17,7 +17,8 @@ const MODULE: &str = "Dim m As Long, ms As String, mv As Variant, ma() As Long, 
     Type R\n n As Long\n t As String\n f As String * 5\n v As Variant\nEnd Type\n\
     Type Q\n n As Long\n t As String\n v As Variant\nEnd Type\n\
     Sub Rl(x As Long)\nEnd Sub\nSub Rs(x As String)\nEnd Sub\nSub Rv(x As Variant)\nEnd Sub\n\
-    Sub R2(x As Long, y As Long)\nEnd Sub\nSub Ra(x() As Long)\nEnd Sub\nFunction N(x As Long) As Long\nEnd Function\n";
+    Sub R2(x As Long, y As Long)\nEnd Sub\nSub Ra(x() As Long)\nEnd Sub\nSub R2a(x() As Long, y() As Long)\nEnd Sub\n\
+    Sub Sa(x() As String)\nEnd Sub\nSub Qa(x() As Q)\nEnd Sub\nFunction N(x As Long) As Long\nEnd Function\n";
 
 fn compile(declarations: &str, statement: &str) -> Result<Vec<u8>, LowerErrorKind> {
     let source = format!(
@@ -160,23 +161,41 @@ fn places_that_need_a_copy_or_another_form_are_refused() {
     }
 }
 
-/// Passing a whole array to a standard procedure is not implemented, wherever
-/// the array is declared.
+/// An array parameter takes the address of the variable holding the array.
 #[test]
-fn whole_arrays_are_refused() {
-    for (declarations, statement) in [
-        ("Dim a() As Long", "Ra a"),
-        ("Dim a(3) As Long", "Ra a"),
-        ("", "Ra ma"),
-        ("", "Ra mf"),
-        ("", "Ra pa"),
-    ] {
-        assert_eq!(
-            compile(declarations, statement),
-            Err(LowerErrorKind::UnsupportedNode),
-            "{declarations}: {statement}"
-        );
-    }
+fn a_dynamic_array_is_passed_as_the_address_of_its_variable() {
+    check(&[
+        ("Dim a() As Long", "Ra a", "04 78 ff 0a 00 00 04 00 14"),
+        ("", "Ra ma", "07 08 00 18 00 0a 00 00 04 00 14"),
+        ("", "Ra pa", "6c 14 00 0a 00 00 04 00 14"),
+        ("Dim a() As Long", "R2a a, a", "04 78 ff 04 78 ff 0a 00 00 08 00 14"),
+    ]);
+}
+
+/// A fixed array is held in place: its address goes into a temporary, and the
+/// temporary's address is passed. Each argument takes a temporary of its own.
+#[test]
+fn a_fixed_array_is_passed_through_a_temporary() {
+    check(&[
+        ("Dim a(3) As Long", "Ra a", "04 64 ff 59 5c ff 0a 00 00 04 00 14"),
+        ("", "Ra mf", "07 08 00 20 00 59 78 ff 0a 00 00 04 00 14"),
+        ("Dim a(3) As Long, b(1 To 2, 1 To 2) As Long", "R2a a, b", "04 40 ff 59 34 ff 04 64 ff 59 38 ff 0a 00 00 08 00 14"),
+        ("Dim a(3) As Long", "R2a a, a", "04 64 ff 59 58 ff 04 64 ff 59 5c ff 0a 00 00 08 00 14"),
+        ("Dim a(3) As Long", "Ra a: Ra a", "04 64 ff 59 5c ff 0a 00 00 04 00 04 64 ff 59 5c ff 0a 00 00 04 00 14"),
+        ("Dim a(3) As Long, b() As Long", "R2a b, a", "04 64 ff 59 58 ff 04 5c ff 0a 00 00 08 00 14"),
+    ]);
+}
+
+#[test]
+fn arrays_of_each_element_type_are_passed() {
+    check(&[
+        ("Dim a() As String", "Sa a", "04 78 ff 0a 00 00 04 00 14"),
+        ("Dim a(3) As String", "Sa a", "04 64 ff 59 5c ff 0a 00 00 04 00 14"),
+    ]);
+}
+
+#[test]
+fn some_whole_arrays_are_refused() {
     // A `Static` array has no place in a procedure's static block yet.
     for declarations in ["Static a() As Long", "Static a(3) As Long"] {
         assert_eq!(
@@ -184,6 +203,16 @@ fn whole_arrays_are_refused() {
             Err(LowerErrorKind::UnsupportedType),
             "{declarations}"
         );
+    }
+    // Another element type, a bracketed array and elements named by their
+    // module.
+    for (declarations, statement, error) in [
+        ("Dim a() As Integer", "Ra a", LowerErrorKind::UnsupportedNode),
+        ("Dim a(3) As String * 2", "Sa a", LowerErrorKind::UnsupportedType),
+        ("Dim a() As Long", "Ra (a)", LowerErrorKind::UnsupportedNode),
+        ("Dim a() As Q", "Qa a", LowerErrorKind::UnsupportedType),
+    ] {
+        assert_eq!(compile(declarations, statement), Err(error), "{declarations}: {statement}");
     }
 }
 

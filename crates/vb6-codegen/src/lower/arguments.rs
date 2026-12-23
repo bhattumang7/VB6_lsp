@@ -22,6 +22,9 @@ use super::element::{is_array_element, lower_element_reference};
 use super::assign::{class_string_read, emit_class_string_read};
 use super::stmt::{lower_converted, lower_expr_to_bytes};
 
+/// The instruction storing an address in a temporary and pushing the
+/// temporary's address.
+const STORE_ADDRESS_TEMP: usize = 0x2c4;
 /// The instruction taking the address of a `Static` local.
 const STATIC_ADDRESS: usize = 0x27c;
 /// The instruction passing the value of a `Static` `Variant` local.
@@ -226,9 +229,8 @@ fn place_address(
         NameResolution::Local { local_idx, .. } => Some(*local_idx),
         _ => None,
     };
-    // Passing a whole array to a standard procedure is not implemented.
-    if matches!(ty, VbaType::Array(_)) {
-        return Err(LowerErrorKind::UnsupportedNode);
+    if let VbaType::Array(element) = ty {
+        return whole_array(ctx, resolution, element);
     }
     if let Some(local_idx) = local.filter(|&idx| ctx.proc.locals[idx].is_static) {
         let arena = NodeArena::new();
@@ -249,6 +251,55 @@ fn place_address(
     }
     let (slot, _) = variable_slot(ctx, resolution)?;
     slot.emit_address(ctx, &mut code);
+    Ok(code)
+}
+
+/// Push what an array parameter takes for the whole array `resolution` names:
+/// the address of the variable holding it. A fixed array is held in place, so
+/// its address goes into a temporary and the temporary's address is passed.
+fn whole_array(
+    ctx: &LowerCtx,
+    resolution: &NameResolution,
+    element: &VbaType,
+) -> Result<Code, LowerErrorKind> {
+    // A record or class is named per module, so elements of one are not
+    // compared here.
+    if matches!(element, VbaType::UserDefined(_)) {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
+    let fixed = match resolution {
+        NameResolution::Local { local_idx, .. } => {
+            let local = &ctx.proc.locals[*local_idx];
+            // A `Static` array is passed through a different temporary.
+            if local.is_static {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
+            local.array_dims.is_some()
+        }
+        NameResolution::Param { param_idx, .. } => {
+            // A `ParamArray` may not be handed on.
+            if ctx.proc.params[*param_idx].flags.param_array {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
+            false
+        }
+        other => ctx
+            .module_variable(other)
+            .ok_or(LowerErrorKind::UnsupportedNode)?
+            .0
+            .array_dims
+            .is_some(),
+    };
+    let (slot, _) = variable_slot(ctx, resolution)?;
+    let mut code = Code::new();
+    slot.emit_address(ctx, &mut code);
+    if fixed {
+        let temp = ctx.take_temp(2, false);
+        let arena = NodeArena::new();
+        let mut emitter = Emitter::new(&arena);
+        emitter.emit_opcode_with_operand(STORE_ADDRESS_TEMP, temp as u16);
+        code.append(&emitter.into_code());
+    }
     Ok(code)
 }
 
