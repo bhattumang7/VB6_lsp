@@ -26,7 +26,7 @@ use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::class_attributes::{check_class, ClassAttributes};
 use crate::class_declarations;
-use crate::class_method::method_description;
+use crate::class_method::{method_description, sink_entry};
 use crate::class_procedures::{stub_and_entry, ClassMethods};
 use crate::class_object::{CLASS_STORAGE, CONSTANT_TABLE};
 use crate::public_variable::{
@@ -684,8 +684,10 @@ fn compile_module(
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let procedures = procedures(source, bound, code, place, &mut kinds)?
         .into_iter()
-        .map(|mut procedure| {
-            procedure.flags |= compare_flags;
+        .enumerate()
+        .map(|(index, mut procedure)| {
+            // A class with a `Declare` is refused, so its procedures and their code go by the same index.
+            procedure.flags |= compare_flags | own.methods.handler_flags(index);
             Ok((procedure.flags, procedure.assemble(info)?))
         })
         .collect::<Result<Vec<_>, ProcedureError>>()?;
@@ -725,6 +727,8 @@ fn compile_module(
     }
     // Where in a class's function table each procedure's entry goes.
     let mut table = Vec::new();
+    // The handlers of `Initialize` and `Terminate`.
+    let mut handlers = [None, None];
     let mut procedures = procedures.into_iter();
     for (proc, lowered) in bound.procs.iter().zip(&code.procs) {
         // A `Declare` takes its place among the procedures and has no code.
@@ -746,6 +750,9 @@ fn compile_module(
             let (record, entry) = stub_and_entry(place.name, &spelled, sub, code, at);
             records.push(record);
             table.push((own.methods.places[method].slot, entry));
+            if let Some(event) = sub.handles {
+                handlers[event as usize] = Some(sink_entry(at));
+            }
         } else {
             records.push(procedure_stub(place.name, &spelled, kind(proc), place.code_page, code));
         }
@@ -780,7 +787,7 @@ fn compile_module(
                 ClassFacts::private_object(info, attributes.creatable, layout, descriptions, methods);
             let body = Body::PrivateObject(Box::new(object));
             shared.arenas.0[private.0].records = vec![Record { name: None, body }];
-            let mut object_info = class.object_info(object_info, at, entries, [None, None]);
+            let mut object_info = class.object_info(object_info, at, entries, handlers);
             let Body::ObjectInfo(facts) = &mut object_info.body else {
                 unreachable!("an object information record");
             };

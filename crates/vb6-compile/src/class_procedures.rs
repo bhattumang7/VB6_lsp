@@ -6,7 +6,9 @@ use vb6_image::{Arenas, ProcCode, Record, Ref};
 use vb6_sema::frontend::ast::{ExprNode, NodeId};
 use vb6_sema::sema::{BoundModule, BoundParam, BoundProc, VbaType};
 
-use crate::class_method::{method_stub, places_after, ClassProcedure, MethodParameter, MethodPlace};
+use crate::class_method::{
+    method_stub, places_after, ClassEvent, ClassProcedure, MethodParameter, MethodPlace,
+};
 use crate::compile::{encode, kind, CompileError, ModuleSource, Unsupported};
 use crate::public_variable::{public_type, DISPATCH};
 use crate::stubs::is_startup_procedure;
@@ -14,8 +16,11 @@ use crate::{table_entry, NameRecords, ProcedureKind};
 
 /// The automation type of a `Long`.
 const LONG: u16 = 3;
-/// The names of the handlers of the events every class has.
-const HANDLERS: [&str; 2] = ["class_initialize", "class_terminate"];
+/// The handlers of the events every class has.
+const HANDLERS: [(&str, ClassEvent); 2] =
+    [("class_initialize", ClassEvent::Initialize), ("class_terminate", ClassEvent::Terminate)];
+/// The descriptor flag of the handler of `Initialize`. The handler of `Terminate` has none.
+const HANDLES_INITIALIZE: u16 = 0x20;
 
 /// The name records of a class's procedures. Each list has an item for each procedure, which
 /// is empty for one that is not `Public`.
@@ -32,10 +37,10 @@ pub(crate) struct ClassMethods {
 }
 
 impl ClassMethods {
-    /// The procedures of the class bound as `bound`. A procedure that does not handle an event
-    /// is implemented, in a private class. Its parameters are
-    /// neither `Optional`, a `ParamArray` nor an array, and they and its result have a type a
-    /// `Public` variable can have.
+    /// The procedures of the class bound as `bound`, which are implemented in a private class.
+    /// Their parameters are neither `Optional`, a `ParamArray` nor an array, and they and their
+    /// results have a type a `Public` variable can have. `Class_Initialize` and
+    /// `Class_Terminate` are implemented as `Private Sub`s without parameters.
     ///
     /// `qualified` says that a procedure is written `Friend` or `Static`, and `public` that
     /// other programs can see the class.
@@ -99,6 +104,14 @@ impl ClassMethods {
         Ok(MethodNames { procedures, parameters })
     }
 
+    /// The descriptor flags the procedure at `index` has for the event it handles.
+    pub(crate) fn handler_flags(&self, index: usize) -> u16 {
+        match self.subs.get(index).and_then(|sub| sub.handles) {
+            Some(ClassEvent::Initialize) => HANDLES_INITIALIZE,
+            Some(ClassEvent::Terminate) | None => 0,
+        }
+    }
+
     /// The byte offset of each procedure in the class's function table.
     pub(crate) fn slots(&self) -> Vec<Option<u16>> {
         self.places.iter().map(|place| Some(place.slot)).collect()
@@ -126,9 +139,18 @@ fn class_procedure(source: &ModuleSource, proc: &BoundProc) -> Option<ClassProce
         _ => None,
     };
     let name = source.context.sym_name(proc.sym_id as usize);
-    let handler = HANDLERS.iter().any(|handler| name.eq_ignore_ascii_case(handler));
+    let handles = HANDLERS
+        .iter()
+        .find(|(handler, _)| name.eq_ignore_ascii_case(handler))
+        .map(|&(_, event)| event);
+    // A handler that is anything but a `Private Sub` without parameters is not implemented.
+    if handles.is_some()
+        && (kind != ProcedureKind::Sub || proc.is_public || !proc.params.is_empty())
+    {
+        return None;
+    }
     // What a procedure named `Main` is called in a class is not implemented.
-    if handler || is_startup_procedure(name, ProcedureKind::Sub, 0) || !name.is_ascii() {
+    if is_startup_procedure(name, ProcedureKind::Sub, 0) || !name.is_ascii() {
         return None;
     }
     if has_attribute(source, NodeId(proc.body)) {
@@ -139,7 +161,7 @@ fn class_procedure(source: &ModuleSource, proc: &BoundProc) -> Option<ClassProce
     Some(ClassProcedure {
         name: name.to_owned(),
         public: proc.is_public,
-        handles: None,
+        handles,
         kind,
         result,
         parameters,

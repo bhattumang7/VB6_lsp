@@ -160,8 +160,12 @@ fn what_is_not_implemented_for_a_procedure_of_a_class_is_refused() {
         "Public Property Get Go() As Class1\nEnd Property\n",
         "Public Function Main() As Long\nEnd Function\n",
         "Private Sub Go(a As Class1)\nEnd Sub\n",
-        "Private Sub Class_Initialize()\nEnd Sub\n",
-        "Private Sub class_terminate()\nEnd Sub\n",
+        "Public Sub Class_Initialize()\nEnd Sub\n",
+        "Sub Class_Terminate()\nEnd Sub\n",
+        "Private Sub Class_Initialize(ByVal a As Long)\nEnd Sub\n",
+        "Private Function Class_Terminate() As Long\nEnd Function\n",
+        "Private Property Get Class_Initialize() As Long\nEnd Property\n",
+        "Private Declare Sub Beep Lib \"kernel32\" ()\nPrivate Sub Class_Initialize()\nEnd Sub\n",
         "Public Sub Main()\nEnd Sub\n",
         "Public Sub Go()\nAttribute Go.VB_UserMemId = 0\nEnd Sub\n",
     ] {
@@ -455,4 +459,116 @@ fn a_variable_that_makes_its_class_is_refused_beside_code_with_constants() {
         matches!(&refused, Err(CompileError::Unsupported(Unsupported::ClassMember { .. }))),
         "{refused:?}"
     );
+}
+
+/// Where the handlers of a class's `Initialize` and `Terminate` are in its event sink, which
+/// starts with the three functions every sink has.
+fn sink_handlers(object: &Object) -> [Option<u32>; 2] {
+    let all = relocations(object.section(".text"));
+    // An imported function is reached through a jump whose operand refers to the import table.
+    let imported = |at: u32| {
+        follow(object, at).is_some_and(|jump| {
+            all.iter().any(|&(place, to)| place == jump + 2 && to.starts_with(".idata$5"))
+        })
+    };
+    // The sink's three are the only imports the data refers to one after another.
+    let found: Vec<u32> = all
+        .iter()
+        .map(|&(at, _)| at)
+        .filter(|&at| [at, at + 4, at + 8].into_iter().all(imported))
+        .collect();
+    assert_eq!(found.len(), 1, "one event sink");
+    [follow(object, found[0] + 12), follow(object, found[0] + 16)]
+}
+
+#[test]
+fn the_handlers_of_the_events_of_a_class_are_in_its_sink() {
+    let source = format!(
+        "{HEAD}Private v As Long\nPrivate Sub Class_Terminate()\nEnd Sub\nPublic Sub Go()\nEnd Sub\n\
+         Private Sub CLASS_initialize()\n    v = 1\nEnd Sub\n"
+    );
+    let object = read(&build_with(&source, false).unwrap());
+    let (info, private) = class_records(&object);
+    let text = &object.section(".text").data;
+
+    // Three procedures, none counted, each with an entry in the function table.
+    assert_eq!(le16(text, info + 0x20), 3);
+    assert_eq!(le16(text, info + 0x22), 0);
+    assert_eq!(le16(text, info + 0x60), 3);
+    assert_eq!(le16(text, info + 0x64), 0x0C);
+    assert_eq!(le16(text, info + 0x66), 0x10);
+
+    let terminate = symbol(&object, "?Class_Terminate@Class1@@AAGXXZ");
+    let go = symbol(&object, "?Go@Class1@@AAGXXZ");
+    let initialize = symbol(&object, "?CLASS_initialize@Class1@@AAGXXZ");
+    assert_eq!([go, initialize], [terminate + 20, terminate + 40]);
+    // The `Public` procedure is first, then the handlers in declaration order.
+    let block = follow(&object, info + 0x68).unwrap();
+    let entries = [0, 4, 8].map(|at| follow(&object, block + at));
+    assert_eq!(entries, [go, terminate, initialize].map(|stub| Some(stub + 7)));
+    assert_eq!(sink_handlers(&object), [Some(initialize), Some(terminate)]);
+
+    // A handler's stub takes one from the object it is given.
+    assert_eq!(text_at(&object, go, 10), hex("b8 00 00 00 00 66 3d 33 c0 ba"));
+    for stub in [terminate, initialize] {
+        assert_eq!(text_at(&object, stub, 10), hex("b8 ff ff 00 00 66 3d 33 c0 ba"));
+    }
+
+    // Only the handler of `Initialize` is flagged.
+    let table = follow(&object, info + 0x24).unwrap();
+    let flags = [0, 4, 8].map(|at| le16(text, follow(&object, table + at).unwrap() + 0x0C));
+    assert_eq!(flags, [0, 0, 0x20]);
+
+    // A `Private` handler is neither described nor listed by name.
+    let methods = follow(&object, private + 0x18).unwrap();
+    for at in [0, 8] {
+        assert_eq!((follow(&object, methods + at), le32(text, methods + at)), (None, 0));
+    }
+    let description = follow(&object, methods + 4).unwrap();
+    assert_eq!(text_at(&object, description, 6), hex("00 00 1d 00 ff ff"));
+    assert_eq!(text_at(&object, description + 0x0C, 4), hex("01 00 03 60"));
+    let descriptor = follow(&object, info + 0x18).unwrap();
+    assert_eq!(le32(text, descriptor + 0x1C), 3);
+    let names = follow(&object, descriptor + 0x20).unwrap();
+    for at in [0, 8] {
+        assert_eq!((follow(&object, names + at), le32(text, names + at)), (None, 0));
+    }
+    let name = follow(&object, names + 4).unwrap();
+    assert_eq!(text_at(&object, name, 3), b"Go\0");
+}
+
+#[test]
+fn a_class_may_handle_one_of_its_events() {
+    for (event, stub_name, flags, first) in [
+        ("Class_Initialize", "?Class_Initialize@Class1@@AAGXXZ", 0x20, true),
+        ("Class_Terminate", "?Class_Terminate@Class1@@AAGXXZ", 0, false),
+    ] {
+        let source = format!("{HEAD}Private Sub {event}()\nEnd Sub\n");
+        let object = read(&build_with(&source, false).unwrap());
+        let (info, _) = class_records(&object);
+        let text = &object.section(".text").data;
+        let stub = symbol(&object, stub_name);
+        let handlers = if first { [Some(stub), None] } else { [None, Some(stub)] };
+        assert_eq!(sink_handlers(&object), handlers, "{event}");
+        assert_eq!(text_at(&object, stub, 5), hex("b8 ff ff 00 00"), "{event}");
+        let table = follow(&object, info + 0x24).unwrap();
+        let descriptor = follow(&object, table).unwrap();
+        assert_eq!(le16(text, descriptor + 0x0C), flags, "{event}");
+    }
+}
+
+#[test]
+fn a_procedure_named_like_a_handler_of_no_event_of_a_class_is_an_ordinary_one() {
+    for name in ["Class_Initialized", "Class_Init", "Class_"] {
+        let source = format!("{HEAD}Private Sub {name}()\nEnd Sub\n");
+        let object = read(&build_with(&source, false).unwrap());
+        let (info, _) = class_records(&object);
+        let text = &object.section(".text").data;
+        let stub = symbol(&object, &format!("?{name}@Class1@@AAGXXZ"));
+        assert_eq!(sink_handlers(&object), [None, None], "{name}");
+        assert_eq!(text_at(&object, stub, 5), hex("b8 00 00 00 00"), "{name}");
+        let table = follow(&object, info + 0x24).unwrap();
+        let descriptor = follow(&object, table).unwrap();
+        assert_eq!(le16(text, descriptor + 0x0C), 0, "{name}");
+    }
 }

@@ -102,3 +102,27 @@ fn a_static_procedure_of_a_standard_module_is_refused() {
     );
     assert!(!folder.path.join("p.exe").exists());
 }
+
+#[test]
+fn a_private_class_that_handles_its_events_is_built() {
+    let procedures = "Private Sub Class_Initialize()\r\nEnd Sub\r\n\
+         Private Sub Class_Terminate()\r\nEnd Sub\r\n";
+    let folder = folder("class_events", MODULE, procedures);
+    let path = build(&folder.input("p.vbp")).unwrap();
+    let image = Image::read(&std::fs::read(path).unwrap());
+
+    let header = dword(image.at(image.entry, 5), 1);
+    let object_table = image.dword(image.dword(header + 0x30) + 4);
+    let descriptor = image.dword(object_table + 0x30);
+    assert_eq!(image.dword(descriptor + 0x1C), 2);
+    let names = image.dword(descriptor + 0x20);
+    assert_eq!([image.dword(names), image.dword(names + 4)], [0, 0]);
+
+    let info = image.dword(descriptor);
+    assert_eq!(word(image.at(info + 0x20, 2), 0), 2);
+    assert_eq!(word(image.at(info + 0x60, 2), 0), 2);
+    // The descriptor of the handler of `Initialize` alone is flagged.
+    let table = image.dword(info + 0x24);
+    let flags = [0, 4].map(|at| word(image.at(image.dword(table + at) + 0x0C, 2), 0));
+    assert_eq!(flags, [0x20, 0]);
+}
