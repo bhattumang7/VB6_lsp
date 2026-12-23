@@ -59,3 +59,21 @@ fn each_module_has_its_declarations_ahead_of_its_literals_and_statics() {
         ]
     );
 }
+
+/// A module's record layouts come ahead of its `Declare` records, however they are written.
+#[test]
+fn record_layouts_come_ahead_of_declares_written_before_them() {
+    let one = parse(
+        "Module1",
+        "Declare Sub Beep Lib \"kernel32\" ()\nType R\n    s As String\nEnd Type\n",
+    );
+    let object = read(&compile(project(vec![one.module()])).unwrap());
+    let expected = joined(&[
+        (0x00, hex("12 00 04 00 00 00 01 00 04 00 04 2c 00 00 01 04 01 00 00 00")),
+        // The library, the name, the record and the stub.
+        (0x14, hex("09 00 00 00 | 6b 65 72 6e 65 6c 33 32 00 00 00 00")),
+        (0x24, hex("05 00 00 00 | 42 65 65 70 00 00 00 00")),
+        (0x30, hex("00 00 00 00  00 00 00 00  00 00 04 00  00 00 00 00  00 00 00 00")),
+    ]);
+    assert_eq!(object.section(".text").data[0xEC..0xEC + expected.len()], expected[..]);
+}

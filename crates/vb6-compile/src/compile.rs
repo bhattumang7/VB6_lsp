@@ -18,7 +18,7 @@ use vb6_object::{ObjectBuilder, ObjectError, SectionFlags, SectionId};
 use vb6_sema::frontend::ast::{AstLit, ExprArena, ExprNode, NodeId, NodeSpans, ProcKind, UnOpKind};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{
-    bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, ExternalClass, ExternalDecl,
+    bind, bind_in_project, BoundModule, BoundProc, BoundVar, CompareMode, ExternalClass, ExternalDecl, NameResolution,
     VbaType,
 };
 use vb6_syntax::frontend::diagnostics::Diagnostic;
@@ -109,8 +109,9 @@ pub enum Unsupported {
     /// One name standing for different types in one module, by being written with and without a
     /// qualifier: the declarations are not told apart.
     TypeName { module: String, name: String },
-    /// A module naming a `Type` or `Enum` of a module listed after it: the order the two then
-    /// take in the program is not implemented.
+    /// A module whose declarations name a `Type`, `Enum`, constant or class of a module listed
+    /// after it:
+    /// the order the two then take in the program is not implemented.
     ModuleOrder { module: String },
     /// A constant of a kind there is no record for.
     Constant { module: String, constant: Operand },
@@ -197,6 +198,30 @@ struct Shared {
     literals: StringLiterals,
     data: ModuleDataRecords,
     declares: DeclareRecords,
+}
+
+/// Whether an expression outside the procedure bodies of module `index` names something a
+/// module listed after it declares.
+fn declarations_name_a_later_module(
+    source: &ModuleSource,
+    bound: &BoundModule,
+    index: usize,
+) -> bool {
+    let mut pending = source.top.to_vec();
+    while let Some(node) = pending.pop() {
+        if let Some(NameResolution::External { module, .. }) = bound.resolutions.get(&node.0) {
+            if *module > index {
+                return true;
+            }
+        }
+        match source.arena.get(node) {
+            ExprNode::ProcDecl { params, ret_type, .. } => {
+                pending.extend(params.iter().chain(ret_type));
+            }
+            other => other.for_each_child(&mut |child| pending.push(child)),
+        }
+    }
+    false
 }
 
 /// Refuses a class module that declares anything but variables or is not a private class. Returns whether
@@ -310,8 +335,16 @@ pub fn compile_project_with_classes(
     let Bindings { mut bound, named, classes: class_names } =
         bind_modules(&project_name, &project.modules, checked.keys().copied().collect())?;
     // A variable of a class that is declared with a class of the project is held as an object.
-    for (&index, module) in checked.keys().map(|index| (index, &project.modules[*index])) {
-        let types: Vec<u32> = class_references(module.context, &bound[index], &class_names[index])
+    let mut classes_in_order: Vec<usize> = checked.keys().copied().collect();
+    classes_in_order.sort_unstable();
+    for index in classes_in_order {
+        let module = &project.modules[index];
+        let references = class_references(module.context, &bound[index], &class_names[index]);
+        if references.iter().any(|reference| reference.class > index) {
+            let module = module.name.to_owned();
+            return Err(Unsupported::ModuleOrder { module }.into());
+        }
+        let types: Vec<u32> = references
             .iter()
             .filter_map(|reference| match bound[index].module_vars[reference.var_idx].vba_type {
                 VbaType::UserDefined(written) => Some(written),
@@ -468,6 +501,12 @@ fn bind_modules(
             }
         })
         .collect::<Result<Vec<_>, _>>()?;
+    let later = bound.iter().zip(modules).enumerate().find(|(index, (bound, module))| {
+        declarations_name_a_later_module(module, bound, *index)
+    });
+    if let Some((index, _)) = later {
+        scope.forward_types.borrow_mut().insert(index);
+    }
     if let Some(&index) = scope.forward_types.borrow().first() {
         let module = modules[index].name.to_owned();
         return Err(Unsupported::ModuleOrder { module }.into());
