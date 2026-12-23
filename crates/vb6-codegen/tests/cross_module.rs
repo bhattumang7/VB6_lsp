@@ -55,6 +55,18 @@ fn sem(ty: &VbaType) -> SemType {
 }
 
 impl Scope<'_> {
+    fn enum_member(&self, module: usize, enum_idx: usize, name: &str) -> Option<MemberHit> {
+        let source = &self.0[module];
+        let members = &source.bound.enum_decls[enum_idx].members;
+        let member_idx = members.iter().position(|m| source.named(m.sym_id, name))?;
+        let decl = ExternalDecl::EnumMember { enum_idx, member_idx };
+        Some(MemberHit {
+            resolution: NameResolution::External { module, decl },
+            sem: SemType::Value(VbaType::Long),
+            callable: None,
+        })
+    }
+
     fn member(&self, module: usize, name: &str) -> Option<MemberHit> {
         let source = &self.0[module];
         let hit = |decl, sem, callable| {
@@ -69,6 +81,24 @@ impl Scope<'_> {
         {
             let var = &source.bound.module_vars[vi];
             return hit(ExternalDecl::Var(vi), sem(&var.vba_type), None);
+        }
+        let enumeration = source
+            .bound
+            .enum_decls
+            .iter()
+            .position(|e| e.is_public && source.named(e.sym_id, name));
+        if let Some(idx) = enumeration {
+            return Some(MemberHit {
+                resolution: NameResolution::External { module, decl: ExternalDecl::Enum(idx) },
+                sem: SemType::Namespace(Qualifier::Enum { module, idx }),
+                callable: None,
+            });
+        }
+        if let Some(found) = (0..source.bound.enum_decls.len())
+            .filter(|&idx| source.bound.enum_decls[idx].is_public)
+            .find_map(|idx| self.enum_member(module, idx, name))
+        {
+            return Some(found);
         }
         let pi = source.bound.procs.iter().position(|p| {
             p.is_public
@@ -171,6 +201,9 @@ impl ProjectScope for Scope<'_> {
                 };
                 found.map_or(MemberLookup::NoSuchMember, MemberLookup::Found)
             }
+            SemType::Namespace(Qualifier::Enum { module, idx }) => self
+                .enum_member(*module, *idx, name)
+                .map_or(MemberLookup::NoSuchMember, MemberLookup::Found),
             SemType::Udt { module, idx } => {
                 let source = &self.0[*module];
                 let members = &source.bound.type_decls[*idx].members;
@@ -645,4 +678,51 @@ fn a_parameter_of_another_modules_enumeration_is_a_long() {
         )]
     );
     assert_eq!(module.procs, lower(long, taking).expect("lowers").procs);
+}
+
+/// The code of the first procedure of `main`, lowered beside the other module.
+#[track_caller]
+fn first_code(main: &str, other: &str) -> Vec<u8> {
+    lower(main, other).expect("lowers").procs[0].code.to_vec()
+}
+
+#[test]
+fn members_of_another_modules_enumeration_are_long_constants() {
+    let other = "Public Enum Colour\nred\ngreen = 5\nEnd Enum\n";
+    let main = "Sub S()\nDim n As Long\nn = green\nn = Colour.green\nn = Other.green\n\
+                n = Other.Colour.green\nn = Project1.Other.green\nEnd Sub\n";
+    let each = [0xf5, 5, 0, 0, 0, 0x71, 0x78, 0xff];
+    assert_eq!(first_code(main, other), [each.repeat(5), vec![0x14]].concat());
+}
+
+#[test]
+fn members_of_this_modules_enumeration_can_be_qualified() {
+    let main = "Enum Colour\nred\ngreen = 5\nEnd Enum\nEnum Light\ngreen = 7\nEnd Enum\n\
+                Sub S()\nDim n As Long\nn = Colour.green\nn = Light.green\nEnd Sub\n";
+    assert_eq!(
+        first_code(main, ""),
+        [0xf5, 5, 0, 0, 0, 0x71, 0x78, 0xff, 0xf5, 7, 0, 0, 0, 0x71, 0x78, 0xff, 0x14]
+    );
+}
+
+#[test]
+fn an_unqualified_name_two_modules_declare_is_ambiguous() {
+    let main = "Sub S()\nDim n As Long\nn = green\nEnd Sub\n";
+    let first = "Public Enum Colour\ngreen = 5\nEnd Enum\n";
+    let second = "Public Enum Light\nGreen = 7\nEnd Enum\n";
+    let sources = [("Main", true, main), ("First", true, first), ("Second", true, second)];
+    assert_eq!(lower_in(&sources, 0).err(), Some(LowerErrorKind::AmbiguousName));
+    // A qualified name, and this module's own member, are not.
+    let qualified = "Sub S()\nDim n As Long\nn = Second.green\nn = Colour.green\nEnd Sub\n";
+    let sources = [("Main", true, qualified), ("First", true, first), ("Second", true, second)];
+    assert_eq!(
+        lower_in(&sources, 0).expect("lowers").procs[0].code.to_vec(),
+        [0xf5, 7, 0, 0, 0, 0x71, 0x78, 0xff, 0xf5, 5, 0, 0, 0, 0x71, 0x78, 0xff, 0x14]
+    );
+    let own = "Enum Own\ngreen = 1\nEnd Enum\nSub S()\nDim n As Long\nn = green\nEnd Sub\n";
+    let sources = [("Main", true, own), ("First", true, first), ("Second", true, second)];
+    assert_eq!(
+        lower_in(&sources, 0).expect("lowers").procs[0].code.to_vec(),
+        [0xf5, 1, 0, 0, 0, 0x71, 0x78, 0xff, 0x14]
+    );
 }

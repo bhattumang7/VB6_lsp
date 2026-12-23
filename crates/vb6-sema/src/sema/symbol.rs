@@ -202,6 +202,8 @@ pub struct BoundTypeDecl {
 #[derive(Debug, Clone)]
 pub struct BoundEnumMember {
     pub sym_id: u32,
+    /// The member's name, which is compared across modules.
+    pub name: String,
     /// The member's `Long` value, or `None` if it cannot be worked out here.
     pub value: Option<i32>,
     /// Source span of the member-name identifier (for LSP go-to-definition).

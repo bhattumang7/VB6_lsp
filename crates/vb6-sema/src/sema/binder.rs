@@ -999,8 +999,12 @@ impl<'a> Binder<'a> {
                 None => next,
             };
             next = value.map(|v| v.wrapping_add(1));
-            let member =
-                BoundEnumMember { sym_id: *name, value, name_span: self.spans.get(id) };
+            let member = BoundEnumMember {
+                sym_id: *name,
+                name: self.name_of(*name),
+                value,
+                name_span: self.spans.get(id),
+            };
             self.enum_decls[index].members.push(member);
         }
     }
@@ -2261,10 +2265,14 @@ impl<'a> Binder<'a> {
             self.resolutions.get(&base_id.0),
             Some(NameResolution::Module(_) | NameResolution::Project)
         );
-        // A field of another module's record is known only to the project.
+        // A field of another module's record, and a member of an enumeration,
+        // are known only to the project.
         let field = matches!(
             self.resolutions.get(&id.0),
-            Some(NameResolution::External { decl: ExternalDecl::TypeMember { .. }, .. })
+            Some(NameResolution::External {
+                decl: ExternalDecl::TypeMember { .. } | ExternalDecl::EnumMember { .. },
+                ..
+            })
         );
         let ty = match self.sem_types.get(&id.0) {
             Some(SemType::Value(ty)) if qualified || field => ty.clone(),

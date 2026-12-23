@@ -3,7 +3,6 @@
 mod common;
 
 use common::{bytes, lower};
-use vb6_codegen::lower::LowerErrorKind;
 
 /// The code of every procedure of `source`, in declaration order.
 #[track_caller]
@@ -78,10 +77,4 @@ fn results_and_conversions() {
          Sub S()\nDim v As E\nv = F(v)\nDim w As Variant\nw = v\nDim s As String\ns = v\n\
          Select Case v\nCase 1\nEnd Select\nFor v = 0 To 1\nNext\nDebug.Print v\nEnd Sub\n",
     );
-}
-
-#[test]
-fn a_member_of_an_enumeration_is_not_lowered() {
-    let source = "Enum E\nx\nEnd Enum\nSub S(p As E)\np = x\nEnd Sub\n";
-    assert_eq!(lower(source).result.err(), Some(LowerErrorKind::Unresolved));
 }

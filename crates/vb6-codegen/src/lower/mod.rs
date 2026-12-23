@@ -79,6 +79,8 @@ pub enum LowerErrorKind {
     DataTooLarge,
     /// A numeric line label outside the range of line numbers.
     LineNumberOutOfRange,
+    /// A name that more than one declaration in the same scope answers to.
+    AmbiguousName,
 }
 
 impl From<UnsupportedType> for LowerErrorKind {

@@ -76,12 +76,89 @@ impl<'m> LowerCtx<'m> {
         }
     }
 
+    /// The member of an enumeration that a resolution names, with the module
+    /// declaring it when that is another one.
+    pub(super) fn enum_member(
+        &self,
+        resolution: &NameResolution,
+    ) -> Option<(Option<&'m BoundModule>, usize, usize)> {
+        match *resolution {
+            NameResolution::EnumMember { enum_idx, member_idx } => {
+                Some((None, enum_idx, member_idx))
+            }
+            NameResolution::External {
+                module,
+                decl: ExternalDecl::EnumMember { enum_idx, member_idx },
+            } => {
+                let other = match self.is_own_module(module) {
+                    true => None,
+                    false => Some(self.other_module(module)?),
+                };
+                Some((other, enum_idx, member_idx))
+            }
+            _ => None,
+        }
+    }
+
+    /// The `Long` value of the enumeration member named at `node`. A name that
+    /// is not qualified by its enumeration must belong to only one: of the
+    /// module declaring it, and for another module's, of all other modules.
+    pub(super) fn enum_value(
+        &self,
+        node: NodeId,
+        qualifier: Option<NodeId>,
+    ) -> Option<Result<i32, LowerErrorKind>> {
+        let resolution = self.module.resolutions.get(&node.0)?;
+        let (home, enum_idx, member_idx) = self.enum_member(resolution)?;
+        let declaring = home.unwrap_or(self.module);
+        let member = declaring.enum_decls.get(enum_idx)?.members.get(member_idx)?;
+        let by_enumeration = qualifier.is_some_and(|q| {
+            matches!(
+                self.module.resolutions.get(&q.0),
+                Some(NameResolution::External { decl: ExternalDecl::Enum(_), .. })
+            )
+        });
+        let named_in = |module: &BoundModule, public_only: bool| {
+            module
+                .enum_decls
+                .iter()
+                .filter(|decl| !public_only || decl.is_public)
+                .filter(|decl| {
+                    decl.members.iter().any(|m| m.name.eq_ignore_ascii_case(&member.name))
+                })
+                .count()
+        };
+        let ambiguous = !by_enumeration
+            && match (home, qualifier) {
+                (None, _) => named_in(self.module, false) > 1,
+                // Qualified by its module: that module alone is searched.
+                (Some(other), Some(_)) => named_in(other, true) > 1,
+                (Some(_), None) => {
+                    let others = self.project.iter().enumerate();
+                    others
+                        .filter(|&(index, _)| !self.is_own_module(index))
+                        .filter_map(|(_, module)| *module)
+                        .map(|module| named_in(module, true))
+                        .sum::<usize>()
+                        > 1
+                }
+            };
+        Some(match member.value {
+            _ if ambiguous => Err(LowerErrorKind::AmbiguousName),
+            Some(value) => Ok(value),
+            None => Err(LowerErrorKind::Unresolved),
+        })
+    }
+
     /// True when the resolution names a constant, which has a value and no
     /// storage.
     pub(super) fn is_constant(&self, resolution: &NameResolution) -> bool {
         match resolution {
             NameResolution::Local { local_idx, .. } => self.proc.locals[*local_idx].is_const,
-            other => self.module_variable(other).is_some_and(|(var, _)| var.is_const),
+            other => {
+                self.enum_member(other).is_some()
+                    || self.module_variable(other).is_some_and(|(var, _)| var.is_const)
+            }
         }
     }
 

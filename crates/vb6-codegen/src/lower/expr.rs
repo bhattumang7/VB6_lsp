@@ -56,6 +56,13 @@ fn lower_expr_node(
     {
         return lower_user_function_operand(ctx, node_id, node_id, node_id, expr_arena, arena);
     }
+    let qualifier = match expr_arena.get(node_id) {
+        ExprNode::MemberAccess { base, .. } => Some(*base),
+        _ => None,
+    };
+    if let Some(value) = ctx.enum_value(node_id, qualifier) {
+        return lower_lit(&AstLit::Long(value?), arena);
+    }
     match expr_arena.get(node_id) {
         ExprNode::Literal { lit } => {
             // A string literal pushes its constant-table entry (synthetic node

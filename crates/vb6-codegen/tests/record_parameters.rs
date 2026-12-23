@@ -97,3 +97,17 @@ fn a_module_record_is_passed_by_address() {
     );
     assert_eq!(lowered.module().procs[0].code.to_vec(), bytes("07 08 00 00 00 0a 00 00 04 00 14"));
 }
+
+#[test]
+fn a_member_starts_on_its_own_alignment_which_is_at_most_four() {
+    // A record of bytes aligns as a byte, and a `Double` on four bytes.
+    let lowered = lower(
+        "Type I\nx As Byte\ny As Byte\nEnd Type\n\
+         Type T\na As Byte\nn As I\nc As Byte\nd As Double\nEnd Type\n\
+         Sub S(p As T)\nDim y As Double, i As Integer\ni = p.c\ny = p.d\nEnd Sub\n",
+    );
+    assert_eq!(
+        lowered.module().procs[0].code.to_vec(),
+        bytes("fd d0 0c 00 03 00 fc 14 70 72 ff 97 0c 00 04 00 74 74 ff 14")
+    );
+}
