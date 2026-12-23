@@ -105,9 +105,9 @@ impl Constants<'_> {
         }
     }
 
-    /// The value of an `Enum` member written as the expression `init`, which is
-    /// converted to `Long`. `None` if it cannot be worked out.
-    pub fn enum_member(&self, init: NodeId) -> Option<i32> {
+    /// The value of the expression `init` of an `Enum` member, an array bound or a
+    /// string length, which is converted to `Long`. `None` if it cannot be worked out.
+    pub fn whole(&self, init: NodeId) -> Option<i32> {
         let operand = self.operand(init)?;
         if !self.locale_free(init) || matches!(operand.value, ConstValue::Str(_)) {
             return None;

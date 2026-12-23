@@ -40,6 +40,8 @@ pub const ERR_EVENT_NOT_FOUND: u16 = 57150;
 pub const ERR_TOO_MANY_LOCALS: u16 = 57028;
 /// Most bytes the nonstatic locals of a procedure may take.
 const MAX_FRAME_BYTES: usize = 32636;
+/// The longest fixed-length string whose characters are in the frame.
+const LONGEST_INLINE_STRING: u16 = 64;
 /// "User-defined type may not be passed ByVal" (40140).
 pub const ERR_UDT_PASSED_BYVAL: u16 = 40140;
 /// "Can't assign to read-only property" (57094).
@@ -998,7 +1000,7 @@ impl<'a> Binder<'a> {
         };
         let (is_const, is_new, with_events, bounds, type_node, init) =
             (*is_const, *is_new, *with_events, *bounds, *type_node, *init);
-        let shape = self.declared_shape(type_node, bounds);
+        let shape = self.declared_shape(&[], type_node, bounds);
         let declared = type_node.map(|_| self.extract_type(type_node));
         let constant = match init {
             Some(value) if is_const => self.constant(&[], value, declared.as_ref()),
@@ -1124,7 +1126,7 @@ impl<'a> Binder<'a> {
             .iter()
             .filter_map(|&id| match self.arena.get(id) {
                 ExprNode::DimItem { name, type_node, bounds, .. } => {
-                    let shape = self.declared_shape(*type_node, *bounds);
+                    let shape = self.declared_shape(&[], *type_node, *bounds);
                     Some(BoundTypeMember {
                         sym_id: *name,
                         vba_type: {
@@ -1192,7 +1194,7 @@ impl<'a> Binder<'a> {
 
     /// The value of an `Enum` member written as the expression `init`.
     fn enum_value(&self, init: NodeId) -> Option<i32> {
-        self.with_constants(&[], Context::Other, |names| names.enum_member(init))
+        self.with_constants(&[], Context::Other, |names| names.whole(init))
     }
 
     fn with_constants<T>(
@@ -1561,8 +1563,8 @@ impl<'a> Binder<'a> {
     /// body contains no nested procedure declarations, so a full descent is safe.
     /// The frame bytes a nonstatic local takes: 2 for Byte, Boolean and Integer, 4 for Long,
     /// Single, String, Object and a dynamic array, 8 for Double, Currency and Date, 16 for
-    /// Variant, 2 per character of a fixed-length string, and 24 plus 8 per dimension for a
-    /// fixed-size array. `None` for a type whose size is not known.
+    /// Variant, 2 per character of a fixed-length string of up to 64 characters and 4 for a
+    /// longer one, whose text is elsewhere, and 24 plus 8 per dimension for a fixed-size array. `None` for a type whose size is not known.
     fn frame_bytes(local: &BoundVar) -> Option<usize> {
         if local.is_static || local.is_const {
             return Some(0);
@@ -1572,7 +1574,10 @@ impl<'a> Binder<'a> {
                 Some(dims) => 24 + 8 * dims as usize,
                 None => 4,
             },
-            VbaType::String => local.fixed_string_len.map_or(4, |n| 2 * n as usize),
+            VbaType::String => match local.fixed_string_len {
+                Some(length) if length <= LONGEST_INLINE_STRING => 2 * length as usize,
+                _ => 4,
+            },
             VbaType::Byte | VbaType::Boolean | VbaType::Integer => 2,
             VbaType::Long | VbaType::Single | VbaType::Object => 4,
             VbaType::Double | VbaType::Currency | VbaType::Date => 8,
@@ -1809,14 +1814,23 @@ impl<'a> Binder<'a> {
         })
     }
 
-    /// The string length and array bounds a declaration spells out.
-    fn declared_shape(&self, type_node: Option<NodeId>, bounds: Option<NodeId>) -> DeclaredShape {
+    /// The string length and array bounds a declaration spells out, which can use
+    /// the constants declared before it: `locals` and those of the module.
+    fn declared_shape(
+        &self,
+        locals: &[BoundVar],
+        type_node: Option<NodeId>,
+        bounds: Option<NodeId>,
+    ) -> DeclaredShape {
+        let whole = |node: NodeId| {
+            self.with_constants(locals, Context::Other, |names| names.whole(node)).map(i64::from)
+        };
         let mut shape = DeclaredShape::default();
         if let Some(ExprNode::StringType { fixed_len: Some(len) }) =
             type_node.map(|node| self.arena.get(node))
         {
             shape.fixed_string_len =
-                self.eval_const_i64(*len).and_then(|n| u16::try_from(n).ok());
+                whole(*len).and_then(|n| u16::try_from(n).ok());
             shape.unevaluated = shape.fixed_string_len.is_none();
         }
         shape.array_dims = self.array_dims_of(bounds);
@@ -1828,9 +1842,9 @@ impl<'a> Binder<'a> {
                 .map(|&dimension| {
                     let (lower, upper) = match self.arena.get(dimension) {
                         ExprNode::RangeTo { lo, hi } => {
-                            (self.eval_const_i64(*lo)?, self.eval_const_i64(*hi)?)
+                            (whole(*lo)?, whole(*hi)?)
                         }
-                        _ => (self.option_base, self.eval_const_i64(dimension)?),
+                        _ => (self.option_base, whole(dimension)?),
                     };
                     Some(ArrayBound { lower, upper })
                 })
@@ -1903,7 +1917,7 @@ impl<'a> Binder<'a> {
         let vba_type = if bounds.is_some() { as_array(t) } else { t };
         let const_value = constant.number;
         let const_lit = constant.literal;
-        let shape = self.declared_shape(*type_node, *bounds);
+        let shape = self.declared_shape(out, *type_node, *bounds);
         out.push(BoundVar {
             sym_id: *name, vba_type,
             is_const: *is_const, const_value, const_lit,
@@ -2446,19 +2460,27 @@ impl<'a> Binder<'a> {
             Some(NameResolution::Module(_) | NameResolution::Project)
         );
         // A field of another module's record, and a member of an enumeration,
-        // are known only to the project.
+        // are known only to the project; so is a constant of a library.
         let field = matches!(
             self.resolutions.get(&id.0),
             Some(NameResolution::External {
                 decl: ExternalDecl::TypeMember { .. } | ExternalDecl::EnumMember { .. },
                 ..
             })
-        );
+        ) || self.is_library_constant(id);
         let ty = match self.sem_types.get(&id.0) {
             Some(SemType::Value(ty)) if qualified || field => ty.clone(),
             _ => self.resolve_member_type(id, base_id, member_sym),
         };
         self.types.insert(id.0, ty);
+    }
+
+    /// Whether the member access `id` names a constant of a library.
+    fn is_library_constant(&self, id: NodeId) -> bool {
+        let Some(member @ NameResolution::LibraryMember { .. }) = self.resolutions.get(&id.0) else {
+            return false;
+        };
+        self.project.is_some_and(|(project, _)| project.constant(member).is_some())
     }
 
     /// `ReDim` of a name or of a member of an object (project binding only).

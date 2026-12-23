@@ -226,3 +226,27 @@ fn a_default_uses_outside_constants() {
         ]
     );
 }
+
+#[test]
+fn a_bound_or_length_uses_outside_constants() {
+    let src = "Dim a(Seven, 1 To Defs.Blue) As String * Seven\nSub S()\nDim b(Red) As Long\nEnd Sub\n";
+    let (_, _, bound) = module(src, Some(&Project::new()));
+    let shape = |var: &vb6_sema::sema::BoundVar| {
+        let bounds: Vec<_> = var.array_bounds.iter().flatten().map(|b| (b.lower, b.upper)).collect();
+        (var.fixed_string_len, bounds, var.unevaluated)
+    };
+    assert_eq!(shape(&bound.module_vars[0]), (Some(7), vec![(0, 7), (1, 4)], false));
+    assert_eq!(shape(&bound.procs[0].locals[0]), (None, vec![(0, 3)], false));
+}
+
+#[test]
+fn a_qualified_library_constant_has_its_type() {
+    let (_, arena, bound) = module("Sub S()\nx = Lib.libText\nx = Lib.libNone\nEnd Sub\n", Some(&Project::new()));
+    let types: Vec<_> = bound
+        .outside_constants
+        .keys()
+        .filter(|node| matches!(arena.get(NodeId(**node)), ExprNode::MemberAccess { .. }))
+        .map(|node| bound.types.get(node).cloned())
+        .collect();
+    assert_eq!(types, [Some(VbaType::String), Some(VbaType::String)]);
+}

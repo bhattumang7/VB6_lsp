@@ -62,10 +62,9 @@ fn a_call_into_another_module() {
 
 #[test]
 fn a_frame_past_its_limit() {
-    let source = parse(
-        "Module1",
-        "Sub S()\n    Dim t As String * 20000\n    Dim u As String * 20000\nEnd Sub\n",
-    );
+    // Each takes 16 bytes, and 2039 of them fit.
+    let locals: String = (0..2040).map(|i| format!("    Dim v{i} As Variant\n")).collect();
+    let source = parse("Module1", &format!("Sub S()\n{locals}End Sub\n"));
     let expected = source.bound().diagnostics.items().to_vec();
     assert_eq!(expected.len(), 1);
     match refused(&source, |_| {}) {

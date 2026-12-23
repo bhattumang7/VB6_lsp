@@ -160,9 +160,9 @@ fn records_take_the_size_and_alignment_of_their_members() {
 }
 
 #[test]
-fn a_member_bound_that_is_not_a_literal_is_refused() {
+fn a_member_bound_that_is_not_worked_out_is_refused() {
     let lowered = lower(concat!(
-        "Private Const n = 3\n",
+        "Private Const n As Variant = 3\n",
         "Private Type T\n",
         "  a(n) As Long\n",
         "End Type\n",
@@ -237,13 +237,28 @@ fn public_variables_come_before_private_ones() {
 }
 
 #[test]
-fn a_length_or_bound_that_is_not_a_literal_is_refused() {
+fn a_length_or_bound_that_is_not_worked_out_is_refused() {
     for source in [
-        "Const n = 3\nDim s As String * n\n",
-        "Const n = 3\nDim a(n) As Long\n",
-        "Const n = 3\nType R\n  a(n) As Long\nEnd Type\nDim r As R\n",
+        "Const n As Variant = 3\nDim s As String * n\n",
+        "Const n As Variant = 3\nDim a(n) As Long\n",
+        "Const n As Variant = 3\nType R\n  a(n) As Long\nEnd Type\nDim r As R\n",
     ] {
         assert_eq!(lower(source).result.unwrap_err(), LowerErrorKind::UnsupportedNode, "{source}");
+    }
+}
+
+#[test]
+fn a_length_or_bound_given_by_a_constant_is_laid_out_like_the_number() {
+    for declaration in [
+        "Dim s As String * n\n",
+        "Dim a(n) As Long\n",
+        "Dim a(-n To n, 1 To n) As Integer\n",
+        "Type R\n  a(n) As Long\n  s As String * n\nEnd Type\nDim r As R\n",
+    ] {
+        let data = |text: &str| lower(&format!("Const n = 3\n{text}")).module().data.clone();
+        let number = declaration.replace("* n", "* 3").replace("(n)", "(3)").replace("(-n To n, 1 To n)", "(-3 To 3, 1 To 3)");
+        assert_ne!(number, declaration);
+        assert_eq!(data(declaration), data(&number), "{declaration}");
     }
 }
 

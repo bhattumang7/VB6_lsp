@@ -227,21 +227,31 @@ fn no_string_in_a_procedure_adds_no_constant() {
     }
 }
 
+/// The statements that name a library constant through its library or type.
+#[test]
+fn a_qualified_library_constant_in_a_procedure_compiles_as_the_constant() {
+    for (qualified, plain) in [
+        ("n = VBA.vbInformation", "n = vbInformation"),
+        ("n = Constants.vbObjectError", "n = vbObjectError"),
+        ("n = VbMsgBoxStyle.vbInformation", "n = vbInformation"),
+        ("n = ColorConstants.vbRed", "n = vbRed"),
+        ("n = VBRUN.vbRed", "n = vbRed"),
+        ("n = VBRUN.ColorConstants.vbRed", "n = vbRed"),
+        ("s = VBA.vbCrLf", "s = vbCrLf"),
+        ("s = Constants.vbCrLf", "s = vbCrLf"),
+        ("s = VBA.vbNullString", "s = vbNullString"),
+        ("Api VBA.vbNullString", "Api vbNullString"),
+    ] {
+        let object = |statement: &str| compile_modules(&[&using("", statement)], &[]);
+        let expected = object(plain).expect(plain);
+        assert_eq!(object(qualified).expect(qualified), expected, "{qualified}");
+    }
+}
+
 /// The statements still refused, each with the source text the refusal points at.
 #[test]
 fn a_statement_with_a_library_constant_that_is_not_compiled_is_refused() {
     for (statement, refused) in [
-        // A qualified name of a library constant.
-        ("n = VBA.vbInformation", "vbInformation"),
-        ("n = Constants.vbObjectError", "vbObjectError"),
-        ("n = VbMsgBoxStyle.vbInformation", "vbInformation"),
-        ("n = ColorConstants.vbRed", "vbRed"),
-        ("n = VBRUN.vbRed", "vbRed"),
-        ("n = VBRUN.ColorConstants.vbRed", "vbRed"),
-        ("s = VBA.vbCrLf", "vbCrLf"),
-        ("s = Constants.vbCrLf", "vbCrLf"),
-        ("s = VBA.vbNullString", "vbNullString"),
-        ("Api VBA.vbNullString", "Api VBA.vbNullString"),
         // No string at all used as something other than a `String`.
         ("n = vbNullString", "vbNullString"),
         ("Dim v As Variant: v = vbNullString", "vbNullString"),

@@ -38,6 +38,10 @@ fn locals_fill_the_frame_by_the_bytes_of_their_type() {
         (" () As Long", 8159),
         (" As String * 10", 1631),
         (" As String * 11", 1483),
+        (" As String * 64", 254),
+        // The text of a longer one is not in the frame.
+        (" As String * 65", 8159),
+        (" As String * 65526", 8159),
         ("(3) As Long", 1019),
         ("(1 To 2, 1 To 2) As Double", 815),
     ] {

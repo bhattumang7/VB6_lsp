@@ -74,17 +74,56 @@ fn option_base_sets_the_omitted_lower_bound() {
 }
 
 #[test]
-fn a_length_or_bound_that_is_not_a_literal_is_marked() {
+fn lengths_and_bounds_use_the_constants_declared_before_them() {
     let module = bind_kind(
-        "Const N = 3\nDim s As String * N\nDim f(N) As Long\nDim g(1 To 2, 0 To N) As Long\n",
+        "Const N = 3\nEnum E\nRed = 5\nEnd Enum\nDim s As String * N\nDim f(N) As Long\n\
+         Dim g(-N To N * 2, 0 To Red) As Long\nDim h(E.Red, 1.5 To 2.5) As String * Red\n",
         ModuleKind::Standard,
     );
     assert_eq!(
         shapes(&module.module_vars)[1..],
         [
+            (Some(3), None, None, false, false),
+            (None, Some(1), Some(vec![(0, 3)]), false, false),
+            (None, Some(2), Some(vec![(-3, 6), (0, 5)]), false, false),
+            // A fraction is rounded, a half to the even number.
+            (Some(5), Some(2), Some(vec![(0, 5), (2, 2)]), false, false),
+        ]
+    );
+}
+
+#[test]
+fn a_constant_of_the_procedure_comes_before_that_of_the_module() {
+    let module = bind_kind(
+        "Const N = 3\nConst M = 4\nSub P()\nDim a(N) As Long\nConst N = 7\n\
+         Dim b(N, M) As Long\nStatic c As String * N\nEnd Sub\n",
+        ModuleKind::Standard,
+    );
+    assert_eq!(
+        shapes(&module.procs[0].locals),
+        [
+            (None, Some(1), Some(vec![(0, 3)]), false, false),
+            (None, None, None, false, false),
+            (None, Some(2), Some(vec![(0, 7), (0, 4)]), false, false),
+            (Some(7), None, None, false, false),
+        ]
+    );
+}
+
+#[test]
+fn a_length_or_bound_that_cannot_be_worked_out_is_marked() {
+    let module = bind_kind(
+        "Dim s As String * Elsewhere\nDim f(Elsewhere) As Long\nDim g(1 To 2, 0 To \"4\") As Long\n\
+         Dim h(Later) As Long\nConst Later = 2\n",
+        ModuleKind::Standard,
+    );
+    assert_eq!(
+        shapes(&module.module_vars)[..4],
+        [
             (None, None, None, true, false),
             (None, Some(1), None, true, false),
             (None, Some(2), None, true, false),
+            (None, Some(1), None, true, false),
         ]
     );
 }
@@ -93,7 +132,7 @@ fn a_length_or_bound_that_is_not_a_literal_is_marked() {
 fn record_members_record_lengths_and_bounds() {
     let module = bind_kind(
         "Const N = 3\nType R\n  a As Integer\n  s As String * 4\n  d() As Long\n  \
-         f(1 To 3) As Byte\n  u(N) As Byte\nEnd Type\n",
+         f(1 To 3) As Byte\n  u(N) As Byte\n  v(Elsewhere) As String * N\nEnd Type\n",
         ModuleKind::Standard,
     );
     let members: Vec<_> = module.type_decls[0].members.iter().map(member).collect();
@@ -104,7 +143,8 @@ fn record_members_record_lengths_and_bounds() {
             (Some(4), None, None, false),
             (None, None, None, false),
             (None, Some(1), Some(vec![(1, 3)]), false),
-            (None, Some(1), None, true),
+            (None, Some(1), Some(vec![(0, 3)]), false),
+            (Some(3), Some(1), None, true),
         ]
     );
 }

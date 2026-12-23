@@ -194,15 +194,18 @@ fn a_string_constant_is_a_pooled_string_and_a_number_is_a_literal() {
 }
 
 #[test]
-fn a_member_of_a_library_whose_type_is_not_known_is_refused() {
-    // Qualified by its library, the name has no operand type of the constant's.
-    for body in [
-        "Dim s As String\ns = VBA.vbText",
-        "Dim n As Long\nn = VBA.vbWhole",
-        "Dim s As String\ns = VBA.vbNullString",
+fn a_constant_qualified_by_its_library_is_the_constant() {
+    for (declaration, name) in [
+        ("Dim x As String", "vbText"),
+        ("Dim x As Long", "vbWhole"),
+        ("Dim x As String", "vbNullString"),
     ] {
-        let source = format!("Sub S()\n{body}\nEnd Sub\n");
-        assert_eq!(lower(&source).err(), Some(LowerErrorKind::UnsupportedNode), "{body}");
+        let module = |value: &str| {
+            lower(&format!("Sub S()\n{declaration}\nx = {value}\nEnd Sub\n")).expect("lowers")
+        };
+        let (qualified, plain) = (module(&format!("VBA.{name}")), module(name));
+        assert_eq!(qualified.procs, plain.procs, "{name}");
+        assert_eq!(qualified.constants, plain.constants, "{name}");
     }
 }
 

@@ -106,8 +106,7 @@ pub struct BoundVar {
     /// The bounds of a fixed-size array, one per dimension, with `Option Base`
     /// applied. `None` for other declarations and when `unevaluated` is set.
     pub array_bounds: Option<Vec<ArrayBound>>,
-    /// A string length or array bound of the declaration is not an integer
-    /// literal and has not been evaluated.
+    /// A string length or array bound of the declaration could not be worked out.
     pub unevaluated: bool,
     /// Declared `WithEvents`.
     pub with_events: bool,
