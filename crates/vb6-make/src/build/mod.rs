@@ -180,7 +180,11 @@ pub fn write_log(
 ) -> io::Result<()> {
     if let Err(
         BuildError::Source { .. }
-        | BuildError::Compile(CompileError::Binding { .. } | CompileError::Lower { .. }),
+        | BuildError::Compile(
+            CompileError::AmbiguousName { .. }
+            | CompileError::Binding { .. }
+            | CompileError::Lower { .. },
+        ),
     ) = result
     {
         return Err(io::Error::new(

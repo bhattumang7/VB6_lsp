@@ -131,6 +131,11 @@ pub enum CompileError {
         error: LowerError,
     },
     Unsupported(Unsupported),
+    /// A name that stands for more than one public declaration of the project.
+    AmbiguousName {
+        module: String,
+        name: String,
+    },
     Procedure(ProcedureError),
     Image(ImageError),
     Object(ObjectError),
@@ -144,6 +149,9 @@ impl fmt::Display for CompileError {
             }
             CompileError::Lower { module, error } => write!(f, "{module}: {error:?}"),
             CompileError::Unsupported(part) => write!(f, "not supported: {part:?}"),
+            CompileError::AmbiguousName { module, name } => {
+                write!(f, "{module}: ambiguous name detected: {name}")
+            }
             CompileError::Procedure(error) => error.fmt(f),
             CompileError::Image(error) => error.fmt(f),
             CompileError::Object(error) => error.fmt(f),
@@ -486,6 +494,7 @@ fn bind_modules(
         class_types: std::cell::RefCell::new(vec![ClassNames::new(); modules.len()]),
         named_types: std::cell::RefCell::new(vec![NamedTypes::new(); modules.len()]),
         ambiguous_types: Default::default(),
+        ambiguous_names: Default::default(),
     };
     let bound = modules
         .iter()
@@ -510,6 +519,10 @@ fn bind_modules(
     if let Some(&index) = scope.forward_types.borrow().first() {
         let module = modules[index].name.to_owned();
         return Err(Unsupported::ModuleOrder { module }.into());
+    }
+    if let Some((index, name)) = scope.ambiguous_names.borrow().first() {
+        let (module, name) = (modules[*index].name.to_owned(), name.clone());
+        return Err(CompileError::AmbiguousName { module, name });
     }
     if let Some((index, name)) = scope.ambiguous_types.borrow().first() {
         let (module, name) = (modules[*index].name.to_owned(), name.clone());

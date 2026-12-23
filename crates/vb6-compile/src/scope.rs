@@ -20,8 +20,8 @@ pub(crate) struct Declarations<'a> {
     pub bound: BoundModule,
 }
 
-/// The project as its modules are bound against it. A name that several modules declare
-/// publicly stands for the first one's declaration.
+/// The project as its modules are bound against it. A name that a module does not declare
+/// and that more than one declaration of the others answers to is ambiguous.
 pub(crate) struct StandardModules<'a> {
     pub project_name: &'a str,
     pub modules: Vec<Declarations<'a>>,
@@ -36,6 +36,9 @@ pub(crate) struct StandardModules<'a> {
     pub named_types: RefCell<Vec<NamedTypes>>,
     /// The names a module uses for more than one type, with the module's index.
     pub ambiguous_types: RefCell<BTreeSet<(usize, String)>>,
+    /// The unqualified or project qualified names that are ambiguous, with the index of the
+    /// module using them.
+    pub ambiguous_names: RefCell<BTreeSet<(usize, String)>>,
 }
 
 fn same(one: &str, other: &str) -> bool {
@@ -117,7 +120,14 @@ impl StandardModules<'_> {
                     None => None,
                 }
             }
-            None => found(from).or_else(|| (0..self.modules.len()).find_map(found)),
+            None => found(from).or_else(|| {
+                let mut others = (0..self.modules.len()).filter_map(found);
+                let first = others.next();
+                if others.next().is_some() {
+                    self.ambiguous_names.borrow_mut().insert((from, ty.name.clone()));
+                }
+                first
+            }),
         };
         if matches!(decl, Some((module, _)) if module > from) {
             self.forward_types.borrow_mut().insert(from);
@@ -211,6 +221,33 @@ impl StandardModules<'_> {
         Some(external(module, decl, SemType::Value(VbaType::Long)))
     }
 
+    /// How many public declarations of module `module` are project-wide names spelled `name`.
+    /// The procedures of one property count once.
+    fn public_count(&self, module: usize, name: &str) -> usize {
+        if self.classes.contains(&module) {
+            return 0;
+        }
+        let declarations = &self.modules[module];
+        let bound = &declarations.bound;
+        let named = |sym_id| declarations.named(sym_id, name);
+        let procedure = bound.procs.iter().any(|p| p.is_public && named(p.sym_id));
+        let variables = bound.module_vars.iter().filter(|v| v.is_public && named(v.sym_id));
+        let enums = bound.enum_decls.iter().filter(|e| e.is_public);
+        let in_enums: usize = enums
+            .map(|e| {
+                usize::from(named(e.sym_id)) + e.members.iter().filter(|m| named(m.sym_id)).count()
+            })
+            .sum();
+        usize::from(procedure) + variables.count() + in_enums
+    }
+
+    /// Records `name`, used by module `from`, if `modules` declare it publicly more than once.
+    fn check_ambiguity(&self, from: usize, modules: impl Iterator<Item = usize>, name: &str) {
+        if modules.map(|module| self.public_count(module, name)).sum::<usize>() > 1 {
+            self.ambiguous_names.borrow_mut().insert((from, name.to_owned()));
+        }
+    }
+
     /// The public declaration `name` of one module that is a project-wide name.
     fn public(&self, module: usize, name: &str) -> Option<MemberHit> {
         if self.classes.contains(&module) {
@@ -300,7 +337,11 @@ impl ProjectScope for StandardModules<'_> {
         None
     }
 
-    fn lookup_global(&self, _from: usize, name: &str) -> Option<MemberHit> {
+    fn lookup_global(&self, from: usize, name: &str) -> Option<MemberHit> {
+        // A module's own declaration is the one its names stand for.
+        if self.public_count(from, name) == 0 {
+            self.check_ambiguity(from, 0..self.modules.len(), name);
+        }
         (0..self.modules.len())
             .find_map(|module| self.public(module, name))
             .or_else(|| self.modules.iter().position(|m| same(m.name, name)).map(module_hit))
@@ -346,6 +387,7 @@ impl ProjectScope for StandardModules<'_> {
                 if let Some(module) = self.modules.iter().position(|m| same(m.name, name)) {
                     return MemberLookup::Found(module_hit(module));
                 }
+                self.check_ambiguity(from, 0..self.modules.len(), name);
                 (0..self.modules.len())
                     .find_map(|module| match self.member(None, module, name, access) {
                         MemberLookup::NoSuchMember => {

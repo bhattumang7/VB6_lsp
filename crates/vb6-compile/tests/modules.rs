@@ -184,15 +184,21 @@ fn a_qualified_call_compiles_like_an_unqualified_one() {
 }
 
 #[test]
-fn a_name_two_modules_declare_is_the_first_ones() {
+fn a_name_two_modules_declare_needs_its_module() {
     let main = parse("Module1", "Sub Main()\n    Helper\nEnd Sub\n");
     let qualified = parse("Module1", "Sub Main()\n    Module2.Helper\nEnd Sub\n");
     let second = parse("Module2", "Sub Helper()\nEnd Sub\n");
     let third = parse("Module3", "Sub Helper()\nEnd Sub\n");
     let object = |first: &Source| {
-        compile(project(vec![first.module(), second.module(), third.module()])).unwrap()
+        compile(project(vec![first.module(), second.module(), third.module()]))
     };
-    assert_eq!(object(&main), object(&qualified));
+    assert!(object(&qualified).is_ok());
+    match object(&main) {
+        Err(CompileError::AmbiguousName { module, name }) => {
+            assert_eq!((module.as_str(), name.as_str()), ("Module1", "helper"));
+        }
+        other => panic!("{:?}", other.map(|_| ())),
+    }
 }
 
 #[test]

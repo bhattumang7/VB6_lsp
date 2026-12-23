@@ -4,6 +4,7 @@
 //! * [`ProgramInput`] — what the build supplies.
 //! * [`place_program`] — puts the sections into the object file.
 
+mod class_records;
 mod components;
 mod entry;
 mod header;
@@ -18,6 +19,7 @@ use vb6_formats::res::{ResourceEntry, ResourceType};
 use vb6_formats::vbp::ProjectType;
 use vb6_object::{Anchor, ObjectBuilder, ObjectError, ResourceId, SectionFlags, SectionId};
 
+pub use class_records::{class_flags, registration_data_with_classes, ClassRegistration, LicenceKey};
 pub use components::{
     component_record, component_table, parameter_names, ClassOrigin, ComponentClass, DataSource, Event,
     Licensing, ProcedureNames, Visibility, DATA_SOURCE_INTERFACES,
