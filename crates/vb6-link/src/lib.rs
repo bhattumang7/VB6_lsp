@@ -7,6 +7,7 @@ mod archive;
 mod bind;
 mod coff;
 mod error;
+mod export_file;
 mod exports;
 mod image;
 mod resolve;
@@ -14,6 +15,7 @@ mod sections;
 
 pub use bind::{bind, BindError, Bound, Unchanged};
 pub use error::{LinkError, Unresolved};
+pub use export_file::export_file;
 
 /// An object file or a library, in the order given to the linker.
 #[derive(Debug, Clone)]
@@ -72,7 +74,7 @@ pub fn link(options: &LinkOptions, inputs: &[Input]) -> Result<Vec<u8>, LinkErro
     image::write(&program, options, sections)
 }
 
-/// The import library and export object that go with a program that exports symbols.
+/// The import library that goes with a program that exports symbols.
 pub fn import_library(_options: &LinkOptions, _inputs: &[Input]) -> Result<Vec<u8>, LinkError> {
-    unimplemented!("write the import library and export file of a program that exports symbols")
+    unimplemented!("write the import library of a program that exports symbols")
 }

@@ -201,13 +201,9 @@ impl Program {
                 .filter(|s| is_reference(s))
                 .map(|s| &s.name)
         });
-        let exports = self
-            .exports
-            .iter()
-            .filter(|name| !self.globals.contains_key(*name));
         references
             .cloned()
-            .chain(exports.map(|name| internal_name(name)))
+            .chain(self.exports.iter().cloned())
             .chain(Some(self.entry.clone()))
             .filter(|name| !self.globals.contains_key(name))
             .filter(|name| {
@@ -356,7 +352,7 @@ impl Program {
             let Some(name) = export else {
                 unimplemented!("object file directive {}", text(word));
             };
-            if name.iter().any(|&b| matches!(b, b',' | b'=' | b'@' | b'"')) {
+            if name.iter().any(|&b| matches!(b, b',' | b'=' | b'"')) {
                 unimplemented!("export with a specification: {}", text(name));
             }
             if !self.exports.iter().any(|e| e == name) {
@@ -572,14 +568,6 @@ fn is_linked_by_name(symbol: &Symbol) -> bool {
 
 fn is_reference(symbol: &Symbol) -> bool {
     is_linked_by_name(symbol) && symbol.section == coff::UNDEFINED_SECTION
-}
-
-/// The decorated form of a name given without one.
-pub(crate) fn internal_name(name: &[u8]) -> Vec<u8> {
-    match name.first() {
-        Some(b'?' | b'@') => name.to_vec(),
-        _ => [b"_", name].concat(),
-    }
 }
 
 /// Debug sections are left out of an image without debug information.
