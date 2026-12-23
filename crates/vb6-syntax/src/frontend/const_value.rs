@@ -10,6 +10,11 @@
 //! raises Overflow, Type mismatch or an invalid use of Null as the language does.
 
 use crate::frontend::cond_compile::{format_currency, format_float, round_half_even};
+use crate::frontend::date_text::date_in_text;
+use crate::frontend::number_in_text::{
+    text_to_boolean, text_to_byte, text_to_currency, text_to_double, text_to_integer, text_to_long, text_to_single,
+    TextNumberError,
+};
 
 /// Why a constant expression has no value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +67,15 @@ impl EvalError {
             EvalError::InvalidProcedureCall => ERR_INVALID_PROCEDURE_CALL,
             EvalError::InvalidDataType => ERR_INVALID_DATA_TYPE_FOR_CONSTANT,
             EvalError::ObjectNotSet => ERR_OBJECT_VARIABLE_NOT_SET,
+        }
+    }
+}
+
+impl From<TextNumberError> for EvalError {
+    fn from(error: TextNumberError) -> Self {
+        match error {
+            TextNumberError::TypeMismatch => EvalError::TypeMismatch,
+            TextNumberError::Overflow => EvalError::Overflow,
         }
     }
 }
@@ -158,7 +172,7 @@ impl ConstValue {
             ConstValue::Currency(c) => {
                 Ok(Num { rank: Rank::Currency, value: *c as f64 / 10_000.0, scaled: Some(*c), date: false })
             }
-            ConstValue::Str(s) => number_in_text(s).map(|t| n(Rank::Double, t.value)).ok_or(EvalError::TypeMismatch),
+            ConstValue::Str(s) => Ok(n(Rank::Double, text_to_double(s)?)),
             ConstValue::Null => Err(EvalError::InvalidUseOfNull),
             ConstValue::Nothing => Err(EvalError::InvalidUseOfObject),
         }
@@ -208,6 +222,9 @@ impl ConstValue {
 
     /// Converts the value to a declared type, as assigning it to a variable of that type does.
     pub fn convert(&self, target: TargetType) -> EvalResult {
+        if let ConstValue::Str(text) = self {
+            return convert_text(text, target);
+        }
         match target {
             TargetType::Variant => self.convert_to_variant(),
             TargetType::String => self.convert_to_string(),
@@ -238,7 +255,6 @@ impl ConstValue {
 
     fn convert_to_string(&self) -> EvalResult {
         match self {
-            ConstValue::Str(s) => Ok(ConstValue::Str(s.clone())),
             ConstValue::Double(d) if !d.is_finite() => Err(EvalError::Overflow),
             other => other.text().map(ConstValue::Str),
         }
@@ -247,11 +263,6 @@ impl ConstValue {
     fn convert_to_boolean(&self) -> EvalResult {
         match self {
             ConstValue::Boolean(b) => Ok(ConstValue::Boolean(*b)),
-            ConstValue::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
-                "true" => Ok(ConstValue::Boolean(true)),
-                "false" => Ok(ConstValue::Boolean(false)),
-                _ => Ok(ConstValue::Boolean(self.num()?.value != 0.0)),
-            },
             other => Ok(ConstValue::Boolean(other.num()?.value != 0.0)),
         }
     }
@@ -259,10 +270,6 @@ impl ConstValue {
     fn convert_to_date(&self) -> EvalResult {
         match self {
             ConstValue::Date(d) => Ok(ConstValue::Date(*d)),
-            ConstValue::Str(s) => match number_in_text(s) {
-                Some(t) => date_value(t.value).map_err(|_| EvalError::TypeMismatch),
-                None => parse_date(s).map(ConstValue::Date).ok_or(EvalError::TypeMismatch),
-            },
             other => date_value(other.num()?.value),
         }
     }
@@ -272,12 +279,6 @@ impl ConstValue {
         // A Boolean `True` is 255 as a Byte.
         if rank == Rank::Byte && *self == ConstValue::Boolean(true) {
             return Ok(ConstValue::Byte(255));
-        }
-        // A hexadecimal or octal text wider than 32 bits keeps its low 32 bits.
-        if let ConstValue::Str(s) = self {
-            if let Some(NumberInText { wrapped: Some(w), .. }) = number_in_text(s) {
-                return Self::make(rank, w as f64);
-            }
         }
         Self::make(rank, round_half_even(self.num()?.value))
     }
@@ -293,6 +294,73 @@ impl ConstValue {
     /// Whether the value is a number or numeric text (not Null, Nothing or text that is not a number).
     pub fn is_numeric_operand(&self) -> bool {
         self.num().is_ok()
+    }
+}
+
+/// Converts text to a declared type. Each type reads the text by itself.
+fn convert_text(text: &str, target: TargetType) -> EvalResult {
+    Ok(match target {
+        TargetType::Variant | TargetType::String => ConstValue::Str(text.to_string()),
+        TargetType::Boolean => ConstValue::Boolean(boolean_in_text(text)?),
+        TargetType::Byte => ConstValue::Byte(text_to_byte(text)?),
+        TargetType::Integer => ConstValue::Integer(text_to_integer(text)?),
+        TargetType::Long => ConstValue::Long(text_to_long(text)?),
+        TargetType::Single => ConstValue::Single(text_to_single(text)?),
+        TargetType::Double => ConstValue::Double(text_to_double(text)?),
+        TargetType::Currency => ConstValue::Currency(text_to_currency(text)?),
+        TargetType::Date => ConstValue::Date(date_or_number_in_text(text)?),
+    })
+}
+
+/// The Boolean text stands for. The words `True` and `False` may be written in full-width letters
+/// too, and hold characters that comparing text passes over.
+fn boolean_in_text(text: &str) -> Result<bool, EvalError> {
+    let word: String = text
+        .chars()
+        .filter(|c| !matches!(c, '\0' | '\u{ad}' | '\u{640}' | '\u{200c}'..='\u{200f}'))
+        .map(|c| match c {
+            // The full-width forms of the ASCII characters lie this far above them.
+            '\u{ff01}'..='\u{ff5e}' => char::from_u32(c as u32 - 0xfee0).unwrap_or(c),
+            _ => c,
+        })
+        .collect();
+    if word.eq_ignore_ascii_case("False") {
+        return Ok(false);
+    }
+    if word.eq_ignore_ascii_case("True") {
+        return Ok(true);
+    }
+    Ok(text_to_boolean(text)?)
+}
+
+/// The Date text stands for: a date or time, or else a day number, which may have any time of day
+/// on the first and the last day there is.
+fn date_or_number_in_text(text: &str) -> Result<f64, EvalError> {
+    if let Some(date) = date_in_text(text) {
+        return Ok(date);
+    }
+    match text_to_double(text) {
+        Ok(day) if day > -657_435.0 && day < 2_958_466.0 => Ok(day),
+        _ => Err(EvalError::TypeMismatch),
+    }
+}
+
+/// Text converted to the type an operator takes it in; any other value as it is.
+fn text_as(value: &ConstValue, target: TargetType) -> EvalResult {
+    match value {
+        ConstValue::Str(text) => convert_text(text, target),
+        other => Ok(other.clone()),
+    }
+}
+
+/// An operand of a bitwise operator, `\` or `Mod`: text is taken as a Long. When an operand is a
+/// Variant, text that is no Long may be a Boolean.
+fn whole_operand(value: &ConstValue, variant: bool) -> EvalResult {
+    match (value, text_as(value, TargetType::Long)) {
+        (ConstValue::Str(text), Err(EvalError::TypeMismatch)) if variant => {
+            text_to_boolean(text).map(ConstValue::Boolean).map_err(|_| EvalError::TypeMismatch)
+        }
+        (_, operand) => operand,
     }
 }
 
@@ -362,7 +430,7 @@ impl Operand {
     /// operand no wider than Integer).
     pub fn not(&self) -> Result<Operand, EvalError> {
         let keep = |value| Operand { value, variant: self.variant };
-        match &self.value {
+        match &whole_operand(&self.value, self.variant)? {
             ConstValue::Null => Ok(keep(ConstValue::Null)),
             ConstValue::Boolean(b) => Ok(keep(ConstValue::Boolean(!b))),
             other => {
@@ -484,11 +552,11 @@ fn binary_value(op: BinaryOp, lv: &ConstValue, rv: &ConstValue, variant: bool, m
         Sub => arithmetic(Arith::Sub, lv, rv, variant),
         Mul => arithmetic(Arith::Mul, lv, rv, variant),
         Div => divide_values(lv, rv),
-        IDiv | Mod => integer_divide_values(op, lv, rv),
+        IDiv | Mod => integer_divide_values(op, lv, rv, variant),
         Pow => power_values(lv, rv),
-        Eq | Ne | Lt | Gt | Le | Ge => compare_values(op, lv, rv, mode),
+        Eq | Ne | Lt | Gt | Le | Ge => compare_values(op, lv, rv, variant, mode),
         Like => Ok(ConstValue::Boolean(like(&lv.text()?, &rv.text()?, mode)?)),
-        And | Or | Xor | Eqv | Imp => bitwise_values(op, lv, rv),
+        And | Or | Xor | Eqv | Imp => bitwise_values(op, lv, rv, variant),
         Cat | Is => unreachable!("handled above"),
     }
 }
@@ -516,12 +584,22 @@ fn divide_values(lv: &ConstValue, rv: &ConstValue) -> EvalResult {
     finite(ConstValue::make(rank, a.value / b.value)?)
 }
 
-fn integer_divide_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue) -> EvalResult {
+fn integer_divide_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue, variant: bool) -> EvalResult {
+    // Text that divides a Boolean is taken as a Boolean, and so is the result.
+    let booleans = !variant && matches!((lv, rv), (ConstValue::Boolean(_), ConstValue::Str(_)));
+    let (lv, rv) = if booleans {
+        (lv.clone(), text_as(rv, TargetType::Boolean)?)
+    } else {
+        (whole_operand(lv, variant)?, whole_operand(rv, variant)?)
+    };
     let (a, b) = (lv.long()?, rv.long()?);
     if b == 0 {
         return Err(EvalError::DivisionByZero);
     }
     let v = if op == BinaryOp::IDiv { a.checked_div(b) } else { a.checked_rem(b) }.ok_or(EvalError::Overflow)?;
+    if booleans {
+        return Ok(ConstValue::Boolean(v != 0));
+    }
     let small = lv.num()?.rank <= Rank::Integer && rv.num()?.rank <= Rank::Integer;
     Ok(if small && (-32768..=32767).contains(&v) { ConstValue::Integer(v as i16) } else { ConstValue::Long(v) })
 }
@@ -538,9 +616,9 @@ fn power_values(lv: &ConstValue, rv: &ConstValue) -> EvalResult {
     finite(ConstValue::make(Rank::Double, v)?)
 }
 
-fn compare_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue, mode: CompareMode) -> EvalResult {
+fn compare_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue, variant: bool, mode: CompareMode) -> EvalResult {
     use std::cmp::Ordering;
-    let ord = compare(lv, rv, mode)?;
+    let ord = compare(lv, rv, variant, mode)?;
     Ok(ConstValue::Boolean(match op {
         BinaryOp::Eq => ord == Ordering::Equal,
         BinaryOp::Ne => ord != Ordering::Equal,
@@ -551,7 +629,8 @@ fn compare_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue, mode: CompareM
     }))
 }
 
-fn bitwise_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue) -> EvalResult {
+fn bitwise_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue, variant: bool) -> EvalResult {
+    let (lv, rv) = (whole_operand(lv, variant)?, whole_operand(rv, variant)?);
     let (a, b) = (lv.long()?, rv.long()?);
     let v = match op {
         BinaryOp::And => a & b,
@@ -560,7 +639,7 @@ fn bitwise_values(op: BinaryOp, lv: &ConstValue, rv: &ConstValue) -> EvalResult 
         BinaryOp::Eqv => !(a ^ b),
         _ => !a | b,
     };
-    Ok(logic_result(lv, rv, v))
+    Ok(logic_result(&lv, &rv, v))
 }
 
 impl ConstValue {
@@ -573,7 +652,8 @@ impl ConstValue {
                 other => other.num().map(|_| ()),
             },
             // Whole-number division converts the operand to Long before the Null is seen.
-            BinaryOp::IDiv | BinaryOp::Mod => self.as_long().map(|_| ()),
+            BinaryOp::IDiv | BinaryOp::Mod => whole_operand(self, true)?.as_long().map(|_| ()),
+            BinaryOp::Xor | BinaryOp::Eqv | BinaryOp::Imp => whole_operand(self, true)?.num().map(|_| ()),
             _ => self.num().map(|_| ()),
         }
     }
@@ -583,13 +663,14 @@ impl ConstValue {
 fn null_logic(op: BinaryOp, l: &ConstValue, r: &ConstValue) -> Result<Option<ConstValue>, EvalError> {
     let other = match (l, r) {
         (ConstValue::Null, ConstValue::Null) => return Ok(Some(ConstValue::Null)),
-        (ConstValue::Null, o) | (o, ConstValue::Null) => o,
+        // A Null makes the operation one of Variants.
+        (ConstValue::Null, o) | (o, ConstValue::Null) => whole_operand(o, true)?,
         _ => return Ok(None),
     };
     let v = other.long()?;
     Ok(Some(match (op, v) {
-        (BinaryOp::And, 0) => logic_result(other, other, 0),
-        (BinaryOp::Or, v) if v != 0 => logic_result(other, other, v),
+        (BinaryOp::And, 0) => logic_result(&other, &other, 0),
+        (BinaryOp::Or, v) if v != 0 => logic_result(&other, &other, v),
         _ => ConstValue::Null,
     }))
 }
@@ -620,6 +701,10 @@ fn arithmetic(kind: Arith, l: &ConstValue, r: &ConstValue, variant: bool) -> Res
     if let Some(done) = date_with_string(kind, l, r, variant) {
         return done;
     }
+    // Text is added to or subtracted from a Currency as a Currency, and is a Double otherwise.
+    let currency = |v: &ConstValue| matches!(v, ConstValue::Currency(_));
+    let target = if kind != Arith::Mul && (currency(l) || currency(r)) { TargetType::Currency } else { TargetType::Double };
+    let (l, r) = (&text_as(l, target)?, &text_as(r, target)?);
     let (a, b) = (l.num()?, r.num()?);
     if let Some(done) = date_arithmetic(kind, &a, &b, variant) {
         return done;
@@ -630,7 +715,7 @@ fn arithmetic(kind: Arith, l: &ConstValue, r: &ConstValue, variant: bool) -> Res
     if let Some(done) = exact_currency_arithmetic(kind, &a, &b) {
         return done;
     }
-    let rank = arithmetic_rank(l, r, &a, &b);
+    let rank = arithmetic_rank(&a, &b);
     let v = apply_arith(kind, a.value, b.value);
     match ConstValue::make(rank, v) {
         // The next wider type holds a Variant's result.
@@ -685,8 +770,7 @@ fn date_arithmetic(kind: Arith, a: &Num, b: &Num, variant: bool) -> Option<EvalR
 fn floating_currency_arithmetic(kind: Arith, l: &ConstValue, r: &ConstValue, a: &Num, b: &Num) -> Option<EvalResult> {
     let floating = |r: Rank| matches!(r, Rank::Single | Rank::Double);
     let applies = kind != Arith::Mul
-        && ((a.rank == Rank::Currency && floating(b.rank) && !matches!(r, ConstValue::Str(_)))
-            || (b.rank == Rank::Currency && floating(a.rank) && !matches!(l, ConstValue::Str(_))));
+        && ((a.rank == Rank::Currency && floating(b.rank)) || (b.rank == Rank::Currency && floating(a.rank)));
     if !applies {
         return None;
     }
@@ -730,12 +814,8 @@ fn exact_currency_arithmetic(kind: Arith, a: &Num, b: &Num) -> Option<EvalResult
     Some(currency_result(v))
 }
 
-/// The type of an arithmetic result. Text operands count as Double; a Boolean or Empty as
-/// Integer; two Bytes stay Byte.
-fn arithmetic_rank(l: &ConstValue, r: &ConstValue, a: &Num, b: &Num) -> Rank {
-    if matches!(l, ConstValue::Str(_)) || matches!(r, ConstValue::Str(_)) {
-        return Rank::Double;
-    }
+/// The type of an arithmetic result. A Boolean or Empty counts as Integer; two Bytes stay Byte.
+fn arithmetic_rank(a: &Num, b: &Num) -> Rank {
     if a.rank == Rank::Currency || b.rank == Rank::Currency {
         // Currency with Single or Double.
         return Rank::Double;
@@ -758,8 +838,9 @@ fn wider_rank(rank: Rank) -> Rank {
 
 /// Orders two values as the comparison operators do: two strings compare as text (in the
 /// given mode); a string against a number needs the string to be numeric; Empty is 0 against
-/// a number and "" against text.
-fn compare(l: &ConstValue, r: &ConstValue, mode: CompareMode) -> Result<std::cmp::Ordering, EvalError> {
+/// a number and "" against text. A string against a Currency, a Boolean or a Date is read as
+/// one, against a Single too unless a Variant takes part, and otherwise as a Double.
+fn compare(l: &ConstValue, r: &ConstValue, variant: bool, mode: CompareMode) -> Result<std::cmp::Ordering, EvalError> {
     use std::cmp::Ordering;
     let text = |a: &str, b: &str| match mode {
         CompareMode::Binary => a.cmp(b),
@@ -770,7 +851,16 @@ fn compare(l: &ConstValue, r: &ConstValue, mode: CompareMode) -> Result<std::cmp
         (ConstValue::Empty, ConstValue::Str(b)) => Ok(text("", b)),
         (ConstValue::Str(a), ConstValue::Empty) => Ok(text(a, "")),
         (ConstValue::Empty, ConstValue::Empty) => Ok(Ordering::Equal),
-        _ => compare_numbers(l, r),
+        _ => {
+            let target = |other: &ConstValue| match other {
+                ConstValue::Single(_) if !variant => TargetType::Single,
+                ConstValue::Currency(_) => TargetType::Currency,
+                ConstValue::Boolean(_) => TargetType::Boolean,
+                ConstValue::Date(_) => TargetType::Date,
+                _ => TargetType::Double,
+            };
+            compare_numbers(&text_as(l, target(r))?, &text_as(r, target(l))?)
+        }
     }
 }
 
@@ -781,8 +871,7 @@ fn compare_numbers(l: &ConstValue, r: &ConstValue) -> Result<std::cmp::Ordering,
     }
     // A Currency against a Single or Double: the floating operand is brought to Currency.
     let floating = |n: &Num| matches!(n.rank, Rank::Single | Rank::Double) && !n.date;
-    let by_currency = (a.rank == Rank::Currency && floating(&b) && !matches!(r, ConstValue::Str(_)))
-        || (b.rank == Rank::Currency && floating(&a) && !matches!(l, ConstValue::Str(_)));
+    let by_currency = (a.rank == Rank::Currency && floating(&b)) || (b.rank == Rank::Currency && floating(&a));
     if by_currency {
         // A floating value too large for Currency is compared as the number it is.
         if let (Ok(x), Ok(y)) = (as_currency(l), as_currency(r)) {
@@ -885,36 +974,7 @@ fn list_item(p: &[char], i: usize, lo: char, c: char) -> Result<(bool, usize), E
 
 // ── Dates ────────────────────────────────────────────────────────────────────
 
-const MONTHS: [&str; 12] = [
-    "january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november",
-    "december",
-];
-
-fn is_leap(y: i32) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
-}
-
-fn days_in_month(y: i32, m: i32) -> i32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ => if is_leap(y) { 29 } else { 28 },
-    }
-}
-
-/// Days from 1899-12-30 (day 0) to the given date.
-fn serial_of(y: i32, m: i32, d: i32) -> f64 {
-    // Days from civil, then shifted to the 1899-12-30 epoch.
-    let y2 = if m <= 2 { y - 1 } else { y };
-    let era = if y2 >= 0 { y2 } else { y2 - 399 } / 400;
-    let yoe = y2 - era * 400;
-    let mp = (m + 9) % 12;
-    let doy = (153 * mp + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    let days = era * 146_097 + doe - 719_468;
-    (days + 25_569) as f64
-}
-
+/// Year, month and day of a day number.
 fn civil_of(serial: i64) -> (i32, i32, i32) {
     let z = serial - 25_569 + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
@@ -963,247 +1023,6 @@ pub fn format_date(v: f64) -> String {
         out.push_str(&format!("{h12}:{mi:02}:{s:02} {ampm}"));
     }
     out
-}
-
-/// Reads a date and/or time written as text: `1/2/2000`, `2000-01-02`, `Jan 2, 2000`,
-/// `2 January 2000`, `1/2`, `12:30`, `12:30:15 PM`, or a date followed by a time.
-pub fn parse_date(text: &str) -> Option<f64> {
-    let t = text.trim();
-    if t.is_empty() {
-        return None;
-    }
-    // Split into whitespace/comma separated words; a time word contains ':' (or is AM/PM).
-    let mut date_words: Vec<String> = Vec::new();
-    let mut time: Option<f64> = None;
-    let words: Vec<&str> = t.split(|c: char| c.is_whitespace()).filter(|w| !w.is_empty()).collect();
-    let mut i = 0;
-    while i < words.len() {
-        let w = words[i];
-        if w.contains(':') || is_meridian(w) {
-            let (read, extra_words) = read_time_word(&words, i, time)?;
-            time = Some(read);
-            i += extra_words;
-        } else {
-            date_words.push(w.to_string());
-        }
-        i += 1;
-    }
-    let date = if date_words.is_empty() { None } else { Some(parse_date_part(&date_words.join(" "))?) };
-    match (date, time) {
-        (Some(d), Some(tm)) => Some(if d < 0.0 { d - tm } else { d + tm }),
-        (Some(d), None) => Some(d),
-        (None, Some(tm)) => Some(tm),
-        (None, None) => None,
-    }
-}
-
-fn is_pm(w: &str) -> bool {
-    w.eq_ignore_ascii_case("pm") || w.eq_ignore_ascii_case("p")
-}
-
-/// Reads the time word at `words[i]` given the time read before it: the time, and how many
-/// words after it were used up (an AM/PM word that follows).
-fn read_time_word(words: &[&str], i: usize, time: Option<f64>) -> Option<(f64, usize)> {
-    let w = words[i];
-    if is_meridian(w) {
-        // A bare AM/PM applies to the time word read before it.
-        let base = time?;
-        return Some((apply_meridian(base, is_pm(w))?, 0));
-    }
-    if time.is_some() {
-        return None;
-    }
-    let (clock, meridian) = split_meridian(w);
-    let v = parse_clock(clock)?;
-    if let Some(pm) = meridian {
-        return Some((apply_meridian(v, pm)?, 0));
-    }
-    match words.get(i + 1) {
-        Some(next) if is_meridian(next) => Some((apply_meridian(v, is_pm(next))?, 1)),
-        _ => Some((v, 0)),
-    }
-}
-
-fn is_meridian(w: &str) -> bool {
-    matches!(w.to_ascii_lowercase().as_str(), "am" | "pm" | "a" | "p")
-}
-
-fn split_meridian(w: &str) -> (&str, Option<bool>) {
-    let lower = w.to_ascii_lowercase();
-    for (suffix, pm) in [("am", false), ("pm", true)] {
-        if lower.ends_with(suffix) && w.len() > 2 {
-            return (&w[..w.len() - 2], Some(pm));
-        }
-    }
-    (w, None)
-}
-
-fn apply_meridian(clock: f64, pm: bool) -> Option<f64> {
-    let hours = (clock * 24.0 + 1e-9).floor();
-    if !(1.0..=12.0).contains(&hours) {
-        return if hours == 0.0 && !pm { Some(clock) } else { None };
-    }
-    let h = if hours == 12.0 { 0.0 } else { hours };
-    let add = if pm { 12.0 } else { 0.0 };
-    Some(clock - hours / 24.0 + (h + add) / 24.0)
-}
-
-fn parse_clock(s: &str) -> Option<f64> {
-    let parts: Vec<&str> = s.split(':').collect();
-    if parts.len() < 2 || parts.len() > 3 {
-        return None;
-    }
-    let num = |p: &str| -> Option<i32> {
-        if p.is_empty() || !p.chars().all(|c| c.is_ascii_digit()) { None } else { p.parse().ok() }
-    };
-    let h = num(parts[0])?;
-    let m = num(parts[1])?;
-    let sec = if parts.len() == 3 { num(parts[2])? } else { 0 };
-    if h > 23 || m > 59 || sec > 59 {
-        return None;
-    }
-    Some((h * 3600 + m * 60 + sec) as f64 / 86_400.0)
-}
-
-fn parse_date_part(s: &str) -> Option<f64> {
-    // Numeric forms with / - . separators.
-    let tokens: Vec<String> = tokenize_date(s)?;
-    let (nums, month_name) = read_date_tokens(&tokens)?;
-    // The written length of the year token matters for two-digit years.
-    let digit_tokens: Vec<&String> = tokens.iter().filter(|t| t.chars().all(|c| c.is_ascii_digit())).collect();
-    let (y, m, d) = match month_name {
-        Some(m) => year_month_day_named(m, &nums, &digit_tokens)?,
-        None => year_month_day_numeric(&nums, &digit_tokens)?,
-    };
-    if !(1..=12).contains(&m) || d < 1 || d > days_in_month(y, m) {
-        return None;
-    }
-    let serial = serial_of(y, m, d);
-    if (DATE_MIN..=DATE_MAX).contains(&serial) { Some(serial) } else { None }
-}
-
-/// The numbers of a date's tokens, and the month when one is written as a name (once at most).
-fn read_date_tokens(tokens: &[String]) -> Option<(Vec<i32>, Option<i32>)> {
-    let mut nums: Vec<i32> = Vec::new();
-    let mut month_name: Option<i32> = None;
-    for tk in tokens.iter() {
-        if tk.chars().all(|c| c.is_ascii_digit()) {
-            if tk.len() > 5 {
-                return None;
-            }
-            nums.push(tk.parse().ok()?);
-        } else {
-            match month_of_name(tk) {
-                Some(m) if month_name.is_none() => month_name = Some(m),
-                _ => return None,
-            }
-        }
-    }
-    Some((nums, month_name))
-}
-
-/// The month a name or an abbreviation of at least three letters stands for.
-fn month_of_name(token: &str) -> Option<i32> {
-    let lower = token.to_ascii_lowercase();
-    let hit = MONTHS.iter().position(|m| *m == lower || (lower.len() >= 3 && m.starts_with(lower.as_str()) && lower.len() <= m.len()));
-    hit.map(|m| m as i32 + 1)
-}
-
-/// A year as written with `written_len` digits.
-fn year_of(y: i32, written_len: usize) -> Option<i32> {
-    if written_len <= 2 {
-        // Two-digit years: 0-29 are 2000s, 30-99 the 1900s.
-        Some(if y < 30 { 2000 + y } else { 1900 + y })
-    } else if (100..=9999).contains(&y) {
-        Some(y)
-    } else {
-        None
-    }
-}
-
-/// Year, month and day of a date whose month is written as a name.
-fn year_month_day_named(m: i32, nums: &[i32], digit_tokens: &[&String]) -> Option<(i32, i32, i32)> {
-    match nums.len() {
-        2 => {
-            // `Jan 2 2000`, `2 Jan 2000`, `2000 Jan 2`
-            let (a, b) = (nums[0], nums[1]);
-            let (la, lb) = (digit_tokens[0].len(), digit_tokens[1].len());
-            if la >= 3 { Some((year_of(a, la)?, m, b)) } else { Some((year_of(b, lb)?, m, a)) }
-        }
-        1 => Some((current_year(), m, nums[0])),
-        _ => None,
-    }
-}
-
-/// Year, month and day of a date written in numbers alone.
-fn year_month_day_numeric(nums: &[i32], digit_tokens: &[&String]) -> Option<(i32, i32, i32)> {
-    match nums.len() {
-        3 => {
-            let (la, lc) = (digit_tokens[0].len(), digit_tokens[2].len());
-            if la >= 3 {
-                // year-month-day
-                Some((year_of(nums[0], la)?, nums[1], nums[2]))
-            } else if nums[0] > 12 && nums[1] <= 12 {
-                // day/month/year, when the first number cannot be a month
-                Some((year_of(nums[2], lc)?, nums[1], nums[0]))
-            } else {
-                // month/day/year
-                Some((year_of(nums[2], lc)?, nums[0], nums[1]))
-            }
-        }
-        2 => Some((current_year(), nums[0], nums[1])),
-        _ => None,
-    }
-}
-
-/// The year it is now: a date written without a year takes it.
-fn current_year() -> i32 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
-    civil_of(secs.div_euclid(86_400) + 25_569).0
-}
-
-fn tokenize_date(s: &str) -> Option<Vec<String>> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut kind = 0; // 1 digits, 2 letters
-    for c in s.chars() {
-        let k = date_char_kind(c);
-        if k == 0 {
-            flush_token(&mut out, &mut cur);
-            if !matches!(c, '/' | '-' | '.' | ',' | ' ') {
-                return None;
-            }
-            kind = 0;
-        } else {
-            if kind != 0 && kind != k {
-                flush_token(&mut out, &mut cur);
-            }
-            kind = k;
-            cur.push(c);
-        }
-    }
-    flush_token(&mut out, &mut cur);
-    Some(out)
-}
-
-/// 1 for a digit, 2 for a letter, 0 for anything else.
-fn date_char_kind(c: char) -> u8 {
-    if c.is_ascii_digit() {
-        1
-    } else if c.is_ascii_alphabetic() {
-        2
-    } else {
-        0
-    }
-}
-
-fn flush_token(out: &mut Vec<String>, cur: &mut String) {
-    if !cur.is_empty() {
-        out.push(std::mem::take(cur));
-    }
 }
 
 // ── Built-in functions ───────────────────────────────────────────────────────
@@ -1297,157 +1116,4 @@ fn rounded_currency(lower: &str, c: i64) -> Result<i64, EvalError> {
         "int" => c.div_euclid(10_000) * 10_000,
         _ => (c / 10_000) * 10_000,
     })
-}
-
-// ── Numbers written as text ──────────────────────────────────────────────────
-
-/// A number found in a string.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NumberInText {
-    pub value: f64,
-    /// For a hexadecimal or octal number wider than 32 bits: its low 32 bits as a signed
-    /// number, which is what an Integer or a Byte takes from it.
-    pub wrapped: Option<i64>,
-}
-
-fn is_blank(c: char) -> bool {
-    matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{b}' | '\u{c}')
-}
-
-/// Reads the number a string holds, as converting the string to a number does: blanks around
-/// it, a sign before it (blanks may follow the sign) or after it (blanks may come before the
-/// sign), or brackets around it for a negative number; digits with thousands separators
-/// anywhere after the first digit, a decimal point, an exponent introduced by `E` or `D`; or
-/// `&H` / `&O` followed by digits alone. A hexadecimal or octal number is a signed Integer
-/// from up to four hexadecimal (six octal) digits, a signed Long from up to eight (eleven),
-/// and a larger number otherwise.
-pub fn number_in_text(text: &str) -> Option<NumberInText> {
-    let t = text.trim_matches(is_blank);
-    if t.is_empty() {
-        return None;
-    }
-    if let Some(rest) = t.strip_prefix('&') {
-        return radix_in_text(rest);
-    }
-    // Brackets give a negative number; otherwise a sign leads or trails.
-    let (negative, body) = if let Some(inner) = t.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
-        (true, inner.trim_matches(is_blank))
-    } else if let Some(r) = t.strip_prefix(['+', '-']) {
-        (t.starts_with('-'), r.trim_start_matches(is_blank))
-    } else if let Some(r) = t.strip_suffix(['+', '-']) {
-        (t.ends_with('-'), r.trim_end_matches(is_blank))
-    } else {
-        (false, t)
-    };
-    let value = decimal_in_text(body)?;
-    Some(NumberInText { value: if negative { -value } else { value }, wrapped: None })
-}
-
-/// The number after the `&` of `&H` or `&O` text.
-fn radix_in_text(rest: &str) -> Option<NumberInText> {
-    let mut chars = rest.chars();
-    let radix = match chars.next()? {
-        'h' | 'H' => 16,
-        'o' | 'O' => 8,
-        _ => return None,
-    };
-    let digits = chars.as_str();
-    if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-        return None;
-    }
-    let mut v: u128 = 0;
-    for c in digits.chars() {
-        v = (v * radix as u128 + c.to_digit(radix).unwrap() as u128).min(u128::MAX >> 8);
-    }
-    let significant = digits.trim_start_matches('0').len();
-    let wrapped = (v > 0xFFFF_FFFF).then(|| {
-        let low = (v & 0xFFFF_FFFF) as u32;
-        low as i32 as i64
-    });
-    Some(NumberInText { value: radix_value(v, radix, significant), wrapped })
-}
-
-/// The signed value of `&H`/`&O` digits: 16 bits when they fit in the short form, else 32 bits,
-/// else the unwrapped magnitude.
-fn radix_value(v: u128, radix: u32, significant: usize) -> f64 {
-    let (short_limit, digits_short): (u128, usize) =
-        if radix == 16 { (0xFFFF, 4) } else { (0o177777, 6) };
-    if significant <= digits_short && v <= short_limit {
-        sign_wrapped(v, 0x8000, 65_536.0)
-    } else if v <= 0xFFFF_FFFF {
-        sign_wrapped(v, 0x8000_0000, 4_294_967_296.0)
-    } else {
-        v as f64
-    }
-}
-
-/// `v`, or `v - modulus` when `v` is at or above the sign `threshold`.
-fn sign_wrapped(v: u128, threshold: u128, modulus: f64) -> f64 {
-    if v >= threshold { v as f64 - modulus } else { v as f64 }
-}
-
-/// Digits with separators, a point and an exponent; no sign, no blanks.
-fn decimal_in_text(body: &str) -> Option<f64> {
-    let mut clean = String::new();
-    let mut chars = body.chars().peekable();
-    if !read_mantissa(&mut chars, &mut clean) {
-        return None;
-    }
-    if chars.peek().is_some() {
-        read_exponent(&mut chars, &mut clean)?;
-    }
-    match super::number_text::double_value(&clean) {
-        Ok(value) => Some(value),
-        Err(super::number_text::NumberProblem::TooLarge) => Some(f64::INFINITY),
-        Err(super::number_text::NumberProblem::NotANumber) => None,
-    }
-}
-
-/// Reads digits, thousands separators after the first digit and one point into `clean`; says
-/// whether a digit was found.
-fn read_mantissa(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, clean: &mut String) -> bool {
-    let mut seen_digit = false;
-    let mut seen_point = false;
-    while let Some(&c) = chars.peek() {
-        match c {
-            '0'..='9' => {
-                seen_digit = true;
-                clean.push(c);
-            }
-            ',' if seen_digit => {}
-            '.' if !seen_point => {
-                seen_point = true;
-                clean.push(c);
-            }
-            _ => break,
-        }
-        chars.next();
-    }
-    seen_digit
-}
-
-/// Reads an exponent (`E` or `D`, an optional sign, then digits alone) that must end the text.
-fn read_exponent(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, clean: &mut String) -> Option<()> {
-    if !matches!(chars.next()?, 'e' | 'E' | 'd' | 'D') {
-        return None;
-    }
-    clean.push('e');
-    if let Some(&sign) = chars.peek() {
-        if sign == '+' || sign == '-' {
-            clean.push(sign);
-            chars.next();
-        }
-    }
-    let mut exponent_digits = 0;
-    for c in chars.by_ref() {
-        if !c.is_ascii_digit() {
-            return None;
-        }
-        exponent_digits += 1;
-        clean.push(c);
-    }
-    if exponent_digits == 0 {
-        return None;
-    }
-    Some(())
 }

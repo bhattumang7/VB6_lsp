@@ -2,8 +2,7 @@
 //! built-in functions, numbers and dates written as text.
 
 use vb6_syntax::frontend::const_value::{
-    call_function, format_date, number_in_text, parse_date, BinaryOp, CompareMode, ConstValue as V, EvalError as E,
-    NumberInText, Operand, TargetType as T,
+    call_function, format_date, BinaryOp, CompareMode, ConstValue as V, EvalError as E, Operand, TargetType as T,
 };
 
 fn plain(v: V) -> Operand {
@@ -24,7 +23,7 @@ fn s(text: &str) -> V {
 
 #[test]
 fn numbers_are_read_from_text_as_conversion_reads_them() {
-    let value = |t: &str| number_in_text(t).map(|n| n.value);
+    let value = |t: &str| s(t).convert(T::Double);
     for (text, want) in [
         ("7", 7.0),
         (" 7 ", 7.0),
@@ -38,6 +37,9 @@ fn numbers_are_read_from_text_as_conversion_reads_them() {
         ("5-", -5.0),
         ("5 -", -5.0),
         ("5+", 5.0),
+        ("$5", 5.0),
+        ("$5-", -5.0),
+        ("5$", 5.0),
         ("(5)", -5.0),
         ("(1,000)", -1000.0),
         ("1,000", 1000.0),
@@ -53,8 +55,8 @@ fn numbers_are_read_from_text_as_conversion_reads_them() {
         ("&H10", 16.0),
         ("&h1f", 31.0),
         ("&O17", 15.0),
-        ("&HFFFF", -1.0),
-        ("&H8000", -32768.0),
+        ("&HFFFF", 65_535.0),
+        ("&H8000", 32_768.0),
         ("&H7FFF", 32767.0),
         ("&H10000", 65536.0),
         ("&HFFFFFF", 16_777_215.0),
@@ -62,29 +64,25 @@ fn numbers_are_read_from_text_as_conversion_reads_them() {
         ("&H80000000", -2_147_483_648.0),
         ("&H7FFFFFFF", 2_147_483_647.0),
         ("&H100000000", 4_294_967_296.0),
-        ("&O177777", -1.0),
-        ("&O100000", -32768.0),
+        ("&O177777", 65_535.0),
+        ("&O100000", 32_768.0),
         ("&O37777777777", -1.0),
         ("&O20000000000", -2_147_483_648.0),
     ] {
-        assert_eq!(value(text), Some(want), "{text:?}");
+        assert_eq!(value(text), Ok(V::Double(want)), "{text:?}");
     }
     for text in [
-        "", " ", ".", "-", ",5", "(5", "5)", "-(5)", "--5", "5--", "(5-)", "+-5", "(-5)", "(5)-", "+5-", "$5", "$5-", "1.5.2", "1e", "1e+", "e5",
+        "", " ", ".", "-", ",5", "(5", "5)", "-(5)", "--5", "5--", "(5-)", "+-5", "(-5)", "(5)-", "+5-", "1.5.2", "1e", "1e+", "e5",
         "1e5.5", "1 e5", "1e 5", ". 5", "1d", "1 000", "1_0", "0x10", "&", "&H", "&HG", "&O8", "&H10&", "&H10%", "&H 10", "& H10", "&H-1", "-&H1",
-        "+&H1", "&H1.5", "(&H10)", "&H10-", "True", "False", "Infinity", "NaN", "1.#INF", "5%", "5&", "5!", "5#", "5@", "5$", "%5",
+        "+&H1", "&H1.5", "(&H10)", "&H10-", "True", "False", "Infinity", "NaN", "1.#INF", "5%", "5&", "5!", "5#", "5@", "%5",
     ] {
-        assert_eq!(value(text), None, "{text:?}");
+        assert_eq!(value(text), Err(E::TypeMismatch), "{text:?}");
     }
-    assert_eq!(value("1e400"), Some(f64::INFINITY));
+    assert_eq!(value("1e400"), Err(E::Overflow));
 }
 
 #[test]
 fn a_hexadecimal_number_wider_than_32_bits_keeps_its_low_bits_for_integer_and_byte() {
-    assert_eq!(number_in_text("&H100000000"), Some(NumberInText { value: 4_294_967_296.0, wrapped: Some(0) }));
-    assert_eq!(number_in_text("&HFFFFFFFFF"), Some(NumberInText { value: 68_719_476_735.0, wrapped: Some(-1) }));
-    assert_eq!(number_in_text("&O40000000000"), Some(NumberInText { value: 4_294_967_296.0, wrapped: Some(0) }));
-    assert_eq!(number_in_text("&HFFFFFFFF"), Some(NumberInText { value: -1.0, wrapped: None }));
     assert_eq!(s("&H100000000").convert(T::Integer), Ok(V::Integer(0)));
     assert_eq!(s("&H100000000").convert(T::Byte), Ok(V::Byte(0)));
     assert_eq!(s("&HFFFFFFFFF").convert(T::Integer), Ok(V::Integer(-1)));
@@ -175,7 +173,7 @@ fn dates_are_read_from_text_and_shown_as_text() {
         ("1-Jan-2000", jan_1_2000),
         ("13/1/2000", 36_538.0),
         ("1/1/00", jan_1_2000),
-        ("1/1/30", 10_959.0),
+        ("1/1/30", 47_484.0),
         ("12/31/9999", 2_958_465.0),
         ("12:30", 12.5 / 24.0),
         ("12:30 PM", 12.5 / 24.0),
@@ -183,14 +181,14 @@ fn dates_are_read_from_text_and_shown_as_text() {
         ("1:00 PM", 13.0 / 24.0),
         ("1/1/2000 12:30", jan_1_2000 + 12.5 / 24.0),
     ] {
-        let got = parse_date(text).unwrap_or_else(|| panic!("{text:?}"));
+        let Ok(V::Date(got)) = s(text).convert(T::Date) else { panic!("{text:?}") };
         assert!((got - want).abs() < 1e-9, "{text:?}: {got} != {want}");
     }
     for text in ["", "x", "13/13/2000", "2/30/2000", "1/1/2000/1", "25:00", "12:60", "1/1/10000", "1 2 3 4"] {
-        assert_eq!(parse_date(text), None, "{text:?}");
+        assert_eq!(s(text).convert(T::Date), Err(E::TypeMismatch), "{text:?}");
     }
-    assert_eq!(parse_date("2/29/2000"), Some(36_585.0));
-    assert_eq!(parse_date("2/29/1900"), None);
+    assert_eq!(s("2/29/2000").convert(T::Date), Ok(V::Date(36_585.0)));
+    assert_eq!(s("2/29/1900").convert(T::Date), Err(E::TypeMismatch));
     assert_eq!(format_date(36_526.0), "1/1/2000");
     assert_eq!(format_date(36_526.5), "1/1/2000 12:00:00 PM");
     assert_eq!(format_date(0.5), "12:00:00 PM");

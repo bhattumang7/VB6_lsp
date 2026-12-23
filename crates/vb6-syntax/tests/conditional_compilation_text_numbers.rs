@@ -99,14 +99,15 @@ fn every_numeric_use_fails(text: &str, code: u32) {
 
 #[test]
 fn a_number_beyond_the_largest_double_overflows_wherever_it_is_used_as_a_number() {
-    for text in ["1E400", "-1E400", "1E-9999999999999", " 1E400 "] {
+    for text in ["1E400", "-1E400", "1E1073741819", " 1E400 "] {
         every_numeric_use_fails(text, OVERFLOW);
     }
 }
 
 #[test]
 fn text_that_is_no_number_stays_a_type_mismatch() {
-    for text in ["abc", ""] {
+    // An exponent of too many digits leaves a digit over.
+    for text in ["abc", "", "1E-9999999999999", "1E1073741820"] {
         every_numeric_use_fails(text, TYPE_MISMATCH);
     }
 }

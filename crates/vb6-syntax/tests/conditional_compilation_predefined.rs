@@ -96,9 +96,11 @@ fn a_number_reached_by_name_is_compared_with_text_as_text() {
     yes_with("#Const X = -5\n", "X = \"-5\"");
     // Text is compared without regard to case.
     yes_with("#Const S = \"ABC\"\n#Const X = 1\n", "S = \"abc\" And X = \"1\"");
-    // A name anywhere in an operand is enough.
+    // A name anywhere in an operand is enough, unless a function gives the operand a type.
     no_with(five, "(X * 1) = \"5.0\"");
-    no_with(five, "CInt(X) = \"5.0\"");
+    no_with(five, "CVar(5) = \"5.0\"");
+    yes_with(five, "CInt(X) = \"5.0\"");
+    yes_with(five, "Sgn(X) = \"1.0\"");
 }
 
 #[test]

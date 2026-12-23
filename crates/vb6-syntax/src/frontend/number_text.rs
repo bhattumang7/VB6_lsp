@@ -13,7 +13,7 @@ const CURRENCY_DIGITS: usize = 21;
 /// its point.
 const EXACT_DIGITS: usize = 15;
 /// An exponent that has reached this value and has a further digit is too large to be read.
-const EXPONENT_LIMIT: i64 = 0x666_6666;
+pub const EXPONENT_LIMIT: i64 = 0x666_6666;
 /// No power of ten beyond this one is used: the result is out of range long before.
 const MAX_POWER: u64 = 511;
 

@@ -11,12 +11,16 @@ mod attribute;
 
 use crate::frontend::{declarations, declared_names};
 use crate::frontend::line_size::{self, cost, MAX_LINE_CODE_SIZE};
-use crate::frontend::cond_compile::{CcOp, CcResult, CcValue, ERR_VARIABLE_NOT_DEFINED as CC_ERR_VARIABLE_NOT_DEFINED};
+use crate::frontend::cond_compile::CcValue;
+use crate::frontend::cond_operators::{BinaryOp, UnaryOp};
+use crate::frontend::cond_program::{self, CcItem};
 use crate::frontend::deep_stack::on_deep_stack;
 
 /// Binding power of the operand of `Not` and of a sign in a directive expression.
 const CC_NOT_BP: u8 = 10;
 const CC_SIGN_BP: u8 = 26;
+/// The operand of a plus sign takes every operator that binds tighter than `+` and `-`.
+const CC_PLUS_BP: u8 = 19;
 use crate::frontend::ast::{
     AstLit, BinOpKind, DoKind, ExitKind, ExprArena, ExprNode, FileIoKind, LabelRef, NodeId,
     PrintItemKind, PrintSeparator,
@@ -358,9 +362,8 @@ pub struct Parser<'src> {
     /// Where the logical line being read begins: an error inside a continued line is reported
     /// on its first physical line.
     logical_line_start: u32,
-    /// How many constant names the directive expressions have read so far; an operand that
-    /// read none is made of literals alone.
-    cc_names_read: u64,
+    /// A literal of the directive line being read was refused, so the line is no directive.
+    cc_literal_refused: bool,
     /// A token has been read on the current physical line.
     phys_line_has_token: bool,
     /// The token read last was the first on its physical line.
@@ -700,7 +703,7 @@ impl<'src> Parser<'src> {
             cc_module_consts: Vec::new(),
             cc_line_done: false,
             logical_line_start: 0,
-            cc_names_read: 0,
+            cc_literal_refused: false,
             phys_line_has_token: false,
             tok_first_on_line: true,
             group_depth: 0,
@@ -5397,19 +5400,13 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// `#If` / `#ElseIf` condition: evaluated only when the branch can still
-    /// be taken; the expression is followed by `Then`.
-    fn cc_condition(&mut self, evaluate: bool, span: Span) -> bool {
-        let truth = self.eval_cc_expr(0).and_then(|v| v.is_true());
-        let value = match truth {
-            Ok(b) => b && evaluate,
-            Err(code) => {
-                // The expression raised an error: it is reported on the directive.
-                self.diagnostics.push(code, span);
-                self.cc_skip_line();
-                return false;
-            }
-        };
+    /// `#If` / `#ElseIf` condition and the `Then` that follows it: whether the condition holds,
+    /// where the branch `can_be_taken`. The condition of a branch that cannot be taken is
+    /// computed all the same.
+    fn cc_condition(&mut self, can_be_taken: bool, span: Span) -> bool {
+        let found_before = self.diagnostics.len();
+        let mut items = Vec::new();
+        self.read_cc_expr(0, &mut items);
         if self.cc_peek().kind == TokenKind::Kw(Kw::Then) {
             self.cc_advance();
             self.cc_end_of_directive();
@@ -5418,7 +5415,17 @@ impl<'src> Parser<'src> {
             self.report_expected(span, "Then");
             self.cc_skip_line();
         }
-        value
+        // Only a line that reads through is a directive with a condition to compute.
+        if self.diagnostics.len() != found_before {
+            return false;
+        }
+        match cond_program::condition(&items) {
+            Ok(holds) => holds && can_be_taken,
+            Err(code) => {
+                self.diagnostics.push(code, span);
+                false
+            }
+        }
     }
 
     /// Handle the directive token `kind` (already consumed). Returns after the
@@ -5427,12 +5434,13 @@ impl<'src> Parser<'src> {
         let was_active = self.cc_active();
         let diag_len = self.diagnostics.len();
         let saved = (self.cc_stack.clone(), self.cc_defs.clone(), self.cc_module_consts.clone());
+        self.cc_literal_refused = false;
         self.cc_directive_line(kind, span, one_word);
         let mut found = self.diagnostics.split_off(diag_len);
         // A directive that does not read completely is not a directive: nothing it did
         // counts, and it is an ordinary line, whose errors count where code is compiled
         // and which is ignored where it is not.
-        let malformed = found.iter().any(|d| matches!(d.code, 0x9c6f | 0x9c70));
+        let malformed = self.cc_literal_refused || found.iter().any(|d| matches!(d.code, 0x9c6f | 0x9c70));
         if malformed {
             (self.cc_stack, self.cc_defs, self.cc_module_consts) = saved;
             if !self.cc_line_done {
@@ -5480,6 +5488,7 @@ impl<'src> Parser<'src> {
 
     /// `#Const name = value`, after the directive word.
     fn cc_const_directive(&mut self, span: Span) {
+        let found_before = self.diagnostics.len();
         let name_tok = self.cc_peek().clone();
         if !self.cc_const_name_ok(&name_tok) {
             self.report_expected(name_tok.span, "identifier");
@@ -5498,11 +5507,16 @@ impl<'src> Parser<'src> {
             let span = self.cc_peek().span;
             self.report_expected(span, "=");
         }
-        let value = match self.eval_cc_expr(0) {
-            Ok(v) => v,
+        let mut items = Vec::new();
+        self.read_cc_expr(0, &mut items);
+        self.cc_end_of_directive();
+        if self.diagnostics.len() != found_before {
+            return;
+        }
+        let value = match cond_program::evaluate(&items) {
+            Ok(value) => value,
             Err(code) => {
                 self.diagnostics.push(code, span);
-                self.cc_skip_line();
                 return;
             }
         };
@@ -5513,7 +5527,6 @@ impl<'src> Parser<'src> {
             self.cc_module_consts.push(name.clone());
         }
         self.cc_set(&name, value);
-        self.cc_end_of_directive();
     }
 
     /// `#ElseIf condition Then`, after the directive word.
@@ -5595,7 +5608,7 @@ impl<'src> Parser<'src> {
         }
     }
 
-    // ── CC expression evaluator ───────────────────────────────────────────────
+    // ── CC expressions ────────────────────────────────────────────────────────
 
     /// Look up a CC constant by (lowercase) name; a name with no definition is the Integer 0.
     fn cc_lookup(&self, name: &str) -> CcValue {
@@ -5614,72 +5627,81 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Evaluate a CC prefix (unary) operator, or fall through to a primary.
-    /// `^` binds tighter than a sign, so `-2 ^ 2` is `-(2 ^ 2)`.
-    fn eval_cc_prefix(&mut self) -> CcResult {
-        match self.cc_peek().kind.clone() {
+    /// Reads the operand or the prefix operator an expression begins with. `^` binds tighter
+    /// than a sign, so `-2 ^ 2` is `-(2 ^ 2)`.
+    fn read_cc_prefix(&mut self, items: &mut Vec<CcItem>) {
+        match self.cc_peek().kind {
             TokenKind::Kw(Kw::Not) => {
                 self.cc_advance();
-                self.eval_cc_expr(CC_NOT_BP)?.not()
+                self.read_cc_expr(CC_NOT_BP, items);
+                items.push(CcItem::Unary(UnaryOp::Not));
             }
             TokenKind::Kw(Kw::Minus) => {
                 self.cc_advance();
-                self.eval_cc_expr(CC_SIGN_BP)?.negate()
+                self.read_cc_expr(CC_SIGN_BP, items);
+                items.push(CcItem::Unary(UnaryOp::Negate));
             }
+            // A plus sign does nothing, not even to text.
             TokenKind::Kw(Kw::Plus) => {
                 self.cc_advance();
-                self.eval_cc_expr(CC_SIGN_BP)?.plus()
+                self.read_cc_expr(CC_PLUS_BP, items);
             }
-            _ => self.eval_cc_primary(),
+            _ => self.read_cc_primary(items),
         }
     }
 
     /// Binding powers + operator for a CC infix operator, or `None`. From the loosest:
     /// `Imp`, `Eqv`, `Xor`, `Or`, `And`, (`Not`), comparisons, `&`, `+ -`, `Mod`, `\`,
     /// `* /`, `^`.
-    fn cc_infix_op(&mut self) -> Option<(u8, u8, CcOp)> {
+    fn cc_infix_op(&mut self) -> Option<(u8, u8, BinaryOp)> {
         let entry = match self.cc_peek().kind {
-            TokenKind::Kw(Kw::Imp)        => (2,  3,  CcOp::Imp),
-            TokenKind::Kw(Kw::Eqv)        => (4,  5,  CcOp::Eqv),
-            TokenKind::Kw(Kw::Xor)        => (6,  7,  CcOp::Xor),
-            TokenKind::Kw(Kw::Or)         => (8,  9,  CcOp::Or),
-            TokenKind::Kw(Kw::And)        => (10, 11, CcOp::And),
-            TokenKind::Kw(Kw::Eq)         => (14, 15, CcOp::Eq),
-            TokenKind::Kw(Kw::Ne)         => (14, 15, CcOp::Ne),
-            TokenKind::Kw(Kw::Lt)         => (14, 15, CcOp::Lt),
-            TokenKind::Kw(Kw::Gt)         => (14, 15, CcOp::Gt),
-            TokenKind::Kw(Kw::Le)         => (14, 15, CcOp::Le),
-            TokenKind::Kw(Kw::Ge)         => (14, 15, CcOp::Ge),
-            TokenKind::Kw(Kw::Like)       => (14, 15, CcOp::Like),
-            TokenKind::Kw(Kw::Is)         => (14, 15, CcOp::Is),
-            TokenKind::Kw(Kw::Amp)        => (16, 17, CcOp::Cat),
-            TokenKind::Kw(Kw::Plus)       => (18, 19, CcOp::Add),
-            TokenKind::Kw(Kw::Minus)      => (18, 19, CcOp::Sub),
-            TokenKind::Kw(Kw::Mod)        => (20, 21, CcOp::Mod),
-            TokenKind::Kw(Kw::Backslash)  => (22, 23, CcOp::IDiv),
-            TokenKind::Kw(Kw::Star)       => (24, 25, CcOp::Mul),
-            TokenKind::Kw(Kw::Slash)      => (24, 25, CcOp::Div),
-            TokenKind::Kw(Kw::Caret)      => (28, 29, CcOp::Pow),
+            TokenKind::Kw(Kw::Imp)        => (2,  3,  BinaryOp::Imp),
+            TokenKind::Kw(Kw::Eqv)        => (4,  5,  BinaryOp::Eqv),
+            TokenKind::Kw(Kw::Xor)        => (6,  7,  BinaryOp::Xor),
+            TokenKind::Kw(Kw::Or)         => (8,  9,  BinaryOp::Or),
+            TokenKind::Kw(Kw::And)        => (10, 11, BinaryOp::And),
+            TokenKind::Kw(Kw::Eq)         => (14, 15, BinaryOp::Eq),
+            TokenKind::Kw(Kw::Ne)         => (14, 15, BinaryOp::Ne),
+            TokenKind::Kw(Kw::Lt)         => (14, 15, BinaryOp::Lt),
+            TokenKind::Kw(Kw::Gt)         => (14, 15, BinaryOp::Gt),
+            TokenKind::Kw(Kw::Le)         => (14, 15, BinaryOp::Le),
+            TokenKind::Kw(Kw::Ge)         => (14, 15, BinaryOp::Ge),
+            TokenKind::Kw(Kw::Like)       => (14, 15, BinaryOp::Like),
+            TokenKind::Kw(Kw::Is)         => (14, 15, BinaryOp::Is),
+            TokenKind::Kw(Kw::Amp)        => (16, 17, BinaryOp::Cat),
+            TokenKind::Kw(Kw::Plus)       => (18, 19, BinaryOp::Add),
+            TokenKind::Kw(Kw::Minus)      => (18, 19, BinaryOp::Sub),
+            TokenKind::Kw(Kw::Mod)        => (20, 21, BinaryOp::Mod),
+            TokenKind::Kw(Kw::Backslash)  => (22, 23, BinaryOp::IDiv),
+            TokenKind::Kw(Kw::Star)       => (24, 25, BinaryOp::Mul),
+            TokenKind::Kw(Kw::Slash)      => (24, 25, BinaryOp::Div),
+            TokenKind::Kw(Kw::Caret)      => (28, 29, BinaryOp::Pow),
             _ => return None,
         };
         Some(entry)
     }
 
-    /// Evaluate a CC expression.
-    fn eval_cc_expr(&mut self, min_bp: u8) -> CcResult {
-        let named_start = self.cc_names_read;
-        let mut lhs = self.eval_cc_prefix()?;
-        let mut lhs_named = self.cc_names_read != named_start;
-        while let Some((l_bp, r_bp, op)) = self.cc_infix_op() {
+    /// Reads a CC expression up to an operator that binds no tighter than `min_bp`, and adds its
+    /// operands and operators to `items`, each operator after its operands. What does not read
+    /// is reported.
+    fn read_cc_expr(&mut self, min_bp: u8, items: &mut Vec<CcItem>) {
+        self.read_cc_prefix(items);
+        loop {
+            if self.cc_peek().kind == TokenKind::Kw(Kw::Not) {
+                // Between two operands `Not` binds like `And`, and is applied to the first one:
+                // the second is read and has no effect.
+                if CC_NOT_BP <= min_bp { break; }
+                self.cc_advance();
+                self.read_cc_expr(CC_NOT_BP + 1, &mut Vec::new());
+                items.push(CcItem::Unary(UnaryOp::Not));
+                continue;
+            }
+            let Some((l_bp, r_bp, op)) = self.cc_infix_op() else { break };
             if l_bp <= min_bp { break; }
             self.cc_advance();
-            let named_before = self.cc_names_read;
-            let rhs = self.eval_cc_expr(r_bp)?;
-            let by_name = lhs_named || self.cc_names_read != named_before;
-            lhs = CcValue::binary_with(op, &lhs, &rhs, by_name)?;
-            lhs_named = by_name;
+            self.read_cc_expr(r_bp, items);
+            items.push(CcItem::Binary(op));
         }
-        Ok(lhs)
     }
 
     /// Whether the word can stand as a name in a directive: an identifier, or a keyword
@@ -5697,13 +5719,13 @@ impl<'src> Parser<'src> {
         }
     }
 
-    fn eval_cc_primary(&mut self) -> CcResult {
-        match self.cc_peek().kind.clone() {
+    fn read_cc_primary(&mut self, items: &mut Vec<CcItem>) {
+        let word = match self.cc_peek().kind {
             TokenKind::Kw(Kw::LParen) => {
                 self.cc_advance();
-                let v = self.eval_cc_expr(0)?;
+                self.read_cc_expr(0, items);
                 self.cc_close_paren();
-                Ok(v)
+                return;
             }
             TokenKind::IntLit
             | TokenKind::LongLit
@@ -5713,13 +5735,21 @@ impl<'src> Parser<'src> {
             | TokenKind::CurLit
             | TokenKind::StrLit => {
                 let tok = self.cc_advance();
-                Ok(Self::cc_literal_value(tok))
+                items.push(CcItem::Literal(Self::cc_literal_value(tok)));
+                return;
             }
-            TokenKind::Kw(Kw::True)  => { self.cc_advance(); Ok(CcValue::TRUE) }
-            TokenKind::Kw(Kw::False) => { self.cc_advance(); Ok(CcValue::FALSE) }
-            TokenKind::Kw(Kw::Empty) => { self.cc_advance(); Ok(CcValue::Empty) }
-            TokenKind::Kw(Kw::Null) => { self.cc_advance(); Ok(CcValue::Null) }
-            TokenKind::Kw(Kw::Nothing) => { self.cc_advance(); Ok(CcValue::Nothing) }
+            // A number or a date that the scanner refused.
+            TokenKind::Error => {
+                let tok = self.cc_advance();
+                self.report_failed_literal(&tok);
+                self.cc_literal_refused = true;
+                return;
+            }
+            TokenKind::Kw(Kw::True) => CcValue::TRUE,
+            TokenKind::Kw(Kw::False) => CcValue::FALSE,
+            TokenKind::Kw(Kw::Empty) => CcValue::Empty,
+            TokenKind::Kw(Kw::Null) => CcValue::Null,
+            TokenKind::Kw(Kw::Nothing) => CcValue::Nothing,
             TokenKind::Eol
             | TokenKind::Eof
             | TokenKind::Kw(Kw::Then)
@@ -5731,20 +5761,26 @@ impl<'src> Parser<'src> {
                 // ends the directive.
                 let span = self.cc_peek().span;
                 self.report_expected(span, "expression");
-                Ok(CcValue::Empty)
+                return;
             }
-            _ => self.eval_cc_name(),
-        }
+            _ => return self.read_cc_name(items),
+        };
+        self.cc_advance();
+        items.push(CcItem::Literal(word));
     }
 
     /// Consumes the `)` that closes a bracketed group of a directive, or reports it missing.
-    fn cc_close_paren(&mut self) {
-        if self.cc_peek().kind == TokenKind::Kw(Kw::RParen) {
+    /// Gives the end of what has been read.
+    fn cc_close_paren(&mut self) -> u32 {
+        let next = self.cc_peek();
+        let closes = next.kind == TokenKind::Kw(Kw::RParen);
+        let span = next.span;
+        if closes {
             self.cc_advance();
         } else {
-            let span = self.cc_peek().span;
-            self.diagnostics.push_labeled(ERR_EXPECTED_RPAREN, span, ")");
+            self.report_expected(span, ")");
         }
+        span.start + span.len
     }
 
     /// The value of a literal token of a directive.
@@ -5783,43 +5819,79 @@ impl<'src> Parser<'src> {
     }
 
     /// A word in a directive expression: a name, or a call of a built-in function.
-    fn eval_cc_name(&mut self) -> CcResult {
+    fn read_cc_name(&mut self, items: &mut Vec<CcItem>) {
         let tok = self.cc_advance();
-        let is_word = tok.kind == TokenKind::Ident || matches!(tok.kind, TokenKind::Kw(_));
-        let Some(id) = tok.sym.filter(|_| is_word) else {
-            self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, tok.span, "expression");
-            return Ok(CcValue::Empty);
+        let begins = match tok.kind {
+            TokenKind::Ident => true,
+            TokenKind::Kw(kw) => keyword_starts_expression(kw),
+            _ => false,
+        };
+        let Some(id) = tok.sym.filter(|_| begins) else {
+            self.report_expected(tok.span, "expression");
+            return;
         };
         let name = self.scanner.sym_name(id as u32).to_string();
-        if self.cc_peek().kind == TokenKind::Kw(Kw::LParen) {
-            return self.eval_cc_call(&name);
+        if let Some(function) = cond_program::function_named(&name) {
+            // A function takes one argument, and its brackets are not optional.
+            if self.cc_peek().kind != TokenKind::Kw(Kw::LParen) {
+                let span = self.cc_peek().span;
+                self.report_expected(span, "(");
+                return;
+            }
+            self.cc_advance();
+            self.read_cc_expr(0, items);
+            self.cc_close_paren();
+            items.push(function);
+            return;
         }
-        if CcValue::is_function_name(&name) || !self.cc_word_is_name(&tok) {
-            // A function name without its brackets, or a reserved word.
-            self.diagnostics.push_labeled(ERR_UNEXPECTED_TOKEN, tok.span, "expression");
-            return Ok(CcValue::Empty);
+        if self.read_cc_name_tail(tok.span.start + tok.span.len, items) {
+            items.push(CcItem::Undefined);
+        } else if self.cc_word_is_name(&tok) {
+            items.push(CcItem::Name(self.cc_lookup(&self.scanner.name_key(&name))));
+        } else {
+            self.report_expected(tok.span, "expression");
         }
-        self.cc_names_read += 1;
-        Ok(self.cc_lookup(&self.scanner.name_key(&name)))
     }
 
-    /// A call: only the built-in conversion and numeric functions exist.
-    fn eval_cc_call(&mut self, name: &str) -> CcResult {
-        self.cc_advance();
-        let named_before = self.cc_names_read;
-        let mut args = Vec::new();
-        if self.cc_peek().kind != TokenKind::Kw(Kw::RParen) {
-            loop {
-                args.push(self.eval_cc_expr(0)?);
-                if self.cc_peek().kind == TokenKind::Kw(Kw::Comma) {
+    /// Reads the arguments and members that follow a name that ends at `end`, and says whether
+    /// there are any. Constants have neither, but such an expression reads like any other.
+    fn read_cc_name_tail(&mut self, mut end: u32, items: &mut Vec<CcItem>) -> bool {
+        let mut found = false;
+        loop {
+            let next = self.cc_peek();
+            let joined = next.span.start == end;
+            match next.kind {
+                TokenKind::Kw(Kw::LParen) => {
                     self.cc_advance();
-                } else {
-                    break;
+                    end = self.read_cc_arguments(items);
                 }
+                TokenKind::Kw(Kw::Dot | Kw::Bang) if joined => {
+                    self.cc_advance();
+                    let member = self.cc_peek();
+                    let span = member.span;
+                    if member.sym.is_none() || !matches!(member.kind, TokenKind::Ident | TokenKind::Kw(_)) {
+                        self.report_expected(span, "identifier");
+                        return true;
+                    }
+                    self.cc_advance();
+                    end = span.start + span.len;
+                }
+                _ => return found,
+            }
+            found = true;
+        }
+    }
+
+    /// Reads bracketed arguments, after the opening bracket. Gives the end of what has been read.
+    fn read_cc_arguments(&mut self, items: &mut Vec<CcItem>) -> u32 {
+        if self.cc_peek().kind != TokenKind::Kw(Kw::RParen) {
+            self.read_cc_expr(0, items);
+            while self.cc_peek().kind == TokenKind::Kw(Kw::Comma) {
+                self.cc_advance();
+                self.read_cc_expr(0, items);
             }
         }
-        self.cc_close_paren();
-        CcValue::call(name, &args, self.cc_names_read != named_before).unwrap_or(Err(CC_ERR_VARIABLE_NOT_DEFINED))
+        self.cc_close_paren()
     }
 
     // ── Option statement parser ───────────────────────────────────────────────
@@ -7897,6 +7969,11 @@ impl<'src> Parser<'src> {
     /// every such failure is a syntax error; outside one the kind of failure shows.
     fn parse_failed_literal(&mut self, arena: &mut ExprArena) -> NodeId {
         let tok = self.advance();
+        self.report_failed_literal(&tok);
+        arena.alloc(ExprNode::Literal { lit: AstLit::Int(0) })
+    }
+
+    fn report_failed_literal(&mut self, tok: &Token) {
         match tok.lit {
             Some(Lit::Failed(NumberFailure::Overflow)) if !self.in_procedure => {
                 self.diagnostics.push(ERR_OVERFLOW, tok.span);
@@ -7904,7 +7981,6 @@ impl<'src> Parser<'src> {
             Some(Lit::Failed(NumberFailure::Unreadable)) => self.report_expected(tok.span, "expression"),
             _ => self.diagnostics.push(ERR_SYNTAX_ERROR, tok.span),
         }
-        arena.alloc(ExprNode::Literal { lit: AstLit::Int(0) })
     }
 
     /// A keyword that can start a primary (e.g. a built-in function).

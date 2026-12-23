@@ -177,6 +177,11 @@ fn each_whole_number_type_reads_its_own_count_of_digits() {
     yes("CInt(\"&H8000\") = -32768");
     yes("CInt(\"&H7FFF\") = 32767");
     yes("CInt(\"&HFFFF8000\") = -32768");
+    // Past 32 bits only the lowest 16 count.
+    yes("CInt(\"&H100012345\") = 9029");
+    yes("CInt(\"&HFFFFFFFFFFFF\") = -1");
+    yes("CByte(\"&H1000000FF\") = 255");
+    yes("CCur(\"&O100000000000000\") = 4398046511104#");
     yes("CLng(\"&HFFFF\") = 65535");
     yes("CLng(\"&O37777777777\") = -1");
     yes("CByte(\"&HFF\") = 255");
@@ -184,7 +189,6 @@ fn each_whole_number_type_reads_its_own_count_of_digits() {
     yes("CCur(\"&HFFFFFFFF\") = -1");
     for (cond, code) in [
         ("CInt(\"&H10000\")", OVERFLOW),
-        ("CInt(\"&HFFFFFFFFFFFF\")", OVERFLOW),
         ("CInt(\"&HFFFFFFFFFFFFF\")", TYPE_MISMATCH),
         ("CByte(\"&H100\")", OVERFLOW),
         ("CByte(\"&HFFFF\")", OVERFLOW),
@@ -193,6 +197,9 @@ fn each_whole_number_type_reads_its_own_count_of_digits() {
         ("CLng(\"&HFFFFFFFFFFFF\")", TYPE_MISMATCH),
         ("CSng(\"&HFFFFFFFFFFFFF\")", TYPE_MISMATCH),
         ("CCur(\"&H7FFFFFFFFFFFFFFF\")", OVERFLOW),
+        ("CCur(\"&O1000000000000000\")", OVERFLOW),
+        ("CCur(\"&HFFFFFFFFFFFFFFFF\")", OVERFLOW),
+        ("CInt(\"&HFFFF7FFF\")", OVERFLOW),
         ("CCur(\"&HFFFFFFFFFFFFFFFFFFFFF\")", OVERFLOW),
         ("CCur(\"&HFFFFFFFFFFFFFFFFFFFFFF\")", TYPE_MISMATCH),
     ] {

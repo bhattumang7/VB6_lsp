@@ -117,14 +117,32 @@ fn a_designator_may_open_the_text_and_another_may_follow_the_time() {
 
 #[test]
 fn one_more_designator_may_stand_between_the_time_and_a_numeric_date() {
-    let expected = JAN_1_2000 + 1.0 + THREE_OH_FOUR;
+    let morning = JAN_1_2000 + 1.0 + THREE_OH_FOUR;
     for text in [
-        "3:04 AM AM 1/2/2000", "3:04 AM PM 1/2/2000", "3:04 AM A 1/2/2000", "3:04 AM P 1/2/2000", "3:04 AM AMX 1/2/2000", "3:04 AM A1 1/2/2000",
-        "3:04 AM AM 1 2 2000", "3:04 AM AM 1-2-2000", "3:04 AM AM1 1/2/2000", "3:04 AMAM 1/2/2000", "3:04 AMPM 1/2/2000", "3:04 AMPMAM 1/2/2000",
+        "3:04 AM AM 1/2/2000", "3:04 AM A 1/2/2000", "3:04 AM AMX 1/2/2000", "3:04 AM A1 1/2/2000", "3:04 AM AM 1 2 2000",
+        "3:04 AM AM 1-2-2000", "3:04 AM AM1 1/2/2000", "3:04 AMAM 1/2/2000",
     ] {
-        close(date(text), expected);
+        close(date(text), morning);
     }
     close(date("3 AM AM 1/2/2000"), JAN_1_2000 + 1.0 + 3.0 / 24.0);
+}
+
+#[test]
+fn the_second_designator_shifts_the_hour_again() {
+    let afternoon = JAN_1_2000 + 1.0 + 0.5 + THREE_OH_FOUR;
+    for text in [
+        "3:04 AM PM 1/2/2000", "3:04 AM P 1/2/2000", "3:04 AMPM 1/2/2000", "3:04 AMP 1/2/2000", "3:04 AM PM1 1/2/2000",
+        // Of a word in front of a number only the beginning counts.
+        "3:04 AMPMAM 1/2/2000",
+        // The hour is 15 by the time the second one is read, which AM leaves as it is.
+        "3:04 PM AM 1/2/2000", "3:04 PM PM 1/2/2000",
+    ] {
+        close(date(text), afternoon);
+    }
+    close(date("3 AM PM 1/2/2000"), JAN_1_2000 + 1.0 + 15.0 / 24.0);
+    // 12 AM is 0, which PM makes 12 again; 12 PM is 12, which AM makes 0.
+    close(date("12:04 AM PM 1/2/2000"), JAN_1_2000 + 1.0 + 0.5 + 4.0 / 1440.0);
+    close(date("12:04 PM AM 1/2/2000"), JAN_1_2000 + 1.0 + 4.0 / 1440.0);
 }
 
 #[test]

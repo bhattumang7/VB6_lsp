@@ -44,9 +44,13 @@ fn whole_numbers_end_where_their_type_does() {
     yes("CLng(\"2147483647\") = 2147483647");
     yes("CLng(\"-2147483648\") = -2147483648#");
     yes("CLng(\"0E9\") = 0");
+    yes("CInt(\"0E19\") = 0");
+    yes("CSng(\"3.40282356E38\") > 0");
+    yes("CSng(\"16777217.0000001\") = 16777216");
     for cond in [
         "CByte(\"256\")", "CByte(\"-1\")", "CInt(\"32768\")", "CInt(\"32767.5\")", "CLng(\"2147483648\")", "CLng(\"-2147483649\")",
         "CLng(\"1E10\")", "CLng(\"0E10\")", "CLng(\"1E400\")",
+        "CInt(\"0E20\")", "CSng(\"3.40282357E38\")",
     ] {
         fails("", cond, OVERFLOW);
     }
@@ -59,7 +63,9 @@ fn a_currency_is_exact_and_rounds_halves_to_even() {
     yes("CCur(\"-0.00015\") = -0.0002@");
     yes("CCur(\"922337203685477.5807\") = 922337203685477.5807@");
     yes("CCur(\"-922337203685477.5807\") = -922337203685477.5807@");
+    yes("CCur(\"-922337203685477.5808\") < -922337203685477.5807@");
     fails("", "CCur(\"922337203685477.5808\")", OVERFLOW);
+    fails("", "CCur(\"-922337203685477.5809\")", OVERFLOW);
     fails("", "CCur(\"1E15\")", OVERFLOW);
     fails("", "CCur(\"x\")", TYPE_MISMATCH);
 }

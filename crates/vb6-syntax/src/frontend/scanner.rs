@@ -18,11 +18,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::date_text::date_in_text;
 use super::double_byte::CodePage;
 use super::keyword_table::KEYWORD_TABLE;
 use super::line_reader::{self, LineLimits, ReadProblem};
 use super::number_text::{currency_units, double_value};
 use super::token::{Kw, Lit, NumberFailure, Span, Token, TokenKind, TypeSuffix};
+
+pub use super::date_text::current_year;
 
 /// `E_OUTOFMEMORY` — returned by `intern_keywords` when a symbol can't be
 /// allocated (`0x8007000e`).
@@ -627,457 +630,6 @@ pub fn is_high_ansi_char(c: char) -> bool {
 #[inline]
 fn is_ident_start(b: u8) -> bool {
     matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'_' | b'[' | 0x80..=0xFF)
-}
-
-// ── Date literal parser ───────────────────────────────────────────────────────
-
-/// Convert a Gregorian year/month/day to days since the proleptic Gregorian
-/// epoch (March 1, 0000).
-fn gregorian_to_days(y: i32, m: i32, d: i32) -> i32 {
-    let y = if m <= 2 { y - 1 } else { y };
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m_adj = if m > 2 { m - 3 } else { m + 9 };
-    let doy = (153 * m_adj + 2) / 5 + d - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146097 + doe
-}
-
-/// VBA date serial for a given Gregorian date.
-///
-/// Epoch = December 30, 1899 (serial 0).
-fn vba_date_serial(y: i32, m: i32, d: i32) -> f64 {
-    const VBA_EPOCH: i32 = 693899; // gregorian_to_days(1899, 12, 30)
-    (gregorian_to_days(y, m, d) - VBA_EPOCH) as f64
-}
-
-/// Expand a two-digit year: 00–49 → 2000–2049, 50–99 → 1950–1999.
-fn expand_two_digit_year(yy: i32) -> i32 {
-    if yy < 50 { 2000 + yy } else { 1900 + yy }
-}
-
-const MONTH_NAMES: [&str; 12] = [
-    "january", "february", "march", "april", "may", "june",
-    "july", "august", "september", "october", "november", "december",
-];
-const WEEKDAY_NAMES: [&str; 7] = [
-    "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
-];
-
-/// One lexical piece of the text between the `#` marks of a date literal.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum DateTok<'a> {
-    Num { value: i32, digits: usize },
-    Word(&'a str),
-    Colon,
-    Slash,
-    Dash,
-    Comma,
-}
-
-/// Split the body of a date literal; `None` when it holds any other character.
-fn lex_date_text(s: &str) -> Option<Vec<DateTok<'_>>> {
-    let bytes = s.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b' ' | b'\t' => i += 1,
-            b',' => { out.push(DateTok::Comma); i += 1; }
-            // A period between numbers separates the parts of a time; after a word it is dropped.
-            b'.' => {
-                push_period(&mut out, bytes, i)?;
-                i += 1;
-            }
-            b':' => { out.push(DateTok::Colon); i += 1; }
-            b'/' => { out.push(DateTok::Slash); i += 1; }
-            b'-' => { out.push(DateTok::Dash); i += 1; }
-            b'0'..=b'9' => {
-                let (tok, next) = lex_number(s, i)?;
-                out.push(tok);
-                i = next;
-            }
-            b'A'..=b'Z' | b'a'..=b'z' => {
-                let (tok, next) = lex_word(s, i);
-                out.push(tok);
-                i = next;
-            }
-            _ => return None,
-        }
-    }
-    Some(out)
-}
-
-/// Reads the period at `bytes[i]`: a time separator after a number that a digit follows, nothing
-/// after a word; `None` anywhere else.
-fn push_period<'a>(out: &mut Vec<DateTok<'a>>, bytes: &[u8], i: usize) -> Option<()> {
-    match out.last() {
-        Some(DateTok::Num { .. }) if bytes.get(i + 1).is_some_and(|d| d.is_ascii_digit()) => {
-            out.push(DateTok::Colon)
-        }
-        Some(DateTok::Word(_)) => {}
-        _ => return None,
-    }
-    Some(())
-}
-
-/// The number that starts at byte `start` of `s`, and where it ends.
-fn lex_number(s: &str, start: usize) -> Option<(DateTok<'_>, usize)> {
-    let bytes = s.as_bytes();
-    let mut i = start;
-    while i < bytes.len() && bytes[i].is_ascii_digit() { i += 1; }
-    let value = s[start..i].parse::<i32>().ok()?;
-    Some((DateTok::Num { value, digits: i - start }, i))
-}
-
-/// The word that starts at byte `start` of `s`, and where it ends.
-fn lex_word(s: &str, start: usize) -> (DateTok<'_>, usize) {
-    let bytes = s.as_bytes();
-    let mut i = start;
-    while i < bytes.len() && bytes[i].is_ascii_alphabetic() { i += 1; }
-    // A word that reads as an AM/PM designator takes the digits and letters
-    // written straight after it (`A1`, `PM2x`).
-    if bytes.get(i).is_some_and(u8::is_ascii_digit) && designator(&s[start..i]).is_some() {
-        while i < bytes.len() && bytes[i].is_ascii_alphanumeric() { i += 1; }
-    }
-    (DateTok::Word(&s[start..i]), i)
-}
-
-/// Whether `word` reads as an AM/PM designator, and which one (`true` for PM): `A` or `P`
-/// alone or followed by a digit, or a word that starts with `AM` or `PM`.
-fn designator(word: &str) -> Option<bool> {
-    let b = word.as_bytes();
-    let first = b.first()?.to_ascii_lowercase();
-    if first != b'a' && first != b'p' {
-        return None;
-    }
-    let reads_as_designator = match b.get(1).map(u8::to_ascii_lowercase) {
-        None | Some(b'm') => true,
-        Some(c) => c.is_ascii_digit(),
-    };
-    reads_as_designator.then_some(first == b'p')
-}
-
-/// `AM` or `PM` followed by letters that read as a designator again is the two of them
-/// written together (`AMPM`): the first two letters.
-fn doubled_designator(word: &str) -> Option<&str> {
-    let head = word.get(..2)?;
-    (matches!(head.to_ascii_lowercase().as_str(), "am" | "pm") && designator(word.get(2..)?).is_some()).then_some(head)
-}
-
-/// Whether `word` is exactly an AM/PM designator: `A`, `AM`, `P` or `PM`.
-fn exact_meridiem(word: &str) -> bool {
-    matches!(word.to_ascii_lowercase().as_str(), "a" | "am" | "p" | "pm")
-}
-
-/// Whether the date separators (`/`, `-`, `,`) of the text that is left once the time is taken
-/// out each stand between two parts of the date: none first, none last, none beside another.
-fn separators_between_parts(rest: &[DateTok]) -> bool {
-    let is_sep = |t: &DateTok| matches!(t, DateTok::Slash | DateTok::Dash | DateTok::Comma);
-    if rest.first().is_some_and(is_sep) || rest.last().is_some_and(is_sep) {
-        return false;
-    }
-    !rest.windows(2).any(|w| is_sep(&w[0]) && is_sep(&w[1]))
-}
-
-fn month_from_word(w: &str) -> Option<i32> {
-    // Any prefix of a month's name of at least three letters.
-    let w = w.to_ascii_lowercase();
-    if w.len() < 3 {
-        return None;
-    }
-    MONTH_NAMES.iter().position(|m| m.starts_with(&w)).map(|i| i as i32 + 1)
-}
-
-fn is_weekday_word(w: &str) -> bool {
-    let w = w.to_ascii_lowercase();
-    w.len() >= 3
-        && WEEKDAY_NAMES.iter().any(|d| *d == w || (w.len() == 3 && d[..3] == w))
-}
-
-fn days_in_month(y: i32, m: i32) -> i32 {
-    match m {
-        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
-        4 | 6 | 9 | 11 => 30,
-        _ => if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 { 29 } else { 28 },
-    }
-}
-
-/// A year as written: two digits expand, the result must lie in 100..=9999.
-fn full_year(value: i32, digits: usize) -> Option<i32> {
-    // A year below 100 expands, however many zeros pad it (`050` is 1950).
-    let y = if value < 100 && digits <= 3 { expand_two_digit_year(value) } else { value };
-    (100..=9999).contains(&y).then_some(y)
-}
-
-fn valid_serial(y: i32, m: i32, d: i32) -> Option<f64> {
-    ((1..=12).contains(&m) && d >= 1 && d <= days_in_month(y, m))
-        .then(|| vba_date_serial(y, m, d))
-}
-
-/// The year of the system clock, which a date written without a year takes.
-pub fn current_year() -> i32 {
-    let secs = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    let days = (secs / 86400) as i32 + 719468; // days since 0000-03-01
-    let era = days / 146097;
-    let doe = days - era * 146097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let m = (5 * doy + 2) / 153;
-    let year = yoe + era * 400;
-    if m >= 10 { year + 1 } else { year }
-}
-
-/// Date part made of numbers only: `m/d/y`, or `y/m/d` for a leading year; with two numbers,
-/// `m/d` of the current year, `y/m` for a leading year or `m/y` for a trailing one.
-fn numeric_date(nums: &[(i32, usize)]) -> Option<f64> {
-    if let [(a, ad), (b, bd)] = *nums {
-        let year_like = |v: i32, d: usize| d >= 3 || v > 31;
-        if year_like(a, ad) {
-            return valid_serial(full_year(a, ad)?, b, 1);
-        }
-        if year_like(b, bd) {
-            return valid_serial(full_year(b, bd)?, a, 1);
-        }
-        // Two small numbers: month and day, day and month (a first field that cannot be a
-        // month), or a month with a two-digit year on either side.
-        let this_year = current_year();
-        return valid_serial(this_year, a, b)
-            .or_else(|| valid_serial(this_year, b, a))
-            .or_else(|| valid_serial(full_year(b, bd)?, a, 1))
-            .or_else(|| valid_serial(full_year(a, ad)?, b, 1));
-    }
-    let [(a, ad), (b, _), (c, cd)] = *nums else { return None };
-    if ad >= 3 || a > 31 {
-        valid_serial(full_year(a, ad)?, b, c)
-    } else if a > 12 && b <= 12 {
-        // A first field that cannot be a month is the day: `13/1/2000` is the 13th of January.
-        valid_serial(full_year(c, cd)?, b, a)
-    } else {
-        valid_serial(full_year(c, cd)?, a, b)
-    }
-}
-
-/// Date part with a month name and one or two numbers. A date needs a year,
-/// so a lone day is not a literal; a lone year means the first of the month.
-fn named_date(month: i32, nums: &[(i32, usize)]) -> Option<f64> {
-    let year_like = |v: i32, d: usize| d >= 3 || v > 31;
-    match *nums {
-        [(v, d)] if year_like(v, d) => valid_serial(full_year(v, d)?, month, 1),
-        // A day alone is a day of the current year.
-        [(v, d)] => valid_serial(current_year(), month, v).or_else(|| valid_serial(full_year(v, d)?, month, 1)),
-        [(a, ad), (b, bd)] => {
-            if year_like(a, ad) {
-                valid_serial(full_year(a, ad)?, month, b)
-            } else {
-                valid_serial(full_year(b, bd)?, month, a)
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The time of day as a fraction of a day: `H:M[:S]` with optional AM/PM, or
-/// an hour followed by AM/PM.
-fn time_fraction(hour: i32, minute: i32, second: i32, meridiem: Option<bool>) -> Option<f64> {
-    if !(0..=23).contains(&hour) {
-        return None;
-    }
-    // A meridiem shifts an hour of 12 or less; a later hour stands as written.
-    let hour = match meridiem {
-        Some(false) if hour == 12 => 0,
-        Some(true) if hour < 12 => hour + 12,
-        _ => hour,
-    };
-    if !(0..=59).contains(&minute) || !(0..=59).contains(&second) {
-        return None;
-    }
-    Some((hour * 3600 + minute * 60 + second) as f64 / 86400.0)
-}
-
-/// Parse a VBA date/time literal's inner text into a serial, or `None` if the
-/// text is not a valid date/time literal.
-///
-/// The `None` case is essential: a `#…#` run is only a literal when its body is
-/// a real date or time. `Close #1, #2` puts two `#` on one line, and without
-/// this check the scanner would greedily fuse `#1, #` into a bogus date literal.
-fn parse_vba_date_literal(s: &str) -> Option<f64> {
-    let mut toks = lex_date_text(s)?;
-    // A designator opens the text: any word that reads as one.
-    let lead = toks.first().and_then(|t| match t {
-        DateTok::Word(w) => designator(w),
-        _ => None,
-    });
-    if lead.is_some() {
-        toks.remove(0);
-    }
-    if toks.is_empty() {
-        return None;
-    }
-    let extra_designator = fold_extra_designator(&mut toks);
-    let (meridiem, meridiem_at, mut rest) = split_meridiem(toks)?;
-    // The designator that opens the text stands for the time when no other follows it.
-    let (meridiem, meridiem_at) = place_leading_designator(lead, meridiem, meridiem_at)?;
-    // A meridiem opens the text or follows the number that ends the time.
-    let leading_meridiem = meridiem.is_some() && meridiem_at == 0;
-    if meridiem.is_some() && !leading_meridiem && !matches!(rest.get(meridiem_at - 1), Some(DateTok::Num { .. })) {
-        return None;
-    }
-    let time = read_time(&mut rest, meridiem, meridiem_at, leading_meridiem)?;
-    if !separators_between_parts(&rest) {
-        return None;
-    }
-    let (nums, month, has_sep) = split_date_parts(&rest)?;
-    let date = match (month, nums.is_empty()) {
-        (None, true) => {
-            if has_sep || extra_designator { return None; }
-            return time;
-        }
-        (None, false) => numeric_date(&nums)?,
-        (Some(m), _) => named_date(m, &nums)?,
-    };
-    // Before the epoch the fraction of a date is the time of day counted as a magnitude.
-    let time = time.unwrap_or(0.0);
-    Some(if date < 0.0 { date - time } else { date + time })
-}
-
-/// After a time and its designator, a numeric date may open with one more designator: takes it
-/// out of the tokens, or splits it off a word that holds both, and says whether there was one.
-fn fold_extra_designator(toks: &mut Vec<DateTok<'_>>) -> bool {
-    let Some(k) = designator_after_time(toks) else { return false };
-    let numeric_date = toks.iter().all(|t| matches!(t, DateTok::Word(w) if designator(w).is_some()) || !matches!(t, DateTok::Word(_)));
-    let doubled = match toks[k] {
-        DateTok::Word(w) => doubled_designator(w),
-        _ => None,
-    };
-    if let (true, Some(head)) = (numeric_date, doubled) {
-        // The word is the time's designator and the extra one together.
-        toks[k] = DateTok::Word(head);
-        return true;
-    }
-    if numeric_date && matches!(toks.get(k + 1), Some(DateTok::Word(w)) if designator(w).is_some()) {
-        toks.remove(k + 1);
-        return true;
-    }
-    false
-}
-
-/// The place of the first AM/PM word that follows a number, when all that comes before it is
-/// the time.
-fn designator_after_time(toks: &[DateTok<'_>]) -> Option<usize> {
-    toks.iter()
-        .enumerate()
-        .position(|(k, t)| {
-            k > 0
-                && matches!(toks[k - 1], DateTok::Num { .. })
-                && matches!(t, DateTok::Word(w) if exact_meridiem(w) || doubled_designator(w).is_some())
-        })
-        .filter(|&k| only_time_before(toks, k))
-}
-
-/// Whether all that comes before the designator at `k` is the time: `Num (: Num)*`.
-fn only_time_before(toks: &[DateTok<'_>], k: usize) -> bool {
-    let mut start = k - 1;
-    while start >= 2 && toks[start - 1] == DateTok::Colon && matches!(toks[start - 2], DateTok::Num { .. }) {
-        start -= 2;
-    }
-    start == 0
-}
-
-/// Takes the AM/PM word out of the tokens: whether it is PM, where it stood among the rest, and
-/// the rest. `None` for a second one, or a weekday name.
-fn split_meridiem(toks: Vec<DateTok<'_>>) -> Option<(Option<bool>, usize, Vec<DateTok<'_>>)> {
-    let mut meridiem = None;
-    let mut meridiem_at = 0;
-    let mut rest: Vec<DateTok> = Vec::new();
-    for t in toks {
-        match t {
-            DateTok::Word(w) if exact_meridiem(w) => {
-                // One meridiem at most.
-                if meridiem.is_some() {
-                    return None;
-                }
-                meridiem = Some(w.to_ascii_lowercase().starts_with('p'));
-                meridiem_at = rest.len();
-            }
-            // A weekday name makes the text invalid.
-            DateTok::Word(w) if is_weekday_word(w) => return None,
-            other => rest.push(other),
-        }
-    }
-    Some((meridiem, meridiem_at, rest))
-}
-
-/// The designator that opens the text stands for the time when no other follows it; a second
-/// one in front of the time makes the text invalid.
-fn place_leading_designator(lead: Option<bool>, meridiem: Option<bool>, meridiem_at: usize) -> Option<(Option<bool>, usize)> {
-    if meridiem.is_none() {
-        return Some((lead, 0));
-    }
-    if lead.is_some() && meridiem_at == 0 {
-        return None;
-    }
-    Some((meridiem, meridiem_at))
-}
-
-/// Takes the time out of `rest` and returns it. The time is `Num (: Num)+`, or the last
-/// number before AM/PM.
-fn read_time(rest: &mut Vec<DateTok<'_>>, meridiem: Option<bool>, meridiem_at: usize, leading_meridiem: bool) -> Option<Option<f64>> {
-    if let Some(c) = rest.iter().position(|t| *t == DateTok::Colon) {
-        let num_at = |i: usize| match rest.get(i) {
-            Some(DateTok::Num { value, .. }) => Some(*value),
-            _ => None,
-        };
-        let start = c.checked_sub(1)?;
-        let hour = num_at(start)?;
-        let minute = num_at(c + 1)?;
-        let (second, end) = if rest.get(c + 2) == Some(&DateTok::Colon) {
-            (num_at(c + 3)?, c + 3)
-        } else {
-            (0, c + 1)
-        };
-        if meridiem.is_some() && !leading_meridiem && end + 1 != meridiem_at {
-            return None;
-        }
-        let time = time_fraction(hour, minute, second, meridiem)?;
-        rest.drain(start..=end);
-        return Some(Some(time));
-    }
-    match meridiem {
-        // An hour alone before the meridiem. (`AM 1/1/2000` has nothing for it to qualify.)
-        Some(pm) if !leading_meridiem => {
-            let DateTok::Num { value, .. } = rest[meridiem_at - 1] else { return None };
-            let time = time_fraction(value, 0, 0, Some(pm))?;
-            rest.remove(meridiem_at - 1);
-            Some(Some(time))
-        }
-        _ => Some(None),
-    }
-}
-
-/// The numbers (with their digit counts), the month named, and whether a separator was seen.
-type DateParts = (Vec<(i32, usize)>, Option<i32>, bool);
-
-/// The numbers, the month name and whether a separator stands among the date's tokens.
-/// `None` for a second month name or a colon left over.
-fn split_date_parts(rest: &[DateTok<'_>]) -> Option<DateParts> {
-    let mut nums: Vec<(i32, usize)> = Vec::new();
-    let mut month: Option<i32> = None;
-    let mut has_sep = false;
-    for t in rest {
-        match *t {
-            DateTok::Num { value, digits } => nums.push((value, digits)),
-            DateTok::Word(w) => {
-                if month.is_some() { return None; }
-                month = Some(month_from_word(w)?);
-            }
-            DateTok::Slash | DateTok::Dash | DateTok::Comma => has_sep = true,
-            DateTok::Colon => return None,
-        }
-    }
-    Some((nums, month, has_sep))
 }
 
 // ── Scanner ───────────────────────────────────────────────────────────────────
@@ -1792,6 +1344,19 @@ impl<'a> Scanner<'a> {
         Some(tok)
     }
 
+    /// The character that the byte `b`, which is no half of a double-byte one, stands for in the
+    /// code page of the module.
+    fn character_of(&self, b: u8) -> char {
+        match self.ctx.dbcs_code_page().and_then(CodePage::from_number) {
+            Some(page) if page.is_half_width_katakana(b) => {
+                char::from_u32(0xFF61 + u32::from(b) - 0xA1).unwrap_or(char::REPLACEMENT_CHARACTER)
+            }
+            // The other single bytes from 0x80 up stand for no letter; 0xA0 is a blank.
+            Some(_) if b >= 0x80 && b != 0xA0 => char::REPLACEMENT_CHARACTER,
+            _ => ansi_char(b),
+        }
+    }
+
     /// Scan a `#...#` date literal from the current position, if it closes.
     fn scan_hash_date_literal(&mut self, start: usize) -> Option<Token> {
         let mut text = String::new();
@@ -1804,7 +1369,7 @@ impl<'a> Scanner<'a> {
                     break;
                 }
                 Some((b, width)) => {
-                    text.push(ansi_char(b));
+                    text.push(self.character_of(b));
                     self.pos += width;
                 }
             }
@@ -1813,7 +1378,7 @@ impl<'a> Scanner<'a> {
         // Only commit to a date literal when the body is actually a date/time;
         // otherwise return `None` so the caller falls back to the `#` operator
         // (e.g. the two channels in `Close #1, #2`).
-        let serial = parse_vba_date_literal(text.trim())?;
+        let serial = date_in_text(&text)?;
         Some(Token::lit(TokenKind::DateLit, Lit::Date(serial), span))
     }
 
