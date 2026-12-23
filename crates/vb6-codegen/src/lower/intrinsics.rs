@@ -87,15 +87,16 @@ fn lower_project_call(
     if proc.body == u32::MAX || proc.params.iter().any(|p| p.flags.param_array) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    let args = call_arg_list(expr_arena, args_id);
-    // Named arguments are not implemented.
-    if args.len() > proc.params.len()
-        || args.iter().any(|&a| matches!(expr_arena.get(a), ExprNode::NamedArg { .. }))
-    {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
-    // The defaults of another module's parameters cannot be read here.
+    // The defaults and parameter names of another module's procedure cannot be
+    // read here.
     let defaults_readable = matches!(callee, Constant::Procedure(_));
+    let written = written_arguments(
+        proc,
+        &call_arg_list(expr_arena, args_id),
+        defaults_readable,
+        expr_arena,
+    )?;
+    let args: Vec<NodeId> = written.iter().map(|&(_, a)| a).collect();
     let result = ResultKind::of(ctx.module, proc)?;
     // Of a class's own procedures, calls of a `Sub` and of a `Function` or
     // `Property Get` are implemented. A property read is never discarded.
@@ -132,22 +133,28 @@ fn lower_project_call(
         lower_call_owned_string_arg(ctx, proc, callee, &args, expr_arena, out)?;
         return Ok(None);
     }
-    // Build each argument's push bytes (matched to its parameter by position),
-    // then emit them right-to-left — VB6 pushes arguments in reverse order.
+    // Build each argument's push bytes, then emit them right-to-left in the
+    // order of the parameters: VB6 pushes arguments in reverse order. They are
+    // built in the order written, with those not written at all last, which is
+    // the order their temporaries are placed in.
     let mut arg_bytes: u16 = 0;
-    let mut pushes: Vec<Code> = Vec::with_capacity(proc.params.len());
-    for i in 0..proc.params.len() {
-        let supplied = args
-            .get(i)
-            .copied()
-            .filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg));
+    let mut pushes: Vec<Option<Code>> = vec![None; proc.params.len()];
+    let unwritten: Vec<usize> = (0..proc.params.len())
+        .filter(|i| written.iter().all(|(taken, _)| taken != i))
+        .collect();
+    let in_order = written
+        .iter()
+        .map(|&(i, a)| (i, Some(a)))
+        .chain(unwritten.into_iter().map(|i| (i, None)));
+    for (i, arg) in in_order {
+        let supplied = arg.filter(|&a| !matches!(expr_arena.get(a), ExprNode::MissingArg));
         let (buf, size) = match supplied {
             Some(arg) => build_call_arg(ctx, proc, i, arg, force_value, expr_arena)?,
             None if defaults_readable => omitted_argument(ctx, proc, i, expr_arena)?,
             None => return Err(LowerErrorKind::UnsupportedNode),
         };
         arg_bytes += size;
-        pushes.push(buf);
+        pushes[i] = Some(buf);
     }
     // The temporary is taken after whatever the arguments needed.
     let result_temp = match result {
@@ -163,7 +170,7 @@ fn lower_project_call(
     if let Some(temp) = result_temp.filter(|_| own_function) {
         Slot::Frame(temp).emit_address(ctx, out);
     }
-    for buf in pushes.iter().rev() {
+    for buf in pushes.iter().rev().flatten() {
         out.append(buf);
     }
     if let Some(temp) = result_temp.filter(|_| !own_function) {
@@ -188,6 +195,35 @@ fn lower_project_call(
         }
         _ => Ok(result_temp),
     }
+}
+
+/// Each written argument with the parameter it is for, in the order written: by
+/// position, then by name.
+fn written_arguments(
+    proc: &BoundProc,
+    args: &[NodeId],
+    names_readable: bool,
+    expr_arena: &ExprArena,
+) -> Result<Vec<(usize, NodeId)>, LowerErrorKind> {
+    let mut written: Vec<(usize, NodeId)> = Vec::with_capacity(args.len());
+    let mut named = false;
+    for (position, &arg) in args.iter().enumerate() {
+        let (param, value) = match expr_arena.get(arg) {
+            ExprNode::NamedArg { name, value } if names_readable => {
+                named = true;
+                let param = proc.params.iter().position(|p| p.sym_id == *name);
+                (param, *value)
+            }
+            ExprNode::NamedArg { .. } => return Err(LowerErrorKind::UnsupportedNode),
+            _ if named => return Err(LowerErrorKind::UnsupportedNode),
+            _ => ((position < proc.params.len()).then_some(position), arg),
+        };
+        let param = param
+            .filter(|param| written.iter().all(|(taken, _)| taken != param))
+            .ok_or(LowerErrorKind::UnsupportedNode)?;
+        written.push((param, value));
+    }
+    Ok(written)
 }
 
 /// The argument node ids of an `ArgList` node (empty for any other node).

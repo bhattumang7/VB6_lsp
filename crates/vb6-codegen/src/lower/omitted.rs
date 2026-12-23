@@ -27,16 +27,16 @@ pub(super) fn omitted_argument(
     let ty = &param.vba_type;
     if let Some(default) = default_of(ctx, param, expr_arena)? {
         // A default of another type is converted to the parameter's when the
-        // procedure is declared. Only the conversions that leave the call the
-        // same as one that writes the value out are implemented.
+        // procedure is declared; a `Variant` keeps it as written.
         let source = default_type(ctx, default, expr_arena).ok_or(LowerErrorKind::UnsupportedNode)?;
-        let same = *ty == VbaType::Variant
+        let as_written = *ty == VbaType::Variant
             || source == *ty
             || (source == VbaType::Integer && *ty == VbaType::Long);
-        if !same {
-            return Err(LowerErrorKind::UnsupportedType);
+        if as_written {
+            return build_call_arg(ctx, proc, i, default, false, expr_arena);
         }
-        return build_call_arg(ctx, proc, i, default, false, expr_arena);
+        let value = converted_default(default, ty, expr_arena)?;
+        return constant_argument(ctx, &value, ty, param.flags.by_val);
     }
     let by_val = param.flags.by_val;
     let code = match ty {
@@ -59,18 +59,76 @@ pub(super) fn omitted_argument(
         | VbaType::Single
         | VbaType::Double
         | VbaType::Date
-        | VbaType::Currency => {
-            let mut arena = NodeArena::new();
-            let root = typed_constant(&AstLit::Int(0), ty, &mut arena)?;
-            match by_val {
-                true => push_value(&arena, root, Some(ty)),
-                false => store_number_by_ref(ctx, ty, &arena, root)?,
-            }
-        }
+        | VbaType::Currency => return constant_argument(ctx, &AstLit::Int(0), ty, by_val),
         // `Nothing` for an object is not implemented.
         _ => return Err(LowerErrorKind::UnsupportedType),
     };
     Ok((code, if by_val { call_arg_bytes(ty) } else { 4 }))
+}
+
+/// What passes the number `value` to a parameter of type `ty`.
+fn constant_argument(
+    ctx: &LowerCtx,
+    value: &AstLit,
+    ty: &VbaType,
+    by_val: bool,
+) -> Result<(Code, u16), LowerErrorKind> {
+    let mut arena = NodeArena::new();
+    let root = typed_constant(value, ty, &mut arena)?;
+    Ok(match by_val {
+        true => (push_value(&arena, root, Some(ty)), call_arg_bytes(ty)),
+        false => (store_number_by_ref(ctx, ty, &arena, root)?, 4),
+    })
+}
+
+/// The number to convert to `ty` for a default written as a number of another
+/// type. A conversion that would have to round, and one from or to a `String`,
+/// is not implemented.
+fn converted_default(
+    id: NodeId,
+    ty: &VbaType,
+    expr_arena: &ExprArena,
+) -> Result<AstLit, LowerErrorKind> {
+    /// The largest magnitude up to which every whole number is a `Double`.
+    const EXACT: u64 = 1 << 53;
+    let (literal, negated) = match expr_arena.get(id) {
+        ExprNode::Literal { lit } => (lit, false),
+        ExprNode::UnOp { op: UnOpKind::Neg, operand } => match expr_arena.get(*operand) {
+            ExprNode::Literal { lit } => (lit, true),
+            _ => return Err(LowerErrorKind::UnsupportedType),
+        },
+        // The value of a named constant of another type.
+        _ => return Err(LowerErrorKind::UnsupportedType),
+    };
+    let sign = if negated { -1.0 } else { 1.0 };
+    let number = match *literal {
+        AstLit::Int(v) | AstLit::Long(v) => {
+            // Whole numbers have no negative zero.
+            let v = i64::from(v);
+            (if negated { -v } else { v }) as f64
+        }
+        AstLit::Bool(v) => {
+            if v {
+                -1.0
+            } else {
+                0.0
+            }
+        }
+        AstLit::Single(v) => sign * f64::from(v),
+        AstLit::Double(v) | AstLit::Date(v) => sign * v,
+        AstLit::Currency(v) if v.unsigned_abs() < EXACT => sign * v as f64 / 10_000.0,
+        AstLit::Currency(_) | AstLit::Str(_) | AstLit::Empty | AstLit::Null => {
+            return Err(LowerErrorKind::UnsupportedType)
+        }
+    };
+    // The sign of a zero that was negated as a floating-point number is left open.
+    if number == 0.0 && number.is_sign_negative() {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
+    if *ty == VbaType::Single && f64::from(number as f32) != number {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
+    Ok(AstLit::Double(number))
 }
 
 /// The default-value expression the declaration of `param` gives, if any.
