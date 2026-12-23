@@ -3,7 +3,9 @@
 
 pub mod answers;
 
-use vb6_syntax::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, NodeId, ProcKind, UnOpKind};
+use vb6_syntax::frontend::ast::{
+    AstLit, BinOpKind, ExprArena, ExprNode, LabelRef, NodeId, OnErrorKind, ProcKind, ResumeTarget, UnOpKind,
+};
 use vb6_syntax::frontend::declared_names::ModuleNames;
 use vb6_syntax::frontend::parser::ModuleKind;
 use vb6_syntax::frontend::parser::Parser;
@@ -212,7 +214,72 @@ pub fn show(p: &Parsed, id: NodeId) -> String {
         ExprNode::ArgList { args } => list(args),
         ExprNode::Call { func, args } => format!("(call {} [{}])", show(p, *func), show(p, *args)),
         ExprNode::CallStmt { callee, args } => format!("(callstmt {} [{}])", show(p, *callee), show(p, *args)),
+        ExprNode::SetAssign { target, value } => format!("(set {} {})", show(p, *target), show(p, *value)),
+        ExprNode::MemberAccess { base, member, bang, .. } => {
+            format!("({} {} {})", if *bang { "bang" } else { "dot" }, show(p, *base), p.name(*member))
+        }
+        ExprNode::NamedArg { name, value } => format!("(named {} {})", p.name(*name), show(p, *value)),
+        ExprNode::MissingArg => "<missing>".to_string(),
+        ExprNode::AddressOf { operand } => format!("(addressof {})", show(p, *operand)),
+        ExprNode::Block { stmts } => format!("{{{}}}", list(stmts)),
+        ExprNode::If { cond, then_body, else_body } => {
+            let other = else_body.map_or("-".to_string(), |n| show(p, n));
+            format!("(if {} {} {other})", show(p, *cond), show(p, *then_body))
+        }
+        ExprNode::While { cond, body } => format!("(while {} {})", show(p, *cond), show(p, *body)),
+        ExprNode::Do { kind, cond, body } => {
+            format!("(do {kind:?} {} {})", cond.map_or("-".to_string(), |n| show(p, n)), show(p, *body))
+        }
+        ExprNode::For { var, start, end, step, body, next_var } => {
+            let opt = |n: &Option<NodeId>| n.map_or("-".to_string(), |n| show(p, n));
+            let (var, start, end) = (show(p, *var), show(p, *start), show(p, *end));
+            format!("(for {var} {start} {end} {} {} next={})", opt(step), show(p, *body), opt(next_var))
+        }
+        ExprNode::With { obj, body } => format!("(with {} {})", show(p, *obj), show(p, *body)),
+        ExprNode::SelectCase { subject, pre, cases } => {
+            format!("(select {} pre=[{}] {})", show(p, *subject), list(pre), list(cases))
+        }
+        ExprNode::CaseBlock { test, body } => format!("(case {} {})", show(p, *test), show(p, *body)),
+        ExprNode::CaseElse { body } => format!("(caseelse {})", show(p, *body)),
+        ExprNode::EndStmt => "(end)".to_string(),
+        ExprNode::ExitStmt { kind } => format!("(exit {kind:?})"),
+        ExprNode::Label { target } => format!("(label {})", show_label(p, *target)),
+        ExprNode::GoTo { target } => format!("(goto {})", show_label(p, *target)),
+        ExprNode::GoSub { target } => format!("(gosub {})", show_label(p, *target)),
+        ExprNode::JumpTarget { target } => show_label(p, *target),
+        ExprNode::OnGo { is_gosub, expr, labels } => {
+            format!("(on {} {} [{}])", if *is_gosub { "gosub" } else { "goto" }, show(p, *expr), list(labels))
+        }
+        ExprNode::OnError { kind: OnErrorKind::Goto(target) } => format!("(onerror {})", show_label(p, *target)),
+        ExprNode::Resume { target: ResumeTarget::At(target) } => format!("(resume {})", show_label(p, *target)),
+        ExprNode::WithContext => "<with>".to_string(),
+        ExprNode::OptionExplicit => "(OptionExplicit)".to_string(),
+        ExprNode::DefType { type_kw, ranges } => {
+            let ranges: Vec<_> = ranges.iter().map(|(a, b)| (p.name(*a), p.name(*b))).collect();
+            format!("(deftype {type_kw} {ranges:?})")
+        }
+        ExprNode::Attribute { target, name, values } => {
+            format!("(attribute {:?} {} [{}])", target.map(|t| p.name(t)), p.name(*name), list(values))
+        }
+        ExprNode::ProcDecl { kind, name, params, ret_type, body } => {
+            let opt = |n: &Option<NodeId>| n.map_or("-".to_string(), |n| p.show(n));
+            format!("(proc {kind:?} {} params={} ret={} {})", p.name(*name), opt(params), opt(ret_type), show(p, *body))
+        }
+        ExprNode::DimItem { .. }
+        | ExprNode::DeclareDecl { .. }
+        | ExprNode::TypeDecl { .. }
+        | ExprNode::EnumDecl { .. }
+        | ExprNode::EventDecl { .. } => p.show(id),
+        ExprNode::BuiltinType { .. } | ExprNode::UserType { .. } => p.show(id),
         _ => panic!("show: a node kind this helper does not spell out"),
+    }
+}
+
+/// A label as written: `line 10` for a line number, `name Done` for a name.
+fn show_label(p: &Parsed, label: LabelRef) -> String {
+    match label {
+        LabelRef::Line(line) => format!("line {line}"),
+        LabelRef::Name(sym) => format!("name {}", p.name(sym)),
     }
 }
 

@@ -2,7 +2,7 @@
 //! terminator: only `End If` / `End With` / `End Select` / … close a block.
 
 mod common;
-use common::parse;
+use common::{body_shapes, offset_of, parse};
 use vb6_syntax::frontend::ast::ExprNode;
 
 #[test]
@@ -58,14 +58,21 @@ fn bare_end_in_every_block_kind() {
 }
 
 #[test]
-fn bare_end_before_colon_and_single_line_else() {
-    let p = parse("Sub A()\n While x\n End: Wend\n If a Then End Else b = 1\nEnd Sub\n");
-    assert_eq!(p.diags, 0);
-    let body = p.proc_body(0);
-    assert_eq!(body.len(), 2);
-    let ExprNode::While { body: b, .. } = p.node(body[0]) else { panic!() };
-    assert!(matches!(p.node(p.block(*b)[0]), ExprNode::EndStmt));
-    let ExprNode::If { then_body, else_body, .. } = p.node(body[1]) else { panic!() };
-    assert!(matches!(p.node(p.block(*then_body)[0]), ExprNode::EndStmt));
-    assert!(matches!(p.node(p.block(else_body.unwrap())[0]), ExprNode::Assign { .. }));
+fn bare_end_before_a_colon() {
+    let p = parse("Sub A()\n While x\n End: Wend\nEnd Sub\n");
+    assert_eq!(p.found, vec![]);
+    assert_eq!(body_shapes(&p), ["(while x {(end)})"]);
+}
+
+#[test]
+fn an_else_does_not_end_a_bare_end() {
+    let src = "Sub A()\n If a Then End Else q = 1\n q = 2\nEnd Sub\n";
+    let p = parse(src);
+    assert_eq!(p.found, vec![(0x9c6f, offset_of(src, "Else", 0), 4)]);
+    assert_eq!(body_shapes(&p), ["(if a {} -)", "(= q Int(2))"]);
+
+    // A colon between them does.
+    let p = parse("Sub A()\n If a Then End: Else q = 1\nEnd Sub\n");
+    assert_eq!(p.found, vec![]);
+    assert_eq!(body_shapes(&p), ["(if a {(end)} {(= q Int(1))})"]);
 }

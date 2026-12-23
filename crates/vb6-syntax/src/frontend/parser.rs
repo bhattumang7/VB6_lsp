@@ -154,9 +154,11 @@ fn ast_lit_from_token(tok: &Token) -> AstLit {
 /// Line-label value carried by a numeric line label / line target.
 ///
 /// A line number can lex as either `Int` (≤ i16) or `Long`, so both are
-/// accepted; the value is preserved exactly rather than folded to a sentinel.
+/// accepted; the value is preserved exactly rather than folded to a sentinel. A line number has
+/// no sign: `&HFFFF` is line 65535.
 fn line_label_value(lit: &Option<Lit>) -> i32 {
     match lit {
+        Some(Lit::Int(n)) if *n < 0 => *n + 0x1_0000,
         Some(Lit::Int(n)) | Some(Lit::Long(n)) => *n,
         _ => 0,
     }
@@ -238,6 +240,8 @@ pub struct Parser<'src> {
     address_of_ok: bool,
     /// The statements of a single-line `If` are being parsed: a `Rem` comment may follow one.
     in_inline_if: bool,
+    /// The statements being read stand on the line of an `ElseIf`.
+    in_elseif_line: bool,
     /// The statement before an `Attribute` line on the same line is being read: its errors are
     /// kept and the statement is dropped.
     in_attribute_head: bool,
@@ -380,6 +384,9 @@ pub struct Parser<'src> {
     later_group: bool,
     stmt_byval: Option<Span>,
     stmt_named: Option<Span>,
+    /// A group of brackets in the target of the statement has an argument that is named, omitted,
+    /// `ByVal` or an `AddressOf`.
+    stmt_special: bool,
     /// What the member chain being read at the start of a statement is the target of, while a
     /// graphics word after a dot may still end it.
     graphics_chain: Option<ChainStart>,
@@ -634,6 +641,7 @@ impl<'src> Parser<'src> {
             last_item_had_as: false,
             address_of_ok: false,
             in_inline_if: false,
+            in_elseif_line: false,
             in_attribute_head: false,
             inline_else_pending: 0,
             line_scan: false,
@@ -703,6 +711,7 @@ impl<'src> Parser<'src> {
             later_group: false,
             stmt_byval: None,
             stmt_named: None,
+            stmt_special: false,
             graphics_chain: None,
             graphics_stop: None,
             graphics_stmts: std::collections::HashMap::new(),
@@ -1008,34 +1017,65 @@ impl<'src> Parser<'src> {
     /// that keyword starts a statement of its own, unless what follows makes it a name: the
     /// target of an assignment, the object of a member, or a label.
     fn read_statement_word(&mut self) -> bool {
-        let word = {
-            let t = self.peek().clone();
-            if t.kind != TokenKind::Ident || !t.bracketed {
-                return false;
-            }
-            match self.word_of(&t) {
-                Some(kw) if begins_own_statement(kw) => kw,
-                _ => return false,
-            }
-        };
-        if matches!(
-            self.peek2().kind,
-            TokenKind::Kw(Kw::Eq) | TokenKind::Kw(Kw::Dot) | TokenKind::Kw(Kw::Bang) | TokenKind::Kw(Kw::Colon)
-        ) {
-            return false;
-        }
         // A remark word, bracketed or not, makes the rest of the line a comment.
-        if word == Kw::Rem {
+        if self.bracketed_statement_word() == Some(Kw::Rem) {
             while !matches!(self.peek().kind, TokenKind::Eol | TokenKind::Eof) {
                 self.advance();
             }
             return true;
         }
+        self.unbracket_statement_word();
+        false
+    }
+
+    /// The keyword that the bracketed name at the start of a statement is read as, if any.
+    fn bracketed_statement_word(&mut self) -> Option<Kw> {
+        let t = self.peek().clone();
+        if t.kind != TokenKind::Ident || !t.bracketed {
+            return None;
+        }
+        let word = self.word_of(&t).filter(|kw| begins_own_statement(*kw))?;
+        let first_on_line = !self.line_has_content;
+        match self.peek2().kind {
+            TokenKind::Kw(Kw::Eq | Kw::Dot | Kw::Bang | Kw::As) => None,
+            // Only the first word of a line is a label.
+            TokenKind::Kw(Kw::Colon) if first_on_line => None,
+            _ => Some(word),
+        }
+    }
+
+    /// Makes the bracketed name at the start of a statement the bare keyword it is read as, so
+    /// that the words that open, close and divide blocks and procedures are seen in either
+    /// spelling. A remark stays as it is: it is read where statements are.
+    fn unbracket_statement_word(&mut self) {
+        let Some(word) = self.bracketed_statement_word().filter(|word| *word != Kw::Rem) else { return };
         if let Some(tok) = self.peeked.as_mut() {
             tok.kind = TokenKind::Kw(word);
             tok.bracketed = false;
         }
-        false
+    }
+
+    /// `Property` is the same word in brackets after the access words of a declaration and
+    /// after `End`, where `[Sub]` and `[Function]` are plain names.
+    fn unbracket_property_word(&mut self) {
+        let is_access =
+            |k: &TokenKind| matches!(k, TokenKind::Kw(Kw::Public | Kw::Private | Kw::Global | Kw::Friend | Kw::Static));
+        let first = self.peek().kind.clone();
+        let after_end = first == TokenKind::Kw(Kw::End);
+        if !after_end && !is_access(&first) {
+            return;
+        }
+        let second = self.peek2().clone();
+        if !second.bracketed && !(is_access(&first) && is_access(&second.kind)) {
+            return;
+        }
+        let toks = self.line_tokens();
+        let at = if after_end { 1 } else { toks.iter().take(2).take_while(|t| is_access(&t.kind)).count() };
+        let is_property = toks.get(at).is_some_and(|t| t.bracketed && self.word_of(t) == Some(Kw::Property));
+        if let Some(tok) = self.pushback.get_mut(at).filter(|_| is_property) {
+            tok.kind = TokenKind::Kw(Kw::Property);
+            tok.bracketed = false;
+        }
     }
 
     /// The keyword the next token spells, bare or in brackets.
@@ -1473,10 +1513,10 @@ impl<'src> Parser<'src> {
         self.peek().is_stmt_end() || (self.rem_ends_statement() && self.peek().kind == TokenKind::Kw(Kw::Rem))
     }
 
-    /// Whether a `Rem` comment may follow a statement here: inside a single-line `If` or
-    /// after a statement-separating colon.
+    /// Whether a `Rem` comment may follow a statement here: inside a single-line `If` (the line
+    /// of an `ElseIf` is not one) or after a statement-separating colon.
     fn rem_ends_statement(&self) -> bool {
-        self.in_inline_if || self.colon_on_line
+        self.in_inline_if && !self.in_elseif_line || self.colon_on_line
     }
 
     /// As [`Self::end_stmt`] for a statement whose operand list does not stop at `Rem`: the
@@ -1646,6 +1686,7 @@ impl<'src> Parser<'src> {
     /// The current token ends the body of the innermost open block: its own
     /// terminator, the end of the procedure, or the end of the file.
     fn at_block_end(&mut self) -> bool {
+        self.unbracket_statement_word();
         if self.peek().kind == TokenKind::Eof || self.at_procedure_boundary() {
             return true;
         }
@@ -1718,6 +1759,8 @@ impl<'src> Parser<'src> {
     /// The procedure being read ends here: at its closing line, or at a line that begins another
     /// procedure.
     fn at_procedure_boundary(&mut self) -> bool {
+        self.unbracket_statement_word();
+        self.unbracket_property_word();
         self.at_proc_end() || self.at_procedure_header()
     }
 
@@ -1842,6 +1885,8 @@ impl<'src> Parser<'src> {
 
     /// Reads the declaration or statement line at the start of a line of the module into `nodes`.
     fn parse_module_line(&mut self, arena: &mut ExprArena, nodes: &mut Vec<NodeId>) {
+        self.unbracket_statement_word();
+        self.unbracket_property_word();
         // `Else` or a line number in front of an attribute line does not change it.
         if self.at_prefixed_attribute_line() {
             self.advance();
@@ -2080,6 +2125,8 @@ impl<'src> Parser<'src> {
         let was_in_procedure = std::mem::replace(&mut self.in_procedure, true);
         let was_scanning = std::mem::replace(&mut self.line_scan, true);
         loop {
+            self.unbracket_statement_word();
+            self.unbracket_property_word();
             if self.peek().kind == TokenKind::Kw(Kw::End)
                 && matches!(
                     self.peek2().kind,
@@ -2783,12 +2830,8 @@ impl<'src> Parser<'src> {
             self.end_stmt();
             return None;
         }
-        if self.at_statement_end()
-            || matches!(
-                self.peek().kind,
-                TokenKind::Kw(Kw::Colon) | TokenKind::Kw(Kw::Else) | TokenKind::Eof
-            )
-        {
+        // `Else` does not end the statement, not even in a single-line `If`.
+        if self.at_statement_end() || matches!(self.peek().kind, TokenKind::Kw(Kw::Colon) | TokenKind::Eof) {
             self.end_stmt();
             return Some(arena.alloc(ExprNode::EndStmt));
         }
@@ -3344,6 +3387,7 @@ impl<'src> Parser<'src> {
         self.target_at_statement_start = true;
         self.stmt_byval = None;
         self.stmt_named = None;
+        self.stmt_special = false;
         let start = self.current_span();
         self.graphics_chain = Some(ChainStart::Statement);
         self.graphics_stop = None;
@@ -3356,14 +3400,19 @@ impl<'src> Parser<'src> {
     /// an assignment, a graphics method statement, or an implicit call.
     fn finish_ident_stmt(&mut self, arena: &mut ExprArena, lhs: NodeId, start: Span) -> NodeId {
         let graphics_word = self.graphics_stop.take();
-        // Without `Call`, the brackets after the callee hold plain expressions: a `ByVal` or a
-        // named argument there is a syntax error, except that a named argument may stand in
-        // the brackets of something assigned to.
-        let (byval, named) = (self.stmt_byval.take(), self.stmt_named.take());
+        // Without `Call`, brackets that end the callee hold plain expressions: once an argument of
+        // the target is named, omitted, `ByVal` or an `AddressOf`, the target ends in brackets
+        // only when it is assigned to.
+        let special = self.stmt_byval.take().or(self.stmt_named.take());
         let assigned = self.peek().kind == TokenKind::Kw(Kw::Eq);
-        if let Some(span) = byval.or(if assigned { None } else { named }) {
-            self.diagnostics.push(ERR_SYNTAX_ERROR, span);
-            self.skip_line();
+        if self.stmt_special && !assigned && matches!(arena.get(lhs), ExprNode::Call { .. }) {
+            match special {
+                Some(span) => {
+                    self.diagnostics.push(ERR_SYNTAX_ERROR, span);
+                    self.skip_line();
+                }
+                None => self.report_expected_and_skip_line("end of statement"),
+            }
             return lhs;
         }
         // A member chain that ended in a graphics word hands the rest of the line to the reader
@@ -3533,6 +3582,14 @@ impl<'src> Parser<'src> {
     fn call_with_several_arguments(&self, arena: &ExprArena, lhs: NodeId) -> bool {
         let ExprNode::Call { args, .. } = arena.get(lhs) else { return false };
         matches!(arena.get(*args), ExprNode::ArgList { args } if args.len() >= 2)
+    }
+
+    /// True when an argument of the list `args` is named, omitted, `ByVal` or an `AddressOf`.
+    fn has_special_argument(&self, arena: &ExprArena, args: NodeId) -> bool {
+        matches!(arena.get(args), ExprNode::ArgList { args } if args.iter().any(|a| {
+            self.by_val_args.contains(a)
+                || matches!(arena.get(*a), ExprNode::NamedArg { .. } | ExprNode::MissingArg | ExprNode::AddressOf { .. })
+        }))
     }
 
     /// True when `lhs` is a bracketed call that has an `AddressOf` argument.
@@ -3737,9 +3794,14 @@ impl<'src> Parser<'src> {
         // `Shared` directly after `Dim`, `Public`, `Private` or `Global` is skipped; after
         // `Static` or `Const` (and in `ReDim`) it is an error like any reserved word.
         if !is_static && !is_const {
-            self.eat(TokenKind::Kw(Kw::Shared));
+            let after_dim = self.last_consumed == TokenKind::Kw(Kw::Dim);
+            if self.eat(TokenKind::Kw(Kw::Shared)) && !after_dim && self.peek().kind == TokenKind::Kw(Kw::WithEvents) {
+                // After an access word and `Shared` only the name of a variable follows.
+                self.expected_and_skip_line("identifier");
+                return arena.alloc(ExprNode::Block { stmts: Vec::new() });
+            }
         }
-        if is_static && self.in_procedure && self.peek().kind == TokenKind::Kw(Kw::Property) {
+        if is_static && self.in_procedure && self.at_word(Kw::Property) {
             // After `Static` a `Property` starts a property procedure, which a procedure body cannot hold.
             self.error_and_skip_line(ERR_SYNTAX_ERROR);
             return arena.alloc(ExprNode::Block { stmts: Vec::new() });
@@ -4527,6 +4589,7 @@ impl<'src> Parser<'src> {
     /// (separated by `:`) up to the `Else` or the end of the line.
     fn parse_inline_statements(&mut self, arena: &mut ExprArena, part: InlineList) -> Vec<NodeId> {
         let was_inline = std::mem::replace(&mut self.in_inline_if, true);
+        let was_elseif = std::mem::replace(&mut self.in_elseif_line, matches!(part, InlineList::ElseIf { .. }));
         let was_pending = self.inline_else_pending;
         match part {
             InlineList::Then { colon_led: false } => self.inline_else_pending += 1,
@@ -4535,6 +4598,7 @@ impl<'src> Parser<'src> {
         }
         let stmts = self.parse_inline_statement_list(arena, part);
         self.in_inline_if = was_inline;
+        self.in_elseif_line = was_elseif;
         self.inline_else_pending = was_pending;
         stmts
     }
@@ -4609,18 +4673,13 @@ impl<'src> Parser<'src> {
         }
     }
 
-    /// Reports an `Else` or `ElseIf` that follows a colon.
-    fn check_else_first_on_line(&mut self) {
-        if self.after_colon {
-            let span = self.current_span();
-            self.diagnostics.push(ERR_MUST_BE_FIRST_ON_LINE, span);
-        }
-    }
-
     fn parse_else_clause(&mut self, arena: &mut ExprArena) -> Option<NodeId> {
         match self.peek().kind.clone() {
             TokenKind::Kw(Kw::Else) => {
-                self.check_else_first_on_line();
+                if self.after_colon {
+                    let span = self.current_span();
+                    self.diagnostics.push(ERR_MUST_BE_FIRST_ON_LINE, span);
+                }
                 self.advance();
                 // A statement on the `Else` line does not start a line of its own.
                 if !self.peek().is_stmt_end() {
@@ -4639,12 +4698,16 @@ impl<'src> Parser<'src> {
 
     /// An `ElseIf` branch of a block `If`; the rest of the `If` is its else part.
     fn parse_elseif_clause(&mut self, arena: &mut ExprArena) -> NodeId {
-        self.check_else_first_on_line();
+        let after_colon = self.after_colon;
         let elseif_span = self.current_span();
         self.advance();
         let cond = self.parse_expr(arena, 0);
         self.expect(TokenKind::Kw(Kw::Then), ERR_EXPECTED_THEN);
         self.check_condition_size(arena, cond, elseif_span);
+        // Only an `ElseIf` with a statement straight after its `Then` may follow a colon.
+        if after_colon && (self.peek().is_stmt_end() || self.peek().kind == TokenKind::Kw(Kw::Colon)) {
+            self.diagnostics.push(ERR_MUST_BE_FIRST_ON_LINE, elseif_span);
+        }
         if self.peek().kind == TokenKind::Kw(Kw::Rem) {
             let span = self.current_span();
             self.diagnostics.push(ERR_SYNTAX_ERROR, span);
@@ -4704,6 +4767,7 @@ impl<'src> Parser<'src> {
         cases: &mut Vec<NodeId>,
         seen_else: &mut bool,
     ) -> bool {
+        self.unbracket_statement_word();
         match self.peek().kind.clone() {
             TokenKind::Kw(Kw::Case) => {
                 let case_span = self.current_span();
@@ -4910,12 +4974,14 @@ impl<'src> Parser<'src> {
     fn parse_exit_stmt(&mut self, arena: &mut ExprArena) -> NodeId {
         let exit_span = self.current_span();
         self.advance(); // consume Exit
+        // `Property` is the same word in brackets here; the others are not.
+        let property = self.at_word(Kw::Property);
         let kind = match self.peek().kind {
+            _ if property => { self.advance(); ExitKind::Property }
             TokenKind::Kw(Kw::Sub)      => { self.advance(); ExitKind::Sub      }
             TokenKind::Kw(Kw::Function) => { self.advance(); ExitKind::Function }
             TokenKind::Kw(Kw::For)      => { self.advance(); ExitKind::For      }
             TokenKind::Kw(Kw::Do)       => { self.advance(); ExitKind::Do       }
-            TokenKind::Kw(Kw::Property) => { self.advance(); ExitKind::Property }
             _ => {
                 self.push_expected("Do or For or Sub or Function or Property");
                 ExitKind::Sub
@@ -6245,6 +6311,7 @@ impl<'src> Parser<'src> {
         self.set_span(lhs_base, first.span);
         self.stmt_byval = None;
         self.stmt_named = None;
+        self.stmt_special = false;
         self.graphics_chain = Some(ChainStart::Statement);
         self.graphics_stop = None;
         // Apply any postfix operators (.member, (args), etc.)
@@ -6507,7 +6574,9 @@ impl<'src> Parser<'src> {
         let outer_reported = std::mem::replace(&mut self.block_error_reported, false);
         self.labels_defined.clear();
         self.label_refs.clear();
+        let first_node = arena.len();
         let body = self.parse_block_proc(arena);
+        self.settle_label_spellings(arena, first_node);
         self.proc_kind = outer_kind;
         self.block_error_reported = outer_reported;
         self.procedure_seen = true;
@@ -6558,10 +6627,46 @@ impl<'src> Parser<'src> {
 
     /// Records a label of the procedure; a second definition of the same label is reported.
     fn define_label(&mut self, label: LabelRef, span: Span) {
-        if self.labels_defined.contains(&label) {
+        if self.defined_label(label).is_some() {
             self.diagnostics.push(ERR_DUPLICATE_DECLARATION, span);
         }
         self.labels_defined.push(label);
+    }
+
+    /// The definition of the label `label` names, as it is written: the line `10` and the label
+    /// `[10]:` have one name.
+    fn defined_label(&self, label: LabelRef) -> Option<LabelRef> {
+        if self.labels_defined.contains(&label) {
+            return Some(label);
+        }
+        self.labels_defined.iter().copied().find(|defined| match (*defined, label) {
+            (LabelRef::Name(sym), LabelRef::Line(line)) | (LabelRef::Line(line), LabelRef::Name(sym)) => {
+                self.scanner.sym_name(sym) == line.to_string()
+            }
+            _ => false,
+        })
+    }
+
+    /// Makes the jumps among the nodes from `first` on that name a label in the other spelling
+    /// (`GoTo [10]` for the line `10`) carry the label as it is defined.
+    fn settle_label_spellings(&self, arena: &mut ExprArena, first: usize) {
+        let respelled = |target: LabelRef| self.defined_label(target).filter(|defined| *defined != target);
+        if !self.label_refs.iter().any(|(target, _)| respelled(*target).is_some()) {
+            return;
+        }
+        for index in first..arena.len() {
+            let (ExprNode::GoTo { target }
+            | ExprNode::GoSub { target }
+            | ExprNode::JumpTarget { target }
+            | ExprNode::OnError { kind: OnErrorKind::Goto(target) }
+            | ExprNode::Resume { target: ResumeTarget::At(target) }) = arena.get_mut(NodeId(index as u32))
+            else {
+                continue;
+            };
+            if let Some(defined) = respelled(*target) {
+                *target = defined;
+            }
+        }
     }
 
     /// Every label a jump names must be defined in the same procedure. The label met last is
@@ -6569,7 +6674,7 @@ impl<'src> Parser<'src> {
     fn report_undefined_labels(&mut self) {
         let mut undefined: Vec<(LabelRef, Vec<Span>)> = Vec::new();
         for (target, span) in std::mem::take(&mut self.label_refs) {
-            if self.labels_defined.contains(&target) {
+            if self.defined_label(target).is_some() {
                 continue;
             }
             match undefined.iter_mut().find(|(label, _)| *label == target) {
@@ -7194,7 +7299,7 @@ impl<'src> Parser<'src> {
         let reported = self.diagnostics.len();
         loop {
             let Some(after_member) = self.start_block_member(arena) else { continue };
-            if self.peek2().kind != TokenKind::Kw(Kw::As) && self.read_statement_word() {
+            if self.read_statement_word() {
                 continue;
             }
             if !self.parse_type_part(arena, type_span, reported, &mut members, after_member) {
@@ -7685,10 +7790,13 @@ impl<'src> Parser<'src> {
                 if !std::mem::take(&mut self.address_of_ok) {
                     self.report_expected(at.span, "expression");
                 }
-                let name = self.parse_procedure_name(arena);
+                let (name, refused) = self.parse_procedure_name(arena);
                 // The operand is a whole expression that starts with the procedure's name:
                 // `AddressOf Bar + 1` takes the operators that follow.
                 let operand = self.parse_infix(arena, name, 0);
+                if let Some(span) = refused.filter(|_| operand == name) {
+                    self.diagnostics.push(ERR_SYNTAX_ERROR, span);
+                }
                 arena.alloc(ExprNode::AddressOf { operand })
             }
             // Leading `.`/`!` — With-block member reference in expression
@@ -7798,6 +7906,14 @@ impl<'src> Parser<'src> {
         // Only the chain that is the target of the statement can end in a graphics word; what is
         // read inside its brackets is expression text.
         let chain = self.graphics_chain.take();
+        // In the target of a statement no brackets follow others once an argument was named,
+        // omitted, `ByVal` or an `AddressOf`.
+        let one_group = match chain {
+            Some(ChainStart::Statement) => true,
+            Some(ChainStart::Assignment) => matches!(arena.get(base), ExprNode::NameRef { .. }),
+            _ => false,
+        };
+        let mut special_argument = false;
         loop {
             // A `.` or `!` after blanks on the same line starts a With-member
             // argument of the statement, not a member of what precedes it.
@@ -7834,10 +7950,17 @@ impl<'src> Parser<'src> {
                     base = self.parse_member_access(arena, base, true);
                 }
                 TokenKind::Kw(Kw::LParen) => {
+                    let later = matches!(arena.get(base), ExprNode::Call { .. });
+                    if later && special_argument {
+                        let span = self.current_span();
+                        self.report_expected(span, "end of statement");
+                    }
                     self.advance();
-                    self.later_group = matches!(arena.get(base), ExprNode::Call { .. });
+                    self.later_group = later;
                     let args = self.parse_arg_list(arena);
                     self.close_list();
+                    special_argument |= one_group && self.has_special_argument(arena, args);
+                    self.stmt_special |= special_argument && chain == Some(ChainStart::Statement);
                     base = arena.alloc(ExprNode::Call { func: base, args });
                 }
                 _ => break,
@@ -7863,8 +7986,10 @@ impl<'src> Parser<'src> {
         access
     }
 
-    /// The qualified name of a procedure after `AddressOf`: names joined by dots.
-    fn parse_procedure_name(&mut self, arena: &mut ExprArena) -> NodeId {
+    /// The qualified name of a procedure after `AddressOf`: names joined by dots, among which
+    /// brackets and `!` may stand (`AddressOf a(1).Bar`). Also where the last link starts when it
+    /// is one that names no procedure: brackets or a `!`.
+    fn parse_procedure_name(&mut self, arena: &mut ExprArena) -> (NodeId, Option<Span>) {
         // A bracketed name is read as written: it names a procedure declared elsewhere.
         self.bracketed_name_ok = self.peek().bracketed;
         let first = self.expect_decl_name();
@@ -7872,11 +7997,37 @@ impl<'src> Parser<'src> {
         let sym = first.sym.map(|s| s as u32).unwrap_or(0);
         let mut base = arena.alloc(ExprNode::NameRef { sym, suffix: first.type_suffix });
         self.set_span(base, first.span);
-        while self.peek().kind == TokenKind::Kw(Kw::Dot) && !self.blank_before_next() {
-            self.advance();
-            base = self.parse_member_access(arena, base, false);
+        let mut refused = None;
+        loop {
+            let link = self.peek().clone();
+            match link.kind {
+                TokenKind::Kw(Kw::Dot | Kw::Bang) if self.blank_before_next() => break,
+                TokenKind::Kw(Kw::Dot) => {
+                    self.advance();
+                    base = self.parse_member_access(arena, base, false);
+                    refused = None;
+                }
+                TokenKind::Kw(Kw::Bang) => {
+                    self.advance();
+                    if self.blank_before_next() {
+                        let span = self.current_span();
+                        self.diagnostics.push(ERR_SYNTAX_ERROR, span);
+                    }
+                    base = self.parse_member_access(arena, base, true);
+                    refused = Some(link.span);
+                }
+                TokenKind::Kw(Kw::LParen) => {
+                    self.advance();
+                    self.later_group = matches!(arena.get(base), ExprNode::Call { .. });
+                    let args = self.parse_arg_list(arena);
+                    self.close_list();
+                    base = arena.alloc(ExprNode::Call { func: base, args });
+                    refused = Some(link.span);
+                }
+                _ => break,
+            }
         }
-        base
+        (base, refused)
     }
 
     /// Reads the call-site `ByVal` that may come before an argument's value; an `AddressOf`
@@ -7928,7 +8079,8 @@ impl<'src> Parser<'src> {
         if self.at_reserved_word()
             && !(at_start && self.starts_name_statement())
             && self.peek().kind != TokenKind::Kw(Kw::Me)
-            && !self.at_array_call()
+            // `Array(...)` starts a statement but is not what `Let` and `Set` assign to.
+            && (self.graphics_chain == Some(ChainStart::Assignment) || !self.at_array_call())
         {
             return self.reject_reserved_word_target(arena);
         }
@@ -8039,9 +8191,9 @@ impl<'src> Parser<'src> {
     fn parse_arg_list_item(&mut self, arena: &mut ExprArena, later: bool, seen_named: &mut bool) -> Option<NodeId> {
         // Missing argument.
         if self.peek().kind == TokenKind::Kw(Kw::Comma) {
-            if later {
+            if later || *seen_named {
                 let span = self.current_span();
-                self.report_expected(span, "expression");
+                self.report_expected(span, if *seen_named { "named parameter" } else { "expression" });
             }
             return Some(arena.alloc(ExprNode::MissingArg));
         }
@@ -8109,6 +8261,11 @@ impl<'src> Parser<'src> {
     /// One argument of a call statement. `None` when no expression follows.
     fn parse_stmt_arg(&mut self, arena: &mut ExprArena, seen_named: &mut bool) -> Option<NodeId> {
         if self.peek().kind == TokenKind::Kw(Kw::Comma) {
+            if *seen_named {
+                // After a named argument every argument is named.
+                let span = self.current_span();
+                self.report_expected(span, "named parameter");
+            }
             return Some(arena.alloc(ExprNode::MissingArg));
         }
         if let Some(named) = self.try_parse_named_arg(arena) {

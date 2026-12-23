@@ -1,6 +1,6 @@
-//! The brackets after the callee of a call statement written without `Call` hold plain
-//! expressions: `ByVal` and named arguments are syntax errors there (a named argument may
-//! stand in the brackets of something assigned to), and `As` cannot name the first
+//! The brackets that end the callee of a call statement written without `Call` hold plain
+//! expressions: `ByVal` and named arguments are syntax errors there (they may stand in the
+//! brackets of something assigned to, and in brackets before a member), and `As` cannot name the first
 //! argument after a plain name.
 
 mod common;
@@ -21,7 +21,7 @@ fn byval_and_named_arguments_in_the_brackets_of_a_call_statement_are_syntax_erro
         ("o.Foo(a:=1)", "a:="),
         ("o.Foo.Bar(ByVal 2)", "ByVal"),
         ("o.Foo(1).Bar(a:=2)", "a:="),
-        ("x(ByVal 1) = 2", "ByVal"),
+        ("o.Foo(a:=1).Bar(2)", "a:="),
     ] {
         let (src, found) = in_sub(body);
         assert_eq!(found.first().map(|f| (f.0, f.1)), Some((0x9c70, offset_of(&src, at, 0))), "{body}");
@@ -30,7 +30,7 @@ fn byval_and_named_arguments_in_the_brackets_of_a_call_statement_are_syntax_erro
 
 #[test]
 fn the_same_forms_are_fine_after_call_or_in_a_statement_argument_list() {
-    for body in ["Call T(a:=1)", "Call T(ByVal 1)", "T 1, a:=2", "T ByVal 1, a:=ByVal 2", "x(a:=1) = 2", "s = T(a:=1)", "s = T(ByVal 1)"] {
+    for body in ["Call T(a:=1)", "Call T(ByVal 1)", "T 1, a:=2", "T ByVal 1, a:=ByVal 2", "x(a:=1) = 2", "x(ByVal 1) = 2", "s = T(a:=1)", "s = T(ByVal 1)"] {
         let (_, found) = in_sub(body);
         assert_eq!(found, vec![], "{body}");
     }
