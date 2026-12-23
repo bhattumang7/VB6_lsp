@@ -124,6 +124,17 @@ impl Obj {
         self.symbols.len() as u32 - 1
     }
 
+    /// A weak external standing for the symbol `default` unless `search` finds another.
+    pub fn weak(&mut self, name: &str, default: u32, search: u32) -> u32 {
+        let index = self.symbol(name, 0, 0, 105);
+        self.symbols.last_mut().unwrap()[17] = 1;
+        let mut aux = [0; 18];
+        aux[..4].copy_from_slice(&default.to_le_bytes());
+        aux[4..8].copy_from_slice(&search.to_le_bytes());
+        self.symbols.push(aux);
+        index
+    }
+
     pub fn external(&mut self, name: &str, value: u32, section: i16) -> u32 {
         self.symbol(name, value, section, EXTERNAL)
     }

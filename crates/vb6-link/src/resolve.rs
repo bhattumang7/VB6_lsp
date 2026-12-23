@@ -10,6 +10,16 @@ use crate::{LinkError, LinkOptions, Unresolved};
 const IMAGE_BASE: &[u8] = b"___ImageBase";
 const IMPORT_PREFIX: &[u8] = b"__imp_";
 
+/// A name that is still a weak external.
+struct Weak {
+    name: Vec<u8>,
+    /// The name it takes the definition of.
+    default: Vec<u8>,
+    no_library: bool,
+    library: bool,
+    alias: bool,
+}
+
 /// A section of a loaded object.
 pub(crate) type SectionRef = (usize, usize);
 
@@ -30,6 +40,10 @@ pub(crate) struct Program {
     pub(crate) globals: BTreeMap<Vec<u8>, Definition>,
     /// The object that defines each name.
     definers: BTreeMap<Vec<u8>, String>,
+    /// Every name met so far.
+    seen: BTreeSet<Vec<u8>>,
+    /// In the order they were first declared.
+    weak: Vec<Weak>,
     pub(crate) exports: Vec<Vec<u8>>,
     pub(crate) entry: Vec<u8>,
     /// Sections dropped because nothing refers to them.
@@ -52,6 +66,8 @@ impl Program {
             linker_object: None,
             globals: BTreeMap::new(),
             definers: BTreeMap::new(),
+            seen: BTreeSet::new(),
+            weak: Vec::new(),
             exports: Vec::new(),
             entry,
             discarded: BTreeSet::new(),
@@ -65,7 +81,12 @@ impl Program {
             }
         }
         program.command_line_objects = program.objects.len();
+        // Weak externals that no library is searched for can be settled by what was given;
+        // the others only once the libraries have been searched.
+        program.settle_weak(|w| w.no_library);
         program.search(&libraries)?;
+        program.settle_weak(|w| w.alias || w.library);
+        program.settle_weak(|w| w.no_library);
         Ok(program)
     }
 
@@ -94,6 +115,82 @@ impl Program {
         }
     }
 
+    /// Gives the chosen weak externals the definitions of their defaults, the latest declared
+    /// first.
+    fn settle_weak(&mut self, chosen: impl Fn(&Weak) -> bool) {
+        for weak in self.weak.iter().rev().filter(|w| chosen(w)) {
+            let Some(&definition) = self.globals.get(&weak.default) else {
+                continue;
+            };
+            self.globals.insert(weak.name.clone(), definition);
+            if let Some(definer) = self.definers.get(&weak.default) {
+                self.definers.insert(weak.name.clone(), definer.clone());
+            }
+        }
+    }
+
+    /// Records a weak external. The first declaration of a name that nothing referred to
+    /// counts, and a later alias overrides it while the name has no definition.
+    fn declare_weak(
+        &mut self,
+        object: &Object,
+        symbol: &Symbol,
+        new: bool,
+    ) -> Result<(), LinkError> {
+        let fail = || LinkError::Malformed {
+            object: object.name.clone(),
+            reason: "bad weak external",
+        };
+        if self.globals.contains_key(&symbol.name) {
+            return Ok(());
+        }
+        let Some((tag, search)) = symbol.weak else {
+            return Err(fail());
+        };
+        if !new && search != coff::WEAK_ALIAS {
+            return Ok(());
+        }
+        let default = object.symbols.get(tag).and_then(Option::as_ref);
+        let default = default.ok_or_else(fail)?.name.clone();
+        if !(coff::WEAK_NO_LIBRARY..=coff::WEAK_ALIAS).contains(&search) {
+            return Ok(());
+        }
+        self.seen.insert(default.clone());
+        let at = match self.weak.iter().position(|w| w.name == symbol.name) {
+            Some(at) => at,
+            None => {
+                self.weak.push(Weak {
+                    name: symbol.name.clone(),
+                    default: Vec::new(),
+                    no_library: false,
+                    library: false,
+                    alias: false,
+                });
+                self.weak.len() - 1
+            }
+        };
+        let weak = &mut self.weak[at];
+        weak.default = default;
+        weak.no_library |= search == coff::WEAK_NO_LIBRARY;
+        weak.library |= search == coff::WEAK_LIBRARY;
+        weak.alias |= search == coff::WEAK_ALIAS;
+        Ok(())
+    }
+
+    /// An ordinary reference or a definition. A reference cancels all but an alias; a
+    /// definition cancels that too.
+    fn cancel_weak(&mut self, name: &[u8], defines: bool) {
+        self.weak.retain_mut(|w| {
+            if w.name != name {
+                return true;
+            }
+            w.no_library = false;
+            w.library = false;
+            w.alias &= !defines;
+            w.alias
+        });
+    }
+
     /// The names referred to and not defined, in name order.
     fn wanted(&self) -> BTreeSet<Vec<u8>> {
         let references = self.objects.iter().flat_map(|object| {
@@ -113,6 +210,12 @@ impl Program {
             .chain(exports.map(|name| internal_name(name)))
             .chain(Some(self.entry.clone()))
             .filter(|name| !self.globals.contains_key(name))
+            .filter(|name| {
+                !self
+                    .weak
+                    .iter()
+                    .any(|w| (w.no_library || w.alias) && w.name == *name)
+            })
             .collect()
     }
 
@@ -121,7 +224,19 @@ impl Program {
         let index = self.objects.len();
         self.select_comdats(index, &mut object)?;
         for symbol in object.symbols.iter().flatten() {
-            if symbol.class != coff::CLASS_EXTERNAL || symbol.section == coff::UNDEFINED_SECTION {
+            if !is_linked_by_name(symbol) {
+                continue;
+            }
+            let new = self.seen.insert(symbol.name.clone());
+            if symbol.class == coff::CLASS_WEAK_EXTERNAL {
+                self.declare_weak(&object, symbol, new)?;
+                continue;
+            }
+            let defines = symbol.section != coff::UNDEFINED_SECTION;
+            if !new {
+                self.cancel_weak(&symbol.name, defines);
+            }
+            if !defines {
                 continue;
             }
             let definition = if symbol.section == coff::ABSOLUTE_SECTION {
@@ -282,6 +397,7 @@ impl Program {
                 value: 0,
                 section: coff::UNDEFINED_SECTION,
                 class: coff::CLASS_EXTERNAL,
+                weak: None,
             }));
             slots.push((name.clone(), offset));
         }
@@ -317,6 +433,13 @@ impl Program {
         if !self.globals.contains_key(&self.entry) {
             return Err(LinkError::MissingEntry(options.entry.clone()));
         }
+        if self
+            .weak
+            .iter()
+            .any(|w| !self.globals.contains_key(&w.name))
+        {
+            unimplemented!("report a weak external that is left without a definition");
+        }
         let mut unresolved: Vec<Unresolved> = Vec::new();
         let mut seen = BTreeSet::new();
         for (n, object) in self.objects.iter().enumerate() {
@@ -345,7 +468,7 @@ impl Program {
         let symbol = self.objects[object].symbols[symbol]
             .as_ref()
             .ok_or_else(|| fail("missing symbol"))?;
-        if symbol.class == coff::CLASS_EXTERNAL {
+        if is_linked_by_name(symbol) {
             return self
                 .globals
                 .get(&symbol.name)
@@ -440,8 +563,15 @@ impl Program {
     }
 }
 
+fn is_linked_by_name(symbol: &Symbol) -> bool {
+    matches!(
+        symbol.class,
+        coff::CLASS_EXTERNAL | coff::CLASS_WEAK_EXTERNAL
+    )
+}
+
 fn is_reference(symbol: &Symbol) -> bool {
-    symbol.class == coff::CLASS_EXTERNAL && symbol.section == coff::UNDEFINED_SECTION
+    is_linked_by_name(symbol) && symbol.section == coff::UNDEFINED_SECTION
 }
 
 /// The decorated form of a name given without one.

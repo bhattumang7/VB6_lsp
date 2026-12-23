@@ -28,7 +28,12 @@ pub(crate) const REL_REL32: u16 = 0x14;
 
 pub(crate) const CLASS_EXTERNAL: u8 = 2;
 pub(crate) const CLASS_STATIC: u8 = 3;
-const CLASS_WEAK_EXTERNAL: u8 = 105;
+pub(crate) const CLASS_WEAK_EXTERNAL: u8 = 105;
+
+// How a weak external may be resolved.
+pub(crate) const WEAK_NO_LIBRARY: u32 = 1;
+pub(crate) const WEAK_LIBRARY: u32 = 2;
+pub(crate) const WEAK_ALIAS: u32 = 3;
 
 pub(crate) const UNDEFINED_SECTION: i32 = 0;
 pub(crate) const ABSOLUTE_SECTION: i32 = -1;
@@ -88,6 +93,9 @@ pub(crate) struct Symbol {
     /// One based; zero is undefined, -1 absolute.
     pub(crate) section: i32,
     pub(crate) class: u8,
+    /// Of a weak external with its one auxiliary record: the symbol that stands in for it
+    /// and how it is searched for.
+    pub(crate) weak: Option<(usize, u32)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -244,8 +252,14 @@ pub(crate) fn parse(name: &str, data: &[u8]) -> Result<Object, LinkError> {
         if section > 0 && section as usize > section_count {
             return Err(r.fail("bad section number"));
         }
+        let mut weak = None;
         if class == CLASS_WEAK_EXTERNAL {
-            unimplemented!("resolve weak externals");
+            if section != UNDEFINED_SECTION || value != 0 {
+                unimplemented!("a weak external that has a section or a size");
+            }
+            if auxiliaries == 1 {
+                weak = Some((r.u32(at + 18)? as usize, r.u32(at + 22)?));
+            }
         }
         if class == CLASS_EXTERNAL && section == UNDEFINED_SECTION && value != 0 {
             unimplemented!("allocate common symbols");
@@ -280,6 +294,7 @@ pub(crate) fn parse(name: &str, data: &[u8]) -> Result<Object, LinkError> {
             value,
             section,
             class,
+            weak,
         }));
         for _ in 0..auxiliaries {
             object.symbols.push(None);

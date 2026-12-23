@@ -222,10 +222,19 @@ fn common_symbols() {
 }
 
 #[test]
-#[should_panic(expected = "resolve weak externals")]
-fn weak_externals() {
+#[should_panic(expected = "a weak external that has a section or a size")]
+fn weak_externals_with_a_size() {
     let mut a = main_object();
-    a.symbol("_weak", 0, 0, 105);
+    a.symbol("_weak", 4, 0, 105);
+    let _ = link(&options(), &[a.input("a.obj")]);
+}
+
+#[test]
+#[should_panic(expected = "a weak external that is left without a definition")]
+fn weak_externals_left_without_a_definition() {
+    let mut a = main_object();
+    let default = a.undefined("_nowhere");
+    a.weak("_weak", default, 1);
     let _ = link(&options(), &[a.input("a.obj")]);
 }
 

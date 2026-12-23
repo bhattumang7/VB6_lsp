@@ -65,6 +65,7 @@ pub(crate) fn add(program: &mut Program, options: &LinkOptions) -> Result<(), Li
         value: 0,
         section: 1,
         class: coff::CLASS_STATIC,
+        weak: None,
     })];
     let mut relocations = Vec::new();
     let mut put = |data: &mut Vec<u8>, at: usize, value: u32, symbol: usize| {
@@ -90,6 +91,7 @@ pub(crate) fn add(program: &mut Program, options: &LinkOptions) -> Result<(), Li
             value: 0,
             section: coff::UNDEFINED_SECTION,
             class: coff::CLASS_EXTERNAL,
+            weak: None,
         }));
     }
     for (i, &(_, name, ordinal)) in names.iter().enumerate() {
