@@ -8,7 +8,7 @@ use encoding_rs::Encoding;
 use vb6_compile::{is_startup_procedure, ProcedureKind};
 use vb6_formats::vbp::{TypeLibReference, VbpFile, VbpReading};
 use vb6_sema::frontend::ast::{ExprArena, ExprNode, NodeId, NodeSpans, ProcKind};
-use vb6_sema::frontend::parser::Parser;
+use vb6_sema::frontend::parser::{ModuleKind, Parser};
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{bind, BoundModule};
 use vb6_syntax::frontend::cond_compile::{parse_cond_comp_args, CcValue};
@@ -225,7 +225,8 @@ impl Project {
                 let mut context = ScannerContext::new(1, 1, input.lcid);
                 context.intern_keywords();
                 let mut arena = ExprArena::new();
-                let mut parser = Parser::new(&mut context, source.as_bytes());
+                let kind = if class { ModuleKind::Class } else { ModuleKind::Standard };
+                let mut parser = Parser::with_module_kind(&mut context, source.as_bytes(), kind);
                 parser.set_conditional_constants(constants.clone());
                 let top = parser.parse_module(&mut arena);
                 let errors = parser.diagnostics.items().to_vec();

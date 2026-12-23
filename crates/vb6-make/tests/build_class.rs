@@ -4,7 +4,6 @@
 mod build_support;
 
 use build_support::*;
-use vb6_compile::{CompileError, Unsupported as CompileUnsupported};
 use vb6_make::build::{build, BuildError, Unsupported};
 
 const PROJECT: &str = "Type=Exe\r\nClass=Class1; Class1.cls\r\nModule=Module1; Module1.bas\r\n\
@@ -226,11 +225,16 @@ fn a_class_with_a_public_variable_holds_it_in_each_instance() {
 fn a_class_with_a_member_is_refused() {
     let class = format!("{HEADER}{ATTRIBUTES}Public n As String * 4\r\n");
     let error = refused("member", PROJECT, &class);
-    assert!(matches!(
-        error,
-        BuildError::Compile(CompileError::Unsupported(CompileUnsupported::PublicClassVariable { module, name }))
-            if module == "Class1" && name == "n"
-    ));
+    let BuildError::Source { module, errors } = error else {
+        panic!("{error:?}");
+    };
+    assert_eq!(module, "Class1");
+    let messages: Vec<_> = errors.iter().filter_map(|error| error.message()).collect();
+    assert_eq!(
+        messages,
+        ["Constants, fixed-length strings, arrays, user-defined types and Declare statements \
+          not allowed as Public members of object modules"]
+    );
 }
 
 #[test]

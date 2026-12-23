@@ -1,18 +1,21 @@
 //! The variables a public class declares, as its type library lists them.
 
 use vb6_sema::frontend::ast::{ExprNode, NodeId};
-use vb6_sema::sema::{bind, BoundModule};
-use vb6_typelib::write::{Attributes, TypeDesc, VariableDeclaration, Visibility};
+use vb6_sema::sema::{bind, BoundModule, BoundVar, VbaType};
+use vb6_typelib::write::{
+    Attributes, NamedType, TypeDesc, VariableDeclaration, Visibility,
+};
 
 use crate::compile::{CompileError, ModuleSource, Unsupported};
 use crate::public_variable::public_type;
 
-/// The automation type of `Object`, which a public class cannot yet have `Public`.
-const DISPATCH: u16 = 9;
+/// The automation type of a `String`, of a fixed length or not.
+const BSTR: u16 = 8;
 
 /// The module variables of a public class, private ones included, in declaration order.
 /// A variable of a type that is not implemented in a public class is refused, and so is any
-/// variable in a module that has a `DefType` statement.
+/// variable in a module that has a `DefType` statement. Arrays and fixed-length strings can
+/// only be `Private`.
 pub fn class_variable_declarations(
     source: &ModuleSource,
 ) -> Result<Vec<VariableDeclaration>, CompileError> {
@@ -40,12 +43,7 @@ pub(crate) fn declarations(
         .iter()
         .map(|var| {
             let name = source.context.sym_name(var.sym_id as usize).to_owned();
-            let simple = var.array_dims.is_none() && var.fixed_string_len.is_none() && !var.is_new;
-            let automation = public_type(&var.vba_type)
-                .filter(|_| simple)
-                .map(|ty| ty.automation)
-                .filter(|&automation| !(var.is_public && automation == DISPATCH));
-            let Some(automation) = automation else {
+            let Some(ty) = description(var) else {
                 let module = source.name.to_owned();
                 return Err(if var.is_public {
                     Unsupported::PublicClassVariable { module, name }
@@ -57,12 +55,30 @@ pub(crate) fn declarations(
             Ok(VariableDeclaration {
                 name,
                 visibility: if var.is_public { Visibility::Public } else { Visibility::Private },
-                ty: TypeDesc::Simple(automation),
+                ty,
                 with_events: false,
                 attributes: Attributes::default(),
             })
         })
         .collect()
+}
+
+/// `None` for a variable a public class cannot yet declare.
+fn description(var: &BoundVar) -> Option<TypeDesc<NamedType>> {
+    if var.is_new {
+        return None;
+    }
+    let (element, is_array) = match &var.vba_type {
+        VbaType::Array(element) => (element.as_ref(), true),
+        other => (other, false),
+    };
+    let automation = public_type(element)?.automation;
+    let fixed_string = var.fixed_string_len.is_some();
+    if var.is_public && (is_array || fixed_string) {
+        return None;
+    }
+    let element = TypeDesc::Simple(if fixed_string { BSTR } else { automation });
+    Some(if is_array { TypeDesc::SafeArray(Box::new(element)) } else { element })
 }
 
 fn has_def_type(source: &ModuleSource) -> bool {

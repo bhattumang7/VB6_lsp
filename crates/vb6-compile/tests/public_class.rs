@@ -112,7 +112,8 @@ fn a_public_class_may_hold_options() {
 #[test]
 fn the_variables_of_a_public_class_are_compiled_as_those_of_a_private_one() {
     let body = "Public a As Long, b As String\nPrivate c As Object\nDim d As Byte\n\
-                Public e As Variant\n";
+                Public e As Variant\nPublic o As Object\nPrivate f() As Long\n\
+                Private g(3) As Object\nPrivate s As String * 4\nPrivate t(1 To 2) As String * 3\n";
     let private = compiled(&class_text("True", "False", body), true).unwrap();
     let public = compiled(&class_text("True", "True", body), true).unwrap();
     let changed = differences(&private, &public);

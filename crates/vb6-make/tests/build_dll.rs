@@ -9,7 +9,9 @@ use vb6_make::build::{
     build, plain_class_library, BuildError, LibraryClass, LibraryProject, Unsupported,
 };
 use vb6_make::options::Rejection;
-use vb6_typelib::write::{Attributes, Guid, TypeDesc, VariableDeclaration, Visibility};
+use vb6_typelib::write::{
+    Attributes, Guid, ProjectType, TypeDesc, VariableDeclaration, Visibility,
+};
 
 const PROJECT: &str = "Type=OleDll\r\nClass=Class1; Class1.cls\r\nStartup=\"(None)\"\r\n\
      Name=\"Project1\"\r\nCompilationType=-1\r\n";
@@ -222,27 +224,20 @@ fn a_dll_without_a_creatable_public_class_has_no_component() {
     }
 }
 
-#[test]
-fn the_variables_of_a_public_class_are_in_its_library() {
-    let text = class("Class1", "True", "True")
-        + "Public a As Long\r\nPrivate b As Object\r\nPublic c As Variant\r\n";
-    let folder = folder("dll_variables", PROJECT, &[("Class1.cls", &text)]);
-    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
-
-    let variable = |name: &str, visibility, automation| VariableDeclaration {
+fn variable(name: &str, visibility: Visibility, ty: ProjectType) -> VariableDeclaration {
+    VariableDeclaration {
         name: name.to_owned(),
         visibility,
-        ty: TypeDesc::Simple(automation),
+        ty,
         with_events: false,
         attributes: Attributes::default(),
-    };
-    let variables = [
-        variable("a", Visibility::Public, 3),
-        variable("b", Visibility::Private, 9),
-        variable("c", Visibility::Public, 12),
-    ];
+    }
+}
+
+/// The library of the one class with `variables`, with the identifiers a test build gives out.
+fn library_of(variables: &[VariableDeclaration]) -> Vec<u8> {
     let mut made = 0xA1u8;
-    let library = plain_class_library(
+    plain_class_library(
         &LibraryProject {
             name: "Project1",
             library_id: [0x5A; 16],
@@ -255,7 +250,7 @@ fn the_variables_of_a_public_class_are_in_its_library() {
             class_id: [0xA1; 16],
             description: None,
             help_context: 0,
-            variables: &variables,
+            variables,
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -263,33 +258,123 @@ fn the_variables_of_a_public_class_are_in_its_library() {
             Guid([made; 16])
         },
     )
-    .unwrap();
+    .unwrap()
+    .file
+}
+
+#[test]
+fn the_variables_of_a_public_class_are_in_its_library() {
+    let text = class("Class1", "True", "True")
+        + "Public a As Long\r\nPrivate b As Object\r\nPublic c As Variant\r\n";
+    let folder = folder("dll_variables", PROJECT, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+
+    let variables = [
+        variable("a", Visibility::Public, TypeDesc::Simple(3)),
+        variable("b", Visibility::Private, TypeDesc::Simple(9)),
+        variable("c", Visibility::Public, TypeDesc::Simple(12)),
+    ];
+    let library = library_of(&variables);
     let resources = Image::read(&file).resources();
-    let libraries = resources.iter().filter(|(_, _, data)| *data == library.file).count();
+    let libraries = resources.iter().filter(|(_, _, data)| *data == library).count();
     assert_eq!(libraries, 1);
     // Registering the class does not depend on what it declares.
     assert_eq!(occurrences(&file, &registration()), 1);
 }
 
 #[test]
-fn a_public_class_variable_of_another_type_is_refused() {
+fn objects_arrays_and_fixed_length_strings_are_in_the_library_of_a_public_class() {
+    let text = class("Class1", "True", "True")
+        + "Public o As Object\r\nPrivate n() As Long\r\nPrivate s As String * 4\r\n\
+           Private t(2) As String * 3\r\nPrivate v(1 To 2) As Object\r\nPublic k As Long\r\n";
+    let folder = folder("dll_more_variables", PROJECT, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+
+    let array = |element| TypeDesc::SafeArray(Box::new(TypeDesc::Simple(element)));
+    let variables = [
+        variable("o", Visibility::Public, TypeDesc::Simple(9)),
+        variable("n", Visibility::Private, array(3)),
+        variable("s", Visibility::Private, TypeDesc::Simple(8)),
+        variable("t", Visibility::Private, array(8)),
+        variable("v", Visibility::Private, array(9)),
+        variable("k", Visibility::Public, TypeDesc::Simple(3)),
+    ];
+    let library = library_of(&variables);
+    let resources = Image::read(&file).resources();
+    assert_eq!(resources.iter().filter(|(_, _, data)| *data == library).count(), 1);
+    assert_eq!(occurrences(&file, &registration()), 1);
+}
+
+#[test]
+fn a_public_array_or_fixed_length_string_is_a_compile_error() {
     for (test, declaration) in [
-        ("dll_var_object", "Public x As Object"),
         ("dll_var_array", "Public x() As Long"),
+        ("dll_var_bounds", "Public x(3) As Long"),
         ("dll_var_fixed", "Public x As String * 4"),
-        ("dll_var_class", "Public x As Class1"),
     ] {
         let text = class("Class1", "True", "True") + declaration + "\r\n";
-        let error = failure(test, PROJECT, &[("Class1.cls", &text)]);
-        let expected = CompileUnsupported::PublicClassVariable {
-            module: "Class1".to_owned(),
-            name: "x".to_owned(),
-        };
-        assert!(
-            matches!(&error, BuildError::Compile(CompileError::Unsupported(part)) if *part == expected),
-            "{test}: {error:?}"
-        );
+        match failure(test, PROJECT, &[("Class1.cls", &text)]) {
+            BuildError::Source { module, errors } => {
+                assert_eq!(module, "Class1", "{test}");
+                let messages: Vec<_> = errors.iter().filter_map(|error| error.message()).collect();
+                assert_eq!(
+                    messages,
+                    ["Constants, fixed-length strings, arrays, user-defined types and Declare \
+                      statements not allowed as Public members of object modules"],
+                    "{test}"
+                );
+            }
+            other => panic!("{test}: {other:?}"),
+        }
     }
+}
+
+#[test]
+fn a_public_class_variable_of_another_type_is_refused() {
+    let text = class("Class1", "True", "True") + "Public x As Class1\r\n";
+    let error = failure("dll_var_class", PROJECT, &[("Class1.cls", &text)]);
+    let expected = CompileUnsupported::PublicClassVariable {
+        module: "Class1".to_owned(),
+        name: "x".to_owned(),
+    };
+    assert!(
+        matches!(&error, BuildError::Compile(CompileError::Unsupported(part)) if *part == expected),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn a_public_variable_whose_name_would_be_spelled_otherwise_is_refused() {
+    for (test, declarations, name) in [
+        // `B` is a word the language knows, which the name would come out as.
+        ("dll_spelling_word", "Public b As Long\r\n", "B"),
+        ("dll_spelling_second", "Public a As Long\r\nPublic base As Long\r\n", "Base"),
+    ] {
+        let text = class("Class1", "True", "True") + declarations;
+        let found = failure(test, PROJECT, &[("Class1.cls", &text)]);
+        match found {
+            BuildError::Unsupported { part, name: found } => {
+                assert_eq!((part, &*found), (Unsupported::ServerNameSpelling, name), "{test}");
+            }
+            other => panic!("{test}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_public_variable_written_one_way_keeps_that_spelling() {
+    let text = class("Class1", "True", "True")
+        + "' b and BOUNDS\r\nRem b and BOUNDS\r\nPublic B As Long ' b\r\n\
+           Public bounds As Long\r\n";
+    let folder = folder("dll_spelling_kept", PROJECT, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+    let variables = [
+        variable("B", Visibility::Public, TypeDesc::Simple(3)),
+        variable("bounds", Visibility::Public, TypeDesc::Simple(3)),
+    ];
+    let library = library_of(&variables);
+    let resources = Image::read(&file).resources();
+    assert_eq!(resources.iter().filter(|(_, _, data)| *data == library).count(), 1);
 }
 
 #[test]

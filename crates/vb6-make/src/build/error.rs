@@ -66,6 +66,9 @@ pub enum Unsupported {
     ServerLicenseKey,
     /// A resource of the project's resource file where the type library goes.
     ServerTypeLibraryResource,
+    /// A `Public` variable of a class of an ActiveX DLL whose name the program would spell
+    /// otherwise than the source does.
+    ServerNameSpelling,
 }
 
 #[derive(Debug)]

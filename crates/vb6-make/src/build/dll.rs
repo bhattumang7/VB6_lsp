@@ -5,13 +5,16 @@ use std::fs;
 
 use vb6_compile::{class_variable_declarations, CompileError, ModuleSource};
 use vb6_formats::res::{ResourceEntry, ResourceId, ResourceType};
-use vb6_typelib::write::Guid;
+use vb6_typelib::write::{Guid, Visibility};
 
 use super::project::{Module, Project};
 use super::public_items::{class_help, is_creatable_class, is_public_class};
 use super::type_library::{plain_class_library, LibraryClass, LibraryProject, PlainLibrary};
 use super::{BuildError, BuildInput, Unsupported};
 use crate::settings::{leading_number, ProjectSettings};
+
+#[path = "name_spelling.rs"]
+mod name_spelling;
 
 /// What the class adds to an ActiveX DLL.
 pub(super) struct Server {
@@ -124,6 +127,14 @@ pub(super) fn server(
         }
         other => BuildError::Compile(other),
     })?;
+    let text_of_class = input.code_page.decode_without_bom_handling(&source).0;
+    let respelled = variables.iter().find(|variable| {
+        variable.visibility == Visibility::Public
+            && !name_spelling::written_only_as(&text_of_class, &variable.name)
+    });
+    if let Some(variable) = respelled {
+        return refuse(Unsupported::ServerNameSpelling, &variable.name);
+    }
     let library = plain_class_library(
         &LibraryProject {
             name: &project.file.name,

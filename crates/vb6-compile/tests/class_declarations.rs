@@ -28,7 +28,7 @@ fn refused(body: &str) -> Unsupported {
     }
 }
 
-const TYPES: [(&str, u16); 10] = [
+const TYPES: [(&str, u16); 11] = [
     ("Integer", 2),
     ("Long", 3),
     ("Single", 4),
@@ -36,6 +36,7 @@ const TYPES: [(&str, u16); 10] = [
     ("Currency", 6),
     ("Date", 7),
     ("String", 8),
+    ("Object", 9),
     ("Boolean", 11),
     ("Variant", 12),
     ("Byte", 17),
@@ -76,12 +77,13 @@ fn all_variables_are_listed_in_declaration_order() {
 #[test]
 fn a_public_variable_of_another_type_is_refused() {
     for declaration in [
-        "x As Object",
         "x As Class1",
         "x As New Class1",
+        "x As New Collection",
         "x As Colour",
         "x() As Long",
         "x(3) As Long",
+        "x() As Object",
         "x As String * 4",
     ] {
         let (module, name) = ("Class1".to_owned(), "x".to_owned());
@@ -94,8 +96,51 @@ fn a_public_variable_of_another_type_is_refused() {
 }
 
 #[test]
+fn a_private_array_is_listed_as_an_array_of_its_elements() {
+    for (name, automation) in TYPES {
+        let array = VariableDeclaration {
+            ty: TypeDesc::SafeArray(Box::new(TypeDesc::Simple(automation))),
+            ..variable("x", Visibility::Private, automation)
+        };
+        for bounds in ["()", "(3)", "(1 To 2, 3)"] {
+            assert_eq!(
+                declarations(&format!("Private x{bounds} As {name}\n")).unwrap(),
+                std::slice::from_ref(&array),
+                "{name}{bounds}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_private_fixed_length_string_is_listed_as_a_string() {
+    let array = VariableDeclaration {
+        ty: TypeDesc::SafeArray(Box::new(TypeDesc::Simple(8))),
+        ..variable("a", Visibility::Private, 8)
+    };
+    assert_eq!(
+        declarations("Private s As String * 4\nPrivate a(2) As String * 100\nPublic n As Long\n")
+            .unwrap(),
+        [variable("s", Visibility::Private, 8), array, variable("n", Visibility::Public, 3)]
+    );
+    assert_eq!(
+        declarations("Private a() As String * 5\n").unwrap(),
+        [VariableDeclaration {
+            ty: TypeDesc::SafeArray(Box::new(TypeDesc::Simple(8))),
+            ..variable("a", Visibility::Private, 8)
+        }]
+    );
+}
+
+#[test]
 fn a_private_variable_of_another_type_is_refused() {
-    for declaration in ["x As Class1", "x As Colour", "x() As Long", "x As String * 4"] {
+    for declaration in [
+        "x As Class1",
+        "x As New Class1",
+        "x As Colour",
+        "x() As Class1",
+        "x(2) As Colour",
+    ] {
         let (module, name) = ("Class1".to_owned(), "x".to_owned());
         assert_eq!(
             refused(&format!("Private {declaration}\n")),
