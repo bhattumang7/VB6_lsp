@@ -330,6 +330,25 @@ fn an_attribute_that_is_left_out_says_the_same_as_false() {
 }
 
 #[test]
+fn documentation_of_a_private_class_is_not_in_the_program() {
+    let plain = program(CLASS);
+    for attribute in [
+        "Attribute VB_Description = \"About\"\n",
+        "Attribute VB_Description = \"\"\n",
+        "Attribute VB_HelpID = 12\n",
+        "Attribute VB_HelpID = -1\n",
+    ] {
+        let documented = program(&format!("{CLASS}{attribute}"));
+        assert_eq!(plain.section(".text").data, documented.section(".text").data, "{attribute}");
+        assert_eq!(
+            relocations(plain.section(".text")),
+            relocations(documented.section(".text")),
+            "{attribute}"
+        );
+    }
+}
+
+#[test]
 fn a_class_that_is_not_private_is_refused() {
     for (text, attribute) in [
         ("Attribute VB_PredeclaredId = True\n", "VB_PredeclaredId"),
@@ -337,7 +356,9 @@ fn a_class_that_is_not_private_is_refused() {
         ("Attribute VB_GlobalNameSpace = True\n", "VB_GlobalNameSpace"),
         ("Attribute VB_Creatable = \"x\"\n", "VB_Creatable"),
         ("Attribute VB_Exposed = -1\n", "VB_Exposed"),
-        ("Attribute VB_Description = \"d\"\n", "VB_Description"),
+        ("Attribute VB_Description = 1\n", "VB_Description"),
+        ("Attribute VB_HelpID = \"1\"\n", "VB_HelpID"),
+        ("Attribute VB_HelpID = True\n", "VB_HelpID"),
     ] {
         let (module, attribute) = ("Class1".to_owned(), attribute.to_owned());
         assert_eq!(refusal(text), Unsupported::ClassAttribute { module, attribute }, "{text}");

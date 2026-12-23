@@ -1,8 +1,8 @@
 //! A project file on disk to a finished program.
 //!
 //! Projects of standard modules compiled to p-code and started by `Sub Main`
-//! are built, and ActiveX DLLs of one public `MultiUse` class that declares
-//! nothing. Every other part of a project is refused with an error naming it.
+//! are built, and ActiveX DLLs of one public `MultiUse` class without
+//! code. Every other part of a project is refused with an error naming it.
 
 mod binding;
 mod command_line;

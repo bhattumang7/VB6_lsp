@@ -24,6 +24,7 @@ use vb6_sema::sema::{
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::class_attributes::{check_class, ClassAttributes};
+use crate::class_declarations;
 use crate::class_object::{CLASS_STORAGE, CONSTANT_TABLE};
 use crate::public_variable::{
     accessors, description, entries as member_entries, member_places, public_type, ClassTarget,
@@ -93,6 +94,10 @@ pub enum Unsupported {
     /// A `Public` variable of a class module of a type that is not implemented for one, or
     /// that cannot be `Public` there.
     PublicClassVariable { module: String, name: String },
+    /// A private variable of a public class of a type that is not implemented for one.
+    PublicClassPrivateVariable { module: String, name: String },
+    /// A public class that declares variables and has a `DefType` statement.
+    PublicClassDefType { module: String },
     /// A class whose instances would take more than the language allows.
     InstanceTooLarge { module: String },
     /// A class module with an attribute, or a value of one, that its class cannot have.
@@ -592,6 +597,9 @@ fn compile_module(
             ClassFacts::intern(arenas, data, names, &class.identity, place.name, own.data_base);
         (facts, class.attributes)
     });
+    if own.class.is_some_and(|class| class.attributes.public) {
+        class_declarations::declarations(source, bound)?;
+    }
     // A class's variables are in its instances, everything else's in the module's data.
     let (instance, places, size) = match class {
         Some(_) => {

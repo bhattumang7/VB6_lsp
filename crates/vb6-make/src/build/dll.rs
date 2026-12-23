@@ -1,8 +1,9 @@
-//! An ActiveX DLL. One is made of a single public `MultiUse` class that declares nothing:
-//! its type library, and what registering it needs.
+//! An ActiveX DLL. One is made of a single public `MultiUse` class without code: its type
+//! library, and what registering it needs.
 
 use std::fs;
 
+use vb6_compile::{class_variable_declarations, CompileError, ModuleSource};
 use vb6_formats::res::{ResourceEntry, ResourceId, ResourceType};
 use vb6_typelib::write::Guid;
 
@@ -108,6 +109,21 @@ pub(super) fn server(
     let class_id = new_identifier()?;
     let mut failed = false;
     let help = class_help(&class.context, &class.arena, &class.top);
+    let variables = class_variable_declarations(&ModuleSource {
+        name: &class.name,
+        context: &class.context,
+        arena: &class.arena,
+        top: &class.top,
+        spans: &class.spans,
+        visibility: &class.visibility,
+        method_count: class.method_count,
+    })
+    .map_err(|error| match error {
+        CompileError::Binding { module, diagnostics } => {
+            BuildError::Source { module, errors: diagnostics }
+        }
+        other => BuildError::Compile(other),
+    })?;
     let library = plain_class_library(
         &LibraryProject {
             name: &project.file.name,
@@ -121,6 +137,7 @@ pub(super) fn server(
             class_id,
             description: help.description.as_deref(),
             help_context: help.help_context,
+            variables: &variables,
         }],
         input.code_page,
         &mut || {

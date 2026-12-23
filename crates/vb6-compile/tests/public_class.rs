@@ -103,19 +103,25 @@ fn the_last_exposed_attribute_decides() {
 }
 
 #[test]
-fn a_public_class_may_hold_options_but_declares_nothing() {
+fn a_public_class_may_hold_options() {
     let options = "Option Explicit\nOption Base 1\nDefLng A-Z\n";
     assert!(compiled(&class_text("True", "True", options), true).is_ok());
-    let module = "Class1".to_owned();
-    for body in ["Private a As Long\n", "Public a As Long\n", "Dim a\n"] {
-        assert_eq!(
-            refusal(&class_text("True", "True", body), true),
-            Unsupported::ClassMember { module: module.clone() },
-            "{body}"
-        );
-    }
-    // A private class of the same server may declare variables.
-    assert!(compiled(&class_text("True", "False", "Private a As Long\n"), true).is_ok());
+}
+
+/// A public class differs from the private one that declares the same in its descriptor alone.
+#[test]
+fn the_variables_of_a_public_class_are_compiled_as_those_of_a_private_one() {
+    let body = "Public a As Long, b As String\nPrivate c As Object\nDim d As Byte\n\
+                Public e As Variant\n";
+    let private = compiled(&class_text("True", "False", body), true).unwrap();
+    let public = compiled(&class_text("True", "True", body), true).unwrap();
+    let changed = differences(&private, &public);
+    assert_eq!(changed.len(), 1, "{changed:?}");
+    assert_eq!((changed[0].1, changed[0].2), (0x80, 0x88));
+    assert_eq!(
+        relocations(private.section(".text")),
+        relocations(public.section(".text"))
+    );
 }
 
 #[test]
@@ -154,21 +160,15 @@ fn documentation_does_not_change_the_program() {
 }
 
 #[test]
-fn documentation_is_refused_for_a_private_class_and_in_another_form() {
+fn documentation_in_another_form_is_refused() {
     let refused = |text: String, attribute: &str| {
         let (module, attribute) = ("Class1".to_owned(), attribute.to_owned());
         assert_eq!(refusal(&text, true), Unsupported::ClassAttribute { module, attribute });
     };
-    for (body, attribute) in [
-        ("Attribute VB_Description = \"About\"\n", "VB_Description"),
-        ("Attribute VB_HelpID = 1\n", "VB_HelpID"),
-    ] {
-        refused(class_text("True", "False", body), attribute);
-    }
-    // Whether the class is public is what its last attribute says, wherever that stands.
-    let text = "Attribute VB_Description = \"About\"\n".to_owned() + &class_text("True", "True", "");
-    assert!(compiled(&text, true).is_ok());
     refused(class_text("True", "True", "Attribute VB_Description = 1\n"), "VB_Description");
     refused(class_text("True", "True", "Attribute VB_HelpID = \"1\"\n"), "VB_HelpID");
     refused(class_text("True", "True", "Attribute VB_HelpID = True\n"), "VB_HelpID");
+    // The order of the attributes does not matter.
+    let text = "Attribute VB_Description = \"About\"\n".to_owned() + &class_text("True", "True", "");
+    assert!(compiled(&text, true).is_ok());
 }

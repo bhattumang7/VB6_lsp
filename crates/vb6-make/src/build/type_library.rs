@@ -1,14 +1,15 @@
 //! The type library of an ActiveX DLL made of plain `MultiUse` classes, and
 //! the resource that carries it.
 //!
-//! A plain class is public, `MultiUse`, without persistence or data behaviour,
-//! and declares nothing.
+//! A plain class is public, `MultiUse`, without persistence or data behaviour.
+//! Its members are the variables it declares.
 
 use encoding_rs::Encoding;
 use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags};
 use vb6_typelib::write::{
-    build_library, write_msft, BuildError as LibraryError, Class, ClassSettings, DataBinding, Guid,
-    Instancing, InterfaceRecord, ModuleKind, MsftError, Project,
+    build_project_library, write_msft, Class, ClassDeclarations, ClassSettings, CompatibilityInput,
+    CompatibleFile, DataBinding, Guid, ImportedLibraries, Instancing, InterfaceRecord,
+    LibraryReference, ModuleKind, MsftError, Project, ProjectLibraryError, VariableDeclaration,
 };
 
 /// What the project file says of the library.
@@ -33,6 +34,8 @@ pub struct LibraryClass<'a> {
     pub description: Option<&'a str>,
     /// Its `VB_HelpID`, zero when absent.
     pub help_context: u32,
+    /// All its module variables, private ones included, in declaration order.
+    pub variables: &'a [VariableDeclaration],
 }
 
 /// The library file and what each class records of its identifiers.
@@ -47,7 +50,7 @@ pub struct PlainLibrary {
 pub enum PlainLibraryError {
     /// There is no class to publish.
     NoClass,
-    Library(LibraryError),
+    Library(ProjectLibraryError),
     Write(MsftError),
 }
 
@@ -59,16 +62,16 @@ pub fn plain_class_library(
     code_page: &'static Encoding,
     new_guid: &mut dyn FnMut() -> Guid,
 ) -> Result<PlainLibrary, PlainLibraryError> {
+    let declarations: Vec<ClassDeclarations> = classes
+        .iter()
+        .map(|class| ClassDeclarations {
+            variables: class.variables.to_vec(),
+            ..ClassDeclarations::default()
+        })
+        .collect();
     let classes: Vec<Class> = classes
         .iter()
         .map(|class| plain_class(class, new_guid()))
-        .collect();
-    let records = classes
-        .iter()
-        .map(|class| InterfaceRecord {
-            interface_ids: vec![class.interface_id],
-            source_ids: Vec::new(),
-        })
         .collect();
     let project = Project {
         name: project.name.to_owned(),
@@ -82,15 +85,37 @@ pub fn plain_class_library(
         single_position_per_class: false,
         classes,
     };
-    let calls = build_library(&project, new_guid)
-        .map_err(PlainLibraryError::Library)?
-        .ok_or(PlainLibraryError::NoClass)?;
+    let input = CompatibilityInput {
+        project: &project,
+        module_types: &[],
+        imported_interface_name: &|_| unreachable!("a plain class implements nothing"),
+        code_page,
+    };
+    let built = build_project_library(
+        &input,
+        &declarations,
+        CompatibleFile::None,
+        &[],
+        &NoLibraries,
+        new_guid,
+    )
+    .map_err(PlainLibraryError::Library)?;
+    let calls = built.calls.ok_or(PlainLibraryError::NoClass)?;
     let file = write_msft(&calls, code_page).map_err(PlainLibraryError::Write)?;
     Ok(PlainLibrary {
-        project,
-        records,
+        project: built.project,
+        records: built.records,
         file,
     })
+}
+
+/// Only an earlier component names other libraries to load.
+struct NoLibraries;
+
+impl ImportedLibraries for NoLibraries {
+    fn library(&self, _: &LibraryReference) -> Option<Vec<u8>> {
+        unreachable!("there is no earlier component")
+    }
 }
 
 fn plain_class(class: &LibraryClass, interface_id: Guid) -> Class {

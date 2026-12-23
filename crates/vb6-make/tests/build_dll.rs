@@ -9,7 +9,7 @@ use vb6_make::build::{
     build, plain_class_library, BuildError, LibraryClass, LibraryProject, Unsupported,
 };
 use vb6_make::options::Rejection;
-use vb6_typelib::write::Guid;
+use vb6_typelib::write::{Attributes, Guid, TypeDesc, VariableDeclaration, Visibility};
 
 const PROJECT: &str = "Type=OleDll\r\nClass=Class1; Class1.cls\r\nStartup=\"(None)\"\r\n\
      Name=\"Project1\"\r\nCompilationType=-1\r\n";
@@ -105,6 +105,7 @@ fn a_dll_of_one_class_is_built() {
             class_id: [0xA1; 16],
             description: None,
             help_context: 0,
+            variables: &[],
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -164,6 +165,7 @@ fn what_describes_a_dll_is_in_its_library_and_registration() {
             class_id: [0xA1; 16],
             description: Some("The class"),
             help_context: 9,
+            variables: &[],
         }],
         encoding_rs::WINDOWS_1252,
         &mut || {
@@ -215,6 +217,76 @@ fn a_dll_without_a_creatable_public_class_has_no_component() {
         let error = failure(test, PROJECT, &[("Class1.cls", &class("Class1", creatable, exposed))]);
         assert!(
             matches!(error, BuildError::Rejected(Rejection::NoCreatableComponent)),
+            "{test}: {error:?}"
+        );
+    }
+}
+
+#[test]
+fn the_variables_of_a_public_class_are_in_its_library() {
+    let text = class("Class1", "True", "True")
+        + "Public a As Long\r\nPrivate b As Object\r\nPublic c As Variant\r\n";
+    let folder = folder("dll_variables", PROJECT, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+
+    let variable = |name: &str, visibility, automation| VariableDeclaration {
+        name: name.to_owned(),
+        visibility,
+        ty: TypeDesc::Simple(automation),
+        with_events: false,
+        attributes: Attributes::default(),
+    };
+    let variables = [
+        variable("a", Visibility::Public, 3),
+        variable("b", Visibility::Private, 9),
+        variable("c", Visibility::Public, 12),
+    ];
+    let mut made = 0xA1u8;
+    let library = plain_class_library(
+        &LibraryProject {
+            name: "Project1",
+            library_id: [0x5A; 16],
+            description: None,
+            help_file: None,
+            help_context: 0,
+        },
+        &[LibraryClass {
+            name: "Class1",
+            class_id: [0xA1; 16],
+            description: None,
+            help_context: 0,
+            variables: &variables,
+        }],
+        encoding_rs::WINDOWS_1252,
+        &mut || {
+            made += 1;
+            Guid([made; 16])
+        },
+    )
+    .unwrap();
+    let resources = Image::read(&file).resources();
+    let libraries = resources.iter().filter(|(_, _, data)| *data == library.file).count();
+    assert_eq!(libraries, 1);
+    // Registering the class does not depend on what it declares.
+    assert_eq!(occurrences(&file, &registration()), 1);
+}
+
+#[test]
+fn a_public_class_variable_of_another_type_is_refused() {
+    for (test, declaration) in [
+        ("dll_var_object", "Public x As Object"),
+        ("dll_var_array", "Public x() As Long"),
+        ("dll_var_fixed", "Public x As String * 4"),
+        ("dll_var_class", "Public x As Class1"),
+    ] {
+        let text = class("Class1", "True", "True") + declaration + "\r\n";
+        let error = failure(test, PROJECT, &[("Class1.cls", &text)]);
+        let expected = CompileUnsupported::PublicClassVariable {
+            module: "Class1".to_owned(),
+            name: "x".to_owned(),
+        };
+        assert!(
+            matches!(&error, BuildError::Compile(CompileError::Unsupported(part)) if *part == expected),
             "{test}: {error:?}"
         );
     }

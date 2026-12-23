@@ -4,8 +4,9 @@ use vb6_make::build::{
 };
 use vb6_object::{ObjectBuilder, ObjectError};
 use vb6_typelib::write::{
-    write_msft, Class, ClassSettings, DataBinding, Guid, Instancing, InterfaceRecord, Kind,
-    LibraryCall, ModuleKind, Project, TypeCall, TypeRef,
+    build_library, member_signatures, write_msft, Attributes, Class, ClassSettings, DataBinding,
+    Guid, Instancing, InterfaceRecord, Kind, LibraryCall, ModuleKind, Project, TypeCall, TypeDesc,
+    TypeRef, VariableDeclaration, Visibility,
 };
 
 const PROJECT: LibraryProject = LibraryProject {
@@ -27,6 +28,7 @@ fn thing() -> LibraryClass<'static> {
         class_id: [0x22; 16],
         description: None,
         help_context: 0,
+        variables: &[],
     }
 }
 
@@ -76,12 +78,14 @@ fn each_plain_class_is_published_under_its_own_identifiers() {
             class_id: [0x22; 16],
             description: None,
             help_context: 0,
+            variables: &[],
         },
         LibraryClass {
             name: "Other",
             class_id: [0x33; 16],
             description: None,
             help_context: 0,
+            variables: &[],
         },
     ];
     let library = build(&PROJECT, &classes).unwrap();
@@ -274,4 +278,57 @@ fn the_library_is_the_type_library_resource() {
         add_type_library(&mut object, &[5]),
         Err(ObjectError::DuplicateResource)
     ));
+}
+
+#[test]
+fn the_public_variables_of_a_class_are_its_members() {
+    let variable = |name: &str, visibility, automation| VariableDeclaration {
+        name: name.to_owned(),
+        visibility,
+        ty: TypeDesc::Simple(automation),
+        with_events: false,
+        attributes: Attributes::default(),
+    };
+    let variables = [
+        variable("a", Visibility::Public, 3),
+        variable("b", Visibility::Private, 8),
+        variable("c", Visibility::Public, 12),
+        variable("d", Visibility::Public, 2),
+    ];
+    let classes = [LibraryClass {
+        variables: &variables,
+        ..thing()
+    }];
+    let library = build(&PROJECT, &classes).unwrap();
+    let signatures = member_signatures(&variables, &[], &[]).unwrap();
+    let found = &library.project.classes[0];
+    assert_eq!(found.variables, signatures.variables);
+    let places: Vec<_> = found
+        .variables
+        .iter()
+        .map(|v| (v.getter.name.as_str(), v.getter.id, v.getter.vtable_offset))
+        .collect();
+    // Every variable takes a number; a `Variant` also takes a slot to `Set` it.
+    assert_eq!(
+        places,
+        [("a", 0x4003_0000, 0x1C), ("c", 0x4003_0002, 0x24), ("d", 0x4003_0003, 0x30)]
+    );
+    let mut expected = class("Thing", 0x22, 1);
+    expected.variables = signatures.variables;
+    assert_eq!(library.project.classes, [expected]);
+    assert_eq!(
+        library.records,
+        [InterfaceRecord {
+            interface_ids: vec![Guid::from_u128(1)],
+            source_ids: Vec::new(),
+        }]
+    );
+    let mut next = 1u128;
+    let calls = build_library(&library.project, &mut || {
+        next += 1;
+        Guid::from_u128(next)
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(library.file, write_msft(&calls, encoding_rs::WINDOWS_1252).unwrap());
 }

@@ -13,27 +13,24 @@ pub(crate) struct ClassAttributes {
     pub creatable: bool,
     /// The last `VB_Exposed`: the class is public.
     pub public: bool,
-    /// The first attribute that documents the class, which only a public one may have.
-    documentation: Option<&'static str>,
 }
 
 /// Refuses a class module that has an attribute or a declaration that is not implemented for
-/// it. A private class may declare variables. A public one, which only an in-process server
-/// (`in_process`) may hold, declares nothing and may be documented by `VB_Description` and
-/// `VB_HelpID`.
+/// it. A class may declare variables and be documented by `VB_Description` and `VB_HelpID`.
+/// Only an in-process server (`in_process`) may hold a public one. The documentation of a
+/// private class goes nowhere in the program.
 pub(crate) fn check_class(
     source: &ModuleSource,
     in_process: bool,
 ) -> Result<ClassAttributes, CompileError> {
     let module = || source.name.to_owned();
     let mut attributes = ClassAttributes::default();
-    let mut declares = false;
     let mut nodes: Vec<NodeId> = source.top.iter().rev().copied().collect();
     while let Some(node) = nodes.pop() {
         match source.arena.get(node) {
             ExprNode::Block { stmts } => nodes.extend(stmts.iter().rev().copied()),
-            ExprNode::DimItem { is_const: false, with_events: false, .. } => declares = true,
-            ExprNode::OptionExplicit
+            ExprNode::DimItem { is_const: false, with_events: false, .. }
+            | ExprNode::OptionExplicit
             | ExprNode::OptionBase { .. }
             | ExprNode::OptionCompare { .. }
             | ExprNode::DefType { .. } => {}
@@ -45,15 +42,6 @@ pub(crate) fn check_class(
                 }
             }
             _ => return Err(Unsupported::ClassMember { module: module() }.into()),
-        }
-    }
-    if attributes.public && declares {
-        return Err(Unsupported::ClassMember { module: module() }.into());
-    }
-    if !attributes.public {
-        if let Some(attribute) = attributes.documentation {
-            let attribute = attribute.to_owned();
-            return Err(Unsupported::ClassAttribute { module: module(), attribute }.into());
         }
     }
     Ok(attributes)
@@ -75,14 +63,12 @@ fn read_attribute(
     let [value] = values else { return false };
     let documents = match name.as_str() {
         "vb_description" => {
-            let text = matches!(source.arena.get(*value), ExprNode::Literal { lit: AstLit::Str(_) });
-            text.then_some("VB_Description")
+            matches!(source.arena.get(*value), ExprNode::Literal { lit: AstLit::Str(_) })
         }
-        "vb_helpid" => attribute_number(source.arena, *value).map(|_| "VB_HelpID"),
-        _ => None,
+        "vb_helpid" => attribute_number(source.arena, *value).is_some(),
+        _ => false,
     };
-    if let Some(attribute) = documents {
-        attributes.documentation.get_or_insert(attribute);
+    if documents {
         return true;
     }
     let Some(value) = attribute_flag(source.arena, *value) else { return false };
