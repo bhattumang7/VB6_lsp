@@ -1,0 +1,156 @@
+//! An ActiveX DLL. One is made of a single public `MultiUse` class that declares nothing:
+//! its type library, and what registering it needs.
+
+use std::fs;
+
+use vb6_formats::res::{ResourceEntry, ResourceId, ResourceType};
+use vb6_typelib::write::Guid;
+
+use super::project::{Module, Project};
+use super::public_items::{is_creatable_class, is_public_class};
+use super::type_library::{
+    plain_class_library, LibraryClass, LibraryProject, PlainLibrary, PlainLibraryError,
+};
+use super::{BuildError, BuildInput, Unsupported};
+use crate::settings::{leading_number, ProjectSettings};
+
+/// What the class adds to an ActiveX DLL.
+pub(super) struct Server {
+    pub library: PlainLibrary,
+    pub class_name: String,
+    pub class_id: [u8; 16],
+    /// The class's default interface, which the library and the program both name.
+    pub interface_id: [u8; 16],
+    /// The class's position among the project's modules.
+    pub module_index: u16,
+}
+
+/// Whether a class module is one other programs can create.
+pub(super) fn is_creatable_component(module: &Module) -> bool {
+    let Module { context, arena, top, class, .. } = module;
+    *class && is_public_class(context, arena, top) && is_creatable_class(context, arena, top)
+}
+
+fn refuse<T>(part: Unsupported, name: impl Into<String>) -> Result<T, BuildError> {
+    Err(BuildError::Unsupported { part, name: name.into() })
+}
+
+/// Whether a class header has a `MultiUse` line. The header's other lines have been checked
+/// when the module was read.
+pub(super) fn header_says_multi_use(source: &[u8]) -> bool {
+    String::from_utf8_lossy(source)
+        .lines()
+        .map(str::trim)
+        .take_while(|line| !line.eq_ignore_ascii_case("END"))
+        .any(|line| {
+            line.split_once('=')
+                .is_some_and(|(key, _)| key.trim().eq_ignore_ascii_case("MultiUse"))
+        })
+}
+
+/// The one class of the DLL.
+fn server_class(modules: &[Module]) -> Result<&Module, BuildError> {
+    if let Some(module) = modules.iter().find(|module| !module.class) {
+        return refuse(Unsupported::ServerStandardModule, &module.name);
+    }
+    for module in modules {
+        let Module { context, arena, top, name, .. } = module;
+        if !is_public_class(context, arena, top) {
+            return refuse(Unsupported::ServerPrivateClass, name);
+        }
+        if !is_creatable_class(context, arena, top) {
+            return refuse(Unsupported::ServerUncreatableClass, name);
+        }
+    }
+    match modules {
+        [module] => Ok(module),
+        [_, second, ..] => refuse(Unsupported::ServerSeveralClasses, &second.name),
+        // A DLL without a class has nothing to create, which is refused earlier.
+        [] => refuse(Unsupported::ServerUncreatableClass, ""),
+    }
+}
+
+/// Refuses what a DLL is not made with, and builds its type library.
+pub(super) fn server(
+    input: &BuildInput,
+    project: &Project,
+    settings: &ProjectSettings,
+    modules: &[Module],
+    resources: &[ResourceEntry],
+) -> Result<Server, BuildError> {
+    let class = server_class(modules)?;
+    let source = fs::read(&class.path)
+        .map_err(|error| BuildError::Read { path: class.path.clone(), error })?;
+    if !header_says_multi_use(&source) {
+        return refuse(Unsupported::ServerClassInstancing, &class.name);
+    }
+    if class.name.eq_ignore_ascii_case(&project.file.name) {
+        return refuse(Unsupported::ServerClassNamedAsProject, &class.name);
+    }
+    let text = |key: &str| project.text.value(key).filter(|value| !value.is_empty());
+    if settings.server_support_files {
+        return refuse(Unsupported::ServerSupportFiles, "");
+    }
+    if settings.require_license_key {
+        return refuse(Unsupported::ServerLicenseKey, "");
+    }
+    let takes_library_place = |entry: &ResourceEntry| {
+        matches!(&entry.resource_type, ResourceType::Named(name) if name.eq_ignore_ascii_case("TYPELIB"))
+            && entry.name == ResourceId::Id(1)
+            && entry.language_id == 0
+    };
+    if resources.iter().any(takes_library_place) {
+        return refuse(Unsupported::ServerTypeLibraryResource, "");
+    }
+
+    let new_identifier = || (input.new_identifier)().ok_or(BuildError::NoIdentifier);
+    let library_id = input.library_id.ok_or(BuildError::NoIdentifier)?;
+    let class_id = new_identifier()?;
+    let mut failed = false;
+    let library = plain_class_library(
+        &LibraryProject {
+            name: &project.file.name,
+            library_id,
+            description: text("Description"),
+            help_file: text("HelpFile"),
+            help_context: text("HelpContextID").map_or(0, |value| leading_number(value) as u32),
+        },
+        &[LibraryClass { name: &class.name, class_id }],
+        input.code_page,
+        &mut || {
+            Guid((input.new_identifier)().unwrap_or_else(|| {
+                failed = true;
+                [0; 16]
+            }))
+        },
+    );
+    // The identifiers come first: without them there is no library to speak of.
+    if failed {
+        return Err(BuildError::NoIdentifier);
+    }
+    let library = library.map_err(|error| match error {
+        PlainLibraryError::Setting(setting) => BuildError::Unsupported {
+            part: Unsupported::LibrarySetting,
+            name: setting.into(),
+        },
+        other => BuildError::TypeLibrary(other),
+    })?;
+    let [record] = &library.records[..] else {
+        unreachable!("one record for the one class");
+    };
+    let [Guid(interface_id)] = record.interface_ids[..] else {
+        unreachable!("a plain class has one interface");
+    };
+    Ok(Server {
+        class_name: class.name.clone(),
+        class_id,
+        interface_id,
+        // There is one module.
+        module_index: 0,
+        library,
+    })
+}
+
+#[cfg(test)]
+#[path = "tests/dll.rs"]
+mod tests;

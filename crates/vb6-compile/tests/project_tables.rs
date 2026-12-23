@@ -50,6 +50,7 @@ fn entry(arena: ArenaId, number: usize, option: ModuleOption) -> ModuleEntry {
         word_24: 7 + number as u32,
         option,
         class: false,
+        public: false,
     }
 }
 

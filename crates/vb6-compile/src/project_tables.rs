@@ -17,6 +17,8 @@ const OBJECT_MODULE: u32 = 0x2;
 /// The descriptor flag of an option that a class module has from the time it is added to a
 /// project, and a standard module does not.
 const CLASS_OPTION: u32 = 0x10_0000;
+/// The descriptor flag of a public class.
+const PUBLIC_CLASS: u32 = 0x800;
 /// The table's flag word: the option bit and the identifier bit, which is always set.
 const TABLE_OPTION: u16 = 4;
 const TABLE_HAS_ID: u16 = 8;
@@ -64,10 +66,11 @@ impl ModuleOption {
     }
 }
 
-/// The descriptor flags of a class module: one that is private to its project, is not
-/// persistable and takes no part in transactions.
-pub fn class_descriptor_flags(option: ModuleOption) -> u32 {
-    PROJECT_MODULE | OBJECT_MODULE | FULLY_COMPILED | CLASS_OPTION | option.flags()
+/// The descriptor flags of a class module that is not persistable and takes no part in
+/// transactions. `public` is what the class's `VB_Exposed` attribute says.
+pub fn class_descriptor_flags(option: ModuleOption, public: bool) -> u32 {
+    let exposed = if public { PUBLIC_CLASS } else { 0 };
+    PROJECT_MODULE | OBJECT_MODULE | FULLY_COMPILED | CLASS_OPTION | exposed | option.flags()
 }
 
 /// The descriptor flags of a form module. A form does not have the option a class module has
@@ -101,6 +104,8 @@ pub struct ModuleEntry {
     pub option: ModuleOption,
     /// A class module: it has no data storage and lists its methods by name.
     pub class: bool,
+    /// A class module that other programs can see.
+    pub public: bool,
 }
 
 /// The two project records and the text they point at. The records take their places when the
@@ -190,7 +195,7 @@ impl ProjectTables {
                     method_names: entry.class.then(Vec::new),
                     header_24: entry.word_24,
                     flags: if entry.class {
-                        class_descriptor_flags(entry.option)
+                        class_descriptor_flags(entry.option, entry.public)
                     } else {
                         PROJECT_MODULE | FULLY_COMPILED | entry.option.flags()
                     },

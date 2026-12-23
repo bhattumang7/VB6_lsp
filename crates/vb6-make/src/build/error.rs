@@ -9,6 +9,7 @@ use vb6_compile::CompileError;
 use vb6_link::{BindError, LinkError};
 use vb6_syntax::frontend::diagnostics::Diagnostic;
 
+use super::type_library::PlainLibraryError;
 use crate::icon::IconError;
 use crate::options::Rejection;
 use crate::user_resources::ResourceFileError;
@@ -47,6 +48,26 @@ pub enum Unsupported {
     CompatibleComponent,
     /// A `Declare` statement named `Main` for the program to start with.
     DeclaredSubMain,
+    /// A standard module in an ActiveX DLL.
+    ServerStandardModule,
+    /// A class of an ActiveX DLL that is not public.
+    ServerPrivateClass,
+    /// A public class of an ActiveX DLL that other programs cannot create.
+    ServerUncreatableClass,
+    /// More than one class in an ActiveX DLL.
+    ServerSeveralClasses,
+    /// A public class whose header does not say that it is `MultiUse`.
+    ServerClassInstancing,
+    /// A public class with the name of the project.
+    ServerClassNamedAsProject,
+    /// The type library and registration files for server support.
+    ServerSupportFiles,
+    /// An ActiveX DLL that requires a licence key.
+    ServerLicenseKey,
+    /// A resource of the project's resource file where the type library goes.
+    ServerTypeLibraryResource,
+    /// A project setting that goes into the type library.
+    LibrarySetting,
 }
 
 #[derive(Debug)]
@@ -67,6 +88,7 @@ pub enum BuildError {
     Source { module: String, errors: Vec<Diagnostic> },
     Resources(ResourceFileError),
     Icon(IconError),
+    TypeLibrary(PlainLibraryError),
     Compile(CompileError),
     Link(LinkError),
     /// The program was written, but what binding it to its imports gives is
@@ -134,6 +156,7 @@ impl fmt::Display for BuildError {
             BuildError::Source { module, errors } => write!(f, "errors in {module}: {errors:?}"),
             BuildError::Resources(error) => write!(f, "{error:?}"),
             BuildError::Icon(error) => write!(f, "{error:?}"),
+            BuildError::TypeLibrary(error) => write!(f, "cannot make the type library: {error:?}"),
             BuildError::Compile(error) => error.fmt(f),
             BuildError::Link(error) => error.fmt(f),
             BuildError::Bind(error) => error.fmt(f),

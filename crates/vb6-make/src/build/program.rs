@@ -15,14 +15,17 @@ use vb6_formats::vbp::ProjectType;
 use vb6_image::{ProcCode, PROJECT_HEADER_LEN};
 use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags, SectionId};
 
+use super::dll;
 use super::link_program::{link_program, OutputFile};
 use super::project::{Module, Project};
 use super::public_items::is_public_class;
+use super::type_library::add_type_library;
 use super::{BuildError, BuildInput};
 use crate::icon::{icon_resources, IconIds};
 use crate::options::BuildOptions;
 use crate::program::{
-    header_help_file, place_program, registration_data, Names, ProgramError, ProgramInput, Registration, TypeLibrary,
+    header_help_file, place_program, registration_data, registration_data_with_classes,
+    ClassRegistration, Names, ProgramError, ProgramInput, Registration, TypeLibrary,
 };
 use crate::settings::{is_in_process, leading_number, ProjectSettings};
 use crate::user_resources::user_resources;
@@ -103,14 +106,34 @@ pub(super) fn make(
         })
         .transpose()?;
     let description = optional("Description")?;
-    let registration = registration_data(&Registration {
+    let server = match project.file.project_type {
+        ProjectType::OleDll => Some(dll::server(input, project, settings, modules, &resources)?),
+        _ => None,
+    };
+    let registration_input = Registration {
         kind: project.file.project_type,
         project_name: &project_name,
         description: description.as_deref(),
         help_file: help_file.as_deref(),
         library: type_library(input, project.file.project_type),
         code_page,
-    });
+    };
+    let registration = match &server {
+        Some(server) => {
+            let name = encode(&server.class_name)?;
+            let interfaces = [server.interface_id];
+            let class = ClassRegistration::plain_multi_use(
+                &name,
+                None,
+                server.class_id,
+                &interfaces,
+                &[],
+                server.module_index,
+            );
+            registration_data_with_classes(&registration_input, &[class])
+        }
+        None => registration_data(&registration_input),
+    };
     let program = ProgramInput {
         kind: project.file.project_type,
         settings: settings.clone(),
@@ -180,7 +203,11 @@ pub(super) fn make(
         .map(|(module, _)| {
             let identity = ClassIdentity {
                 build_id: new_identifier()?,
-                interface_id: new_identifier()?,
+                // The library of a DLL has named the interface of its class already.
+                interface_id: match &server {
+                    Some(server) => server.interface_id,
+                    None => new_identifier()?,
+                },
             };
             Ok(ClassModule { module, identity })
         })
@@ -191,6 +218,10 @@ pub(super) fn make(
         source,
         &classes,
         |object, root| {
+            // The type library goes ahead of every other resource.
+            if let Some(server) = &server {
+                add_type_library(object, &server.library.file)?;
+            }
             for entry in &resources {
                 add_resource(object, entry, code_page)?;
             }

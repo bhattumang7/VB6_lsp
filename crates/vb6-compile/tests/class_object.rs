@@ -76,7 +76,7 @@ fn the_descriptor_flags_of_a_class_follow_its_compare_option() {
         (ModuleOption::TextCompare, 0x0011_8043),
         (ModuleOption::DatabaseCompare, 0x0011_8103),
     ] {
-        assert_eq!(class_descriptor_flags(option), flags, "{option:?}");
+        assert_eq!(class_descriptor_flags(option, false), flags, "{option:?}");
     }
 }
 

@@ -1,7 +1,8 @@
 //! A project file on disk to a finished program.
 //!
 //! Projects of standard modules compiled to p-code and started by `Sub Main`
-//! are built. Every other part of a project is refused with an error naming it.
+//! are built, and ActiveX DLLs of one public `MultiUse` class that declares
+//! nothing. Every other part of a project is refused with an error naming it.
 
 mod binding;
 mod command_line;
@@ -13,6 +14,7 @@ mod save;
 mod link_program;
 mod public_items;
 mod type_library;
+mod dll;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -20,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use encoding_rs::Encoding;
 use vb6_compile::CompileError;
+use vb6_formats::vbp::ProjectType;
 
 pub use binding::{bind_program, ImportSearch};
 pub use command_line::{
@@ -100,7 +103,8 @@ fn reached_compile(error: &BuildError) -> bool {
         | BuildError::Read { .. }
         | BuildError::ConditionalConstants
         | BuildError::Resources(_)
-        | BuildError::Icon(_) => false,
+        | BuildError::Icon(_)
+        | BuildError::TypeLibrary(_) => false,
         BuildError::MainNameTaken
         | BuildError::InvalidUseOfProperty
         | BuildError::AmbiguousName(_)
@@ -138,7 +142,19 @@ fn make(input: &BuildInput, saved: &mut Option<SavedProject>) -> Result<PathBuf,
         Startup::SubMain | Startup::Form(_) => project::startup(&project.file.name, &modules),
     };
     let has_sub_main = !matches!(lookup, Ok(None));
-    let facts = SourceFacts { has_sub_main, ..SourceFacts::default() };
+    let kind = project.file.project_type;
+    // What a control project offers is its user controls, which are refused above.
+    let has_creatable_component =
+        kind != ProjectType::Control && modules.iter().any(dll::is_creatable_component);
+    let has_public_object = modules
+        .iter()
+        .any(|m| m.class && public_items::is_public_class(&m.context, &m.arena, &m.top));
+    let facts = SourceFacts {
+        has_sub_main,
+        has_creatable_component,
+        has_public_object,
+        ..SourceFacts::default()
+    };
     let mut to_save = to_save.map(|to_save| save::with_modules(to_save, &project, &modules));
     let options = build_options(&project.file, &input.project_path, &settings, &facts, &input.environment)
         .map_err(|error| BuildError::Write { path: input.project_path.clone(), error })?
