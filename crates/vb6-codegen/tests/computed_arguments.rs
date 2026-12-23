@@ -208,18 +208,11 @@ fn a_bracketed_object_is_refused() {
     assert_eq!(compile("Or_ o"), Ok(bytes("04 78 ff 0a 00 00 04 00 14")));
 }
 
-/// An object passed by value is held in a temporary of its own, which is not
-/// implemented: no kind of source is pushed as it stands.
+/// An object variable passed by value is held in a temporary of its own; a
+/// value that is not one is not implemented there.
 #[test]
-fn an_object_passed_by_value_is_refused() {
+fn an_object_passed_by_value_that_is_no_variable_is_refused() {
     for statement in [
-        // A local, a parameter and a module variable declared `As Object`.
-        "Ov o",
-        "Call Ov(o)",
-        "Ov p",
-        "Ov m",
-        "l = F(o)",
-        // Values that are not object variables.
         "Ov Nothing",
         "Ov v",
     ] {

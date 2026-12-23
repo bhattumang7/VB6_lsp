@@ -19,12 +19,15 @@ use super::variant_operators::{
     string_bytes,
 };
 use super::element::{is_array_element, lower_element_reference};
+use super::set::object_variable;
 use super::assign::{class_string_read, emit_class_string_read};
 use super::stmt::{lower_converted, lower_expr_to_bytes};
 
 /// The instruction storing an address in a temporary and pushing the
 /// temporary's address.
 const STORE_ADDRESS_TEMP: usize = 0x2c4;
+/// The frame type context of a temporary holding an object reference.
+const OBJECT_TEMP: usize = 0;
 /// The instruction taking the address of a `Static` local.
 const STATIC_ADDRESS: usize = 0x27c;
 /// The instruction passing the value of a `Static` `Variant` local.
@@ -53,10 +56,8 @@ pub(super) fn build_call_arg(
     let place = !bracketed
         && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
     if param.flags.by_val {
-        // An object passed by value is held in a temporary of its own, which
-        // the statement releases: that is not implemented.
         if matches!(ty, VbaType::Object) {
-            return Err(LowerErrorKind::UnsupportedNode);
+            return Ok((object_by_value(ctx, inner, expr_arena)?, call_arg_bytes(ty)));
         }
         if matches!(ty, VbaType::Variant) {
             // A `Variant` takes `CVar(x)` as it takes `x`.
@@ -96,6 +97,32 @@ pub(super) fn build_call_arg(
         _ => number_by_ref(ctx, inner, ty, expr_arena)?,
     };
     Ok((code, 4))
+}
+
+/// The argument of a `ByVal Object` parameter: the reference an object variable
+/// holds, kept in a temporary of its own, which the statement releases. Any
+/// other source is not implemented.
+fn object_by_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let variable = object_variable(ctx, id, expr_arena)?.ok_or(LowerErrorKind::UnsupportedNode)?;
+    let mut statement = ctx.statement_releases.borrow_mut();
+    let releases = statement.as_mut().ok_or(LowerErrorKind::UnsupportedNode)?;
+    let temp = ctx.take_temp(OBJECT_TEMP, true);
+    let mut code = Code::new();
+    variable.emit_load(ctx, &mut code)?;
+    emit_object_temp_store(temp, &mut code);
+    releases.objects.push(temp);
+    Ok(code)
+}
+
+/// Store the reference on the stack in a temporary, which takes a reference of
+/// its own; the value stays on the stack.
+pub(super) fn emit_object_temp_store(temp: i16, out: &mut Code) {
+    out.extend_from_slice(&[0xfd, 0x9c]);
+    out.extend_from_slice(&temp.to_le_bytes());
 }
 
 /// Whether `id` is an object. In brackets it stands for the value of its

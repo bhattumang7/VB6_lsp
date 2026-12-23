@@ -3,8 +3,9 @@ use vb6_sema::frontend::ast::ProcKind;
 use super::*;
 use super::assign::Slot;
 use super::variant_operators::{is_computed_value, is_plain_value};
+use super::set::object_variable;
 use super::arguments::{
-    build_byval_arg, build_call_arg, byref_place, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
+    build_byval_arg, emit_object_temp_store, build_call_arg, byref_place, is_held_string, is_object, is_own_dynamic_array, is_place, named_by,
 };
 use super::decl::*;
 use super::expr::*;
@@ -595,6 +596,22 @@ fn validate_class_call_args(
             return Err(LowerErrorKind::UnsupportedNode);
         }
     }
+    // An `Object` parameter takes, by value, the reference an object variable
+    // holds, and by reference an `As New` local. In brackets the argument is
+    // the value of its default member.
+    for (&arg, (ty, by_val)) in args.iter().zip(params) {
+        if !matches!(ty, VbaType::Object) {
+            continue;
+        }
+        let implemented = !copy_args
+            && match by_val {
+                true => object_variable(ctx, arg, expr_arena)?.is_some(),
+                false => matches!(plain_object_local(ctx, arg, expr_arena), Some((_, _, true))),
+            };
+        if !implemented {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+    }
     // A `String` parameter takes a string a constant or variable holds; one
     // made or converted for the call is not implemented.
     if args.iter().zip(params).any(|(&arg, (ty, by_val))| {
@@ -638,10 +655,8 @@ fn push_class_arg(
     if let VbaType::Array(_) = arg.ty {
         return push_array_arg(ctx, arg, out);
     }
-    if matches!(arg.ty, VbaType::Object)
-        && push_lazy_object_arg(ctx, expr_arena, arg, releases, out)
-    {
-        return Ok(());
+    if matches!(arg.ty, VbaType::Object) {
+        return push_object_arg(ctx, expr_arena, arg, releases, out);
     }
     let coerce = conversion_tag(arg.ty);
     out.extend(emit_coerced_expr_bytes(ctx, arg.node, coerce, None, expr_arena)?);
@@ -705,15 +720,34 @@ fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Code) -> Result<(), 
     Ok(())
 }
 
-/// An `Object`-typed parameter whose argument is a specific-class-typed
-/// `As New` local (`Dim y As New Class1`, passed where the parameter itself is
-/// declared plain `Object`) reads via the same lazy-fetch sequence as
-/// `Set o = otherObjLocal`: `04 <src>` (LdAddr) then
-/// `56 <create-idx>` (construct-if-null, already-owned push) — not the
-/// generic `lower_expr_coerced` pipeline, which has no notion of coercing a
-/// `UserDefined`-typed variable into an `Object`-tagged node and would error
-/// `UnsupportedType`. Returns whether the argument was of that shape (and so
-/// has been fully pushed).
+/// The argument of an `Object` parameter. Passed by value, the reference is
+/// kept in a temporary that is released after the call.
+fn push_object_arg(
+    ctx: &LowerCtx,
+    expr_arena: &ExprArena,
+    arg: &ClassArg,
+    releases: &mut ClassArgReleases,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    if !arg.by_val {
+        return match push_lazy_object_arg(ctx, expr_arena, arg, releases, out) {
+            true => Ok(()),
+            false => Err(LowerErrorKind::UnsupportedNode),
+        };
+    }
+    let variable =
+        object_variable(ctx, arg.node, expr_arena)?.ok_or(LowerErrorKind::UnsupportedNode)?;
+    let temp = arg.temp.expect("Object args always need staging");
+    variable.emit_load(ctx, out)?;
+    emit_object_temp_store(temp, out);
+    releases.objects.push(temp);
+    Ok(())
+}
+
+/// A `ByRef Object` parameter whose argument is a specific-class-typed
+/// `As New` local (`Dim y As New Class1`) reads it as `Set o = y` does: `04 <src>`
+/// (its address) then `56 <create-idx>` (construct if `Nothing`). Returns whether
+/// the argument was of that shape (and so has been fully pushed).
 fn push_lazy_object_arg(
     ctx: &LowerCtx,
     expr_arena: &ExprArena,
@@ -729,26 +763,15 @@ fn push_lazy_object_arg(
     out.push(0x56);
     out.push_constant(Constant::ClassDescriptor(src_class));
     let temp_off = arg.temp.expect("Object args always need staging");
-    if arg.by_val {
-        // The loaded value feeds the same `fd 9c` staging store as any other
-        // ByVal Object argument — only the value computation differs, not the
-        // consumer. Released afterward (`0x1a`, tracked in `objects`).
-        out.extend_from_slice(&[0xfd, 0x9c]);
-        out.extend_from_slice(&temp_off.to_le_bytes());
-        releases.objects.push(temp_off);
-    } else {
-        // ByRef is a different shape: the lazy-fetched value is move-stored
-        // (`fc f8`, which adds a reference — the same store as for `Set o = otherObjLocal`) into
-        // the temp, and the temp's address (not a staged value) is what is pushed as
-        // the argument. The callee can reassign through a ByRef parameter, so the
-        // temp's final value is written back into the source local after the call
-        // (`byref_writebacks`, emitted post-call) rather than simply released.
-        out.extend_from_slice(&[0xfc, 0xf8]);
-        out.extend_from_slice(&temp_off.to_le_bytes());
-        out.push(0x04);
-        out.extend_from_slice(&temp_off.to_le_bytes());
-        releases.byref_writebacks.push((temp_off, src_class, src_off));
-    }
+    // The fetched value is stored (`fc f8`, which adds a reference) into the
+    // temp, and the temp's address is the argument. The callee can reassign
+    // through a `ByRef` parameter, so the temp's final value is written back into
+    // the source local after the call rather than simply released.
+    out.extend_from_slice(&[0xfc, 0xf8]);
+    out.extend_from_slice(&temp_off.to_le_bytes());
+    out.push(0x04);
+    out.extend_from_slice(&temp_off.to_le_bytes());
+    releases.byref_writebacks.push((temp_off, src_class, src_off));
     true
 }
 
@@ -760,13 +783,6 @@ fn emit_arg_stage_store(
 ) {
     let temp_off = arg.temp.expect("needs_staging implies a temporary");
     match arg.ty {
-        // No release afterward: unlike the `As New`-class-typed-source
-        // lazy-fetch shape, a plain `Object`-typed variable's staged value
-        // needs no post-call cleanup.
-        VbaType::Object => {
-            out.extend_from_slice(&[0xfd, 0x9c]);
-            out.extend_from_slice(&temp_off.to_le_bytes());
-        }
         // A staged String argument is copied into the temp the way a Property Let
         // stages a String (`lower_class_field_store`'s `is_string` branch): the value
         // is copy-stored (`0x43`, taking ownership of the BSTR) and the temp's own

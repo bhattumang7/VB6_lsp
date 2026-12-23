@@ -1025,7 +1025,7 @@ impl<'m> LowerCtx<'m> {
     pub(super) fn owned_in(&self, releases: &variant_operators::Releases) -> usize {
         let temps = self.temps.borrow();
         let variants = releases.variants.iter().filter(|&&t| !temps.is_plain_variant(t));
-        releases.strings.len() + variants.count()
+        releases.strings.len() + releases.objects.len() + variants.count()
     }
 
     /// How many temporaries the current statement has listed for release.

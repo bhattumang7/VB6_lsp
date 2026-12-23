@@ -500,15 +500,17 @@ fn strings_assigned_to_a_property_are_released_as_arguments_are() {
     );
 }
 
-/// An object passed by value is held in a temporary the statement releases, which is not
-/// lowered yet.
+/// An object passed by value is held in a temporary the statement releases.
 #[test]
-fn a_set_of_an_object_passed_by_value_is_refused() {
+fn a_set_of_an_object_passed_by_value_holds_it_in_a_temporary() {
     let set = "Property Set P(ByVal v As Object)\nEnd Property\n";
     let both = format!("Property Let P(ByVal v As Variant)\nEnd Property\n{set}");
-    for accessors in [set.to_string(), both] {
+    for (accessors, code) in [
+        (set.to_string(), "6c 78 ff fd 9c 74 ff 10 20 00 00 00 1a 74 ff 13"),
+        (both, "6c 78 ff fd 9c 74 ff 10 24 00 00 00 1a 74 ff 13"),
+    ] {
         let source = format!("Sub S()\nDim o As Object\nSet P = o\nEnd Sub\n{accessors}");
-        assert_eq!(refused(&source), LowerErrorKind::UnsupportedNode, "{accessors}");
+        assert_eq!(codes(&source)[0], bytes(code), "{accessors}");
     }
 }
 

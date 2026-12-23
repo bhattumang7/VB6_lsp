@@ -70,7 +70,7 @@ fn integer_value_is_loaded_by_its_size() {
 fn object_value_is_staged() {
     assert_eq!(
         call_with(VbaType::Object, "Object"),
-        bytes("6c 74 ff fd 9c 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 14")
+        bytes("6c 74 ff fd 9c 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 1a 70 ff 14")
     );
 }
 
@@ -184,5 +184,38 @@ fn a_made_or_converted_string_of_a_method_call_is_refused() {
                 "{by_val} {type_name} {call}"
             );
         }
+    }
+}
+
+/// The temporary of an object passed `ByVal` is released after the call, or
+/// after the store of a function's result.
+#[test]
+fn an_object_variable_of_any_class_is_held_and_released() {
+    let object = (VbaType::Object, true);
+    assert_eq!(
+        lower_method_call(object.clone(), "Class1", None, "c.M v"),
+        Ok(bytes("6c 74 ff fd 9c 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 1a 70 ff 14"))
+    );
+    assert_eq!(
+        lower_method_call(object.clone(), "Object", None, "c.M c"),
+        Ok(bytes("04 78 ff 56 00 00 fd 9c 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 1a 70 ff 14"))
+    );
+    assert_eq!(
+        lower_method_call(object, "Object", Some(VbaType::Long), "Dim n As Long\nn = c.M(v)"),
+        Ok(bytes(
+            "04 68 ff 6c 74 ff fd 9c 6c ff 04 78 ff 24 00 00 0d 1c 00 01 00 6c 68 ff 71 70 ff \
+             1a 6c ff 14"
+        ))
+    );
+}
+
+#[test]
+fn an_object_passed_to_a_method_any_other_way_is_refused() {
+    for (by_val, call) in [(true, "c.M Nothing"), (true, "c.M (v)"), (false, "c.M v")] {
+        assert_eq!(
+            lower_method_call((VbaType::Object, by_val), "Object", None, call),
+            Err(LowerErrorKind::UnsupportedNode),
+            "{call}, ByVal {by_val}"
+        );
     }
 }

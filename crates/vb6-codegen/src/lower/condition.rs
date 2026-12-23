@@ -173,7 +173,7 @@ pub(super) fn releasing_after_move(
     let moved = lowered?;
     // Where something else is released too, the order of the releases is not
     // implemented.
-    let count = temps.strings.len() + temps.variants.len();
+    let count = temps.strings.len() + temps.objects.len() + temps.variants.len();
     if count != 0 && ctx.owned_temps_taken() - owned_before != ctx.owned_in(&temps) + moved {
         return Err(LowerErrorKind::UnsupportedNode);
     }
@@ -297,6 +297,7 @@ pub(super) fn release(ctx: &LowerCtx, temps: Vec<i16>) {
 pub(super) fn release_all(ctx: &LowerCtx, temps: Releases) {
     if let Some(releases) = ctx.statement_releases.borrow_mut().as_mut() {
         releases.strings.extend(temps.strings);
+        releases.objects.extend(temps.objects);
         releases.variants.extend(temps.variants);
         releases.locks.extend(temps.locks);
     }

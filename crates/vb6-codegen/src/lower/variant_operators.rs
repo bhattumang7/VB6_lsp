@@ -18,7 +18,9 @@ use super::decl::alloc_concat_temp;
 use super::stmt::lower_expr_to_bytes;
 use super::stmt::{lower_converted, lower_expr_to_bytes_coerced};
 use super::decl::emit_variant_temp_free;
-use super::intrinsics::{emit_runtime_string_call, emit_temp_release_list, lower_call};
+use super::intrinsics::{
+    emit_object_temp_release_list, emit_runtime_string_call, emit_temp_release_list, lower_call,
+};
 use super::result::ResultKind;
 use super::condition::{release_all, releasing_after_move};
 use super::element::{
@@ -368,6 +370,8 @@ pub(super) fn assign_number_to_variant(
 #[derive(Default)]
 pub(super) struct Releases {
     pub(super) strings: Vec<i16>,
+    /// The object references, released after the strings.
+    pub(super) objects: Vec<i16>,
     pub(super) variants: Vec<i16>,
     /// The array locks to undo, after everything else.
     pub(super) locks: Vec<i16>,
@@ -376,6 +380,7 @@ pub(super) struct Releases {
 impl Releases {
     pub(super) fn emit(&self, out: &mut Code) {
         emit_temp_release_list(&self.strings, out);
+        emit_object_temp_release_list(&self.objects, out);
         if !self.variants.is_empty() {
             emit_variant_temp_free(out, &self.variants);
         }
