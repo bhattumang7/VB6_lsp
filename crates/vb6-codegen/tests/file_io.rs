@@ -185,17 +185,16 @@ fn print_concatenations_keep_temporaries_in_source_order() {
 }
 
 macro_rules! not_implemented {
-    ($name:ident, $message:literal, $statements:literal) => {
+    ($name:ident, $kind:ident, $statements:literal) => {
         #[test]
-        #[should_panic(expected = $message)]
         fn $name() {
-            let _ = body($statements);
+            assert_eq!(body($statements), Err(LowerErrorKind::$kind));
         }
     };
 }
 
-not_implemented!(print_object, "default member", "Dim o As Object\nPrint #1, o");
-not_implemented!(print_fixed_length_string, "fixed-length string into a temporary", "Dim s As String * 4\nPrint #1, s");
+not_implemented!(print_object, UnsupportedType, "Dim o As Object\nPrint #1, o");
+not_implemented!(print_fixed_length_string, UnsupportedType, "Dim s As String * 4\nPrint #1, s");
 
 #[test]
 fn print_of_two_constant_strings_joins_them_at_run_time() {
@@ -229,10 +228,10 @@ fn input_addresses_of_each_storage() {
     check("Static t As Long\nInput #1, t", "5f 08 00 04 00 06 00 00 f4 01 ff 10 00 00 0c 00 14");
 }
 
-not_implemented!(input_object, "default member", "Dim o As Object\nInput #1, o");
-not_implemented!(input_array_element, "array element", "Dim a(3) As Long\nInput #1, a(1)");
-not_implemented!(input_fixed_length, "Input into a fixed-length string", "Dim s As String * 4\nInput #1, s");
-not_implemented!(line_input_fixed_length, "Line Input into a fixed-length string", "Dim s As String * 4\nLine Input #1, s");
+not_implemented!(input_object, UnsupportedType, "Dim o As Object\nInput #1, o");
+not_implemented!(input_array_element, UnsupportedNode, "Dim a(3) As Long\nInput #1, a(1)");
+not_implemented!(input_fixed_length, UnsupportedType, "Dim s As String * 4\nInput #1, s");
+not_implemented!(line_input_fixed_length, UnsupportedType, "Dim s As String * 4\nLine Input #1, s");
 
 #[test]
 fn line_input_into_a_string_or_variant() {
@@ -279,9 +278,9 @@ fn objects_cannot_be_read_or_written() {
     rejects("Dim o As Object\nPut #1, , o", LowerErrorKind::UnsupportedType);
 }
 
-not_implemented!(put_literal, "temporary copy of an expression", "Put #1, , 5");
-not_implemented!(put_parenthesised, "temporary copy of an expression", "Dim n As Long\nPut #1, , (n)");
-not_implemented!(get_array, "whole array", "Dim a(3) As Long\nGet #1, , a");
+not_implemented!(put_literal, UnsupportedNode, "Put #1, , 5");
+not_implemented!(put_parenthesised, UnsupportedNode, "Dim n As Long\nPut #1, , (n)");
+not_implemented!(get_array, UnsupportedNode, "Dim a(3) As Long\nGet #1, , a");
 
 // ── Seek / Lock / Unlock / Width / Name ──────────────────────────────────────
 
@@ -301,7 +300,7 @@ fn lock_and_unlock_ranges() {
     check("Unlock #1, To 9", "f4 01 f5 01 00 00 00 f5 09 00 00 00 fe 5e 03 00 14");
 }
 
-not_implemented!(width, "Width #", "Width #1, 80");
+not_implemented!(width, UnsupportedNode, "Width #1, 80");
 
 #[test]
 fn name_moves_a_file() {
@@ -347,12 +346,20 @@ fn an_item_list_statement_rejects_a_whole_array() {
     rejects("Dim a(3) As Long\nPrint #1, a", LowerErrorKind::UnsupportedType);
 }
 
-not_implemented!(number_from_a_constant_copy, "constant copy", "Const c = 1\nDim n As Long\nGet 1, , c");
+not_implemented!(number_from_a_constant_copy, UnsupportedNode, "Const c = 1\nDim n As Long\nGet 1, , c");
 
 #[test]
-#[should_panic(expected = "Get/Put of a record")]
 fn get_record() {
-    let _ = compile("Type Point\n x As Long\nEnd Type\nSub S()\nDim p As Point\nGet 1, , p\nEnd Sub\n");
+    let source = "Type Point\n x As Long\nEnd Type\nSub S()\nDim p As Point\nGet 1, , p\nEnd Sub\n";
+    assert_eq!(compile(source), Err(LowerErrorKind::UnsupportedType));
+}
+
+#[test]
+fn record_field_operands_are_refused() {
+    for statement in ["Get #1, , p.x", "Put #1, , p.x", "Input #1, p.x", "Line Input #1, p.t"] {
+        let source = format!("Type Point\n x As Long\n t As String\nEnd Type\nSub S()\nDim p As Point\n{statement}\nEnd Sub\n");
+        assert_eq!(compile(&source), Err(LowerErrorKind::UnsupportedNode), "{statement}");
+    }
 }
 
 // ── Operands made by calls ───────────────────────────────────────────────────

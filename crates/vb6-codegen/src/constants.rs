@@ -63,14 +63,17 @@ impl ConstantTable {
         let index = match self.entries.iter().position(|known| *known == constant) {
             Some(index) => index,
             None => {
-                if self.entries.len() == LIMIT {
-                    unimplemented!("a constant table of more than 0x8000 entries");
-                }
                 self.entries.push(constant);
                 self.entries.len() - 1
             }
         };
         index as u16
+    }
+
+    /// Whether there are more entries than the table can hold. The numbers
+    /// written are then not to be used.
+    pub(crate) fn overflowed(&self) -> bool {
+        self.entries.len() > LIMIT
     }
 
     /// Number the operands of one finished procedure, in code order, and write

@@ -6,7 +6,7 @@ use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
 use super::assign::{
-    class_string_read, emit_class_string_read, join_leaves, join_parts,
+    class_string_read, emit_class_string_read, join_parts,
     string_call, variable_slot,
 };
 use super::condition::{
@@ -45,7 +45,8 @@ pub(super) fn lower_file_io(
         FileIoKind::Seek => lower_seek(ctx, numbered()?, args, expr_arena, out),
         FileIoKind::Lock => lower_lock(ctx, false, numbered()?, args, expr_arena, out),
         FileIoKind::Unlock => lower_lock(ctx, true, numbered()?, args, expr_arena, out),
-        FileIoKind::Width => unimplemented!("Width #: call the runtime library's Width procedure with the channel and width"),
+        // `Width #` calls a procedure of the runtime library, which is not implemented.
+        FileIoKind::Width => Err(LowerErrorKind::UnsupportedNode),
     }
 }
 
@@ -146,8 +147,10 @@ fn text_operand(
     arena: &mut NodeArena,
 ) -> Result<StringOperand, LowerErrorKind> {
     let node = unwrap_parens(node, expr_arena);
+    // A fixed-length string is copied into a temporary first, which is not
+    // implemented.
     if fixed_length(ctx, node).is_some() {
-        unimplemented!("copy a fixed-length string into a temporary for a file statement");
+        return Err(LowerErrorKind::UnsupportedType);
     }
     string_argument(ctx, node, expr_arena, arena)
 }
@@ -183,22 +186,22 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
     // Only a plain name is supported: an array element or a member needs its own
     // address computation, and any other expression a temporary copy.
     if ctx.module.resolutions.get(&node.0).is_some_and(|r| ctx.is_constant(r)) {
-        unimplemented!("file statement operand that is a constant copy or a whole array");
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     if !ctx.is_variable_name(expr_arena, node) {
-        unimplemented!("address of an array element, member or temporary copy of an expression");
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     match ctx.module.resolutions.get(&node.0).ok_or(LowerErrorKind::Unresolved)? {
         NameResolution::Local { local_idx, .. } => {
             let local = &ctx.proc.locals[*local_idx];
             if local.array_dims.is_some() {
-                unimplemented!("file statement operand that is a constant copy or a whole array");
+                return Err(LowerErrorKind::UnsupportedNode);
             }
             Ok(&local.vba_type)
         }
         NameResolution::Param { param_idx, .. } => {
             if ctx.proc.params[*param_idx].flags.is_array {
-                unimplemented!("file statement operand that is a whole array");
+                return Err(LowerErrorKind::UnsupportedNode);
             }
             Ok(ctx.param_type(*param_idx))
         }
@@ -206,7 +209,7 @@ fn variable_type<'a>(ctx: &'a LowerCtx, node: NodeId, expr_arena: &ExprArena) ->
             let (var, _) =
                 ctx.module_variable(resolution).ok_or(LowerErrorKind::UnsupportedNode)?;
             if var.array_dims.is_some() {
-                unimplemented!("file statement operand that is a constant copy or a whole array");
+                return Err(LowerErrorKind::UnsupportedNode);
             }
             Ok(&var.vba_type)
         }
@@ -405,7 +408,7 @@ fn lower_line_input(
     let read = match variable_type(ctx, target, expr_arena)? {
         VbaType::String if fixed_length(ctx, target).is_none() => 0xc0,
         VbaType::Variant => 0xbf,
-        VbaType::String => unimplemented!("Line Input into a fixed-length string: read a temporary and copy it back"),
+        VbaType::String => return Err(LowerErrorKind::UnsupportedType),
         _ => return Err(LowerErrorKind::UnsupportedType),
     };
     releasing_operands(ctx, out, |out| {
@@ -430,7 +433,6 @@ fn item_type(ty: &VbaType) -> Result<(u8, u16), LowerErrorKind> {
         VbaType::String => (0x08, 4),
         // Passed by address.
         VbaType::Variant => (0x0c, 4),
-        VbaType::Object => unimplemented!("object in an item list: go through its default member"),
         _ => return Err(LowerErrorKind::UnsupportedType),
     })
 }
@@ -564,7 +566,7 @@ fn lower_output_number(
 ) -> Result<Code, LowerErrorKind> {
     let node = unwrap_parens(node, expr_arena);
     let kept = is_kept(ctx, node, expr_arena);
-    refuse_unkept(ctx, node, kept, expr_arena);
+    refuse_unkept(ctx, node, kept, expr_arena)?;
     let mut arena = NodeArena::new();
     let root = match kept_string_operands(ctx, [node], expr_arena, &mut arena)? {
         Some([root]) => root,
@@ -593,7 +595,7 @@ fn lower_output_value(
     }
     match ctx.module.types.get(&node.0) {
         Some(VbaType::Variant) => {
-            refuse_unkept(ctx, node, false, expr_arena);
+            refuse_unkept(ctx, node, false, expr_arena)?;
             if let Some(slot) = variant_field(ctx, node, expr_arena) {
                 slot.emit_address(ctx, &mut out);
                 return Ok(out);
@@ -602,15 +604,12 @@ fn lower_output_value(
         }
         Some(VbaType::String) => {
             if fixed_length(ctx, node).is_some() {
-                unimplemented!("copy a fixed-length string into a temporary for a file statement");
+                return Err(LowerErrorKind::UnsupportedType);
             }
             if join_parts(ctx, node, expr_arena).is_some() {
-                let operands = join_leaves(ctx, node, expr_arena);
-                // A join with a class's string is not implemented here.
-                if operands.iter().any(|&op| class_string_read(ctx, op, expr_arena).is_some()) {
-                    return Err(LowerErrorKind::UnsupportedNode);
-                }
-                unimplemented!("join with a Variant or object operand as a file statement string");
+                // A join with a class's string, a `Variant` or an object is not
+                // implemented here.
+                return Err(LowerErrorKind::UnsupportedNode);
             }
             lower_output_plain(ctx, node, expr_arena)
         }
@@ -624,11 +623,11 @@ fn lower_output_plain(
     node: NodeId,
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerErrorKind> {
-    refuse_unkept(ctx, node, false, expr_arena);
+    refuse_unkept(ctx, node, false, expr_arena)?;
     // A property read through a class instance is a call with its own temporaries.
     if let ExprNode::MemberAccess { base, .. } = expr_arena.get(node) {
         if member_access_base_is_class(ctx.module, *base) {
-            unimplemented!("file statement value: property read with its temporaries");
+            return Err(LowerErrorKind::UnsupportedNode);
         }
     }
     let mut arena = NodeArena::new();
@@ -639,7 +638,7 @@ fn lower_output_plain(
 /// Refuse a value whose evaluation makes a temporary that nothing here would
 /// keep and release. `kept` says whether what takes `node` does that for a
 /// string: a join, a comparison, `Len`, or the statement for its own value.
-fn refuse_unkept(ctx: &LowerCtx, node: NodeId, kept: bool, expr_arena: &ExprArena) {
+fn refuse_unkept(ctx: &LowerCtx, node: NodeId, kept: bool, expr_arena: &ExprArena) -> Result<(), LowerErrorKind> {
     let builtin = ctx.module.builtins.get(&node.0);
     let (name, args) = match *expr_arena.get(node) {
         ExprNode::Call { func, args } => (Some(func), Some(args)),
@@ -648,7 +647,7 @@ fn refuse_unkept(ctx: &LowerCtx, node: NodeId, kept: bool, expr_arena: &ExprAren
     };
     let procedure = name.is_some_and(|name| names_procedure(ctx.module.resolutions.get(&name.0)));
     if procedure && matches!(ctx.module.types.get(&node.0), Some(VbaType::Variant) | None) {
-        unimplemented!("file statement value: keep a procedure's Variant result in a temporary");
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let join = matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. });
     let made = matches!(builtin, Some(BuiltinCall::RuntimeVariant { .. }))
@@ -660,7 +659,7 @@ fn refuse_unkept(ctx: &LowerCtx, node: NodeId, kept: bool, expr_arena: &ExprAren
     // Only a join, a converted number, a procedure's `String` or a class's
     // string is kept by what takes it.
     if made && !(kept && is_kept(ctx, node, expr_arena)) {
-        unimplemented!("file statement value: keep a call's string or Variant result in a temporary");
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let keeps = match expr_arena.get(node) {
         // Parentheses and argument lists only pass their value on.
@@ -671,13 +670,17 @@ fn refuse_unkept(ctx: &LowerCtx, node: NodeId, kept: bool, expr_arena: &ExprAren
     // A procedure's name is not a value of its own.
     if procedure {
         if let Some(args) = args {
-            refuse_unkept(ctx, args, false, expr_arena);
+            refuse_unkept(ctx, args, false, expr_arena)?;
         }
-        return;
+        return Ok(());
     }
-    expr_arena
-        .get(node)
-        .for_each_child(&mut |child| refuse_unkept(ctx, child, keeps, expr_arena));
+    let mut result = Ok(());
+    expr_arena.get(node).for_each_child(&mut |child| {
+        if result.is_ok() {
+            result = refuse_unkept(ctx, child, keeps, expr_arena);
+        }
+    });
+    result
 }
 
 /// `Input #`: the variables' addresses are pushed last first, then the channel.
@@ -692,7 +695,7 @@ fn lower_input(
     for &target in targets {
         let ty = variable_type(ctx, target, expr_arena)?;
         if fixed_length(ctx, target).is_some() {
-            unimplemented!("Input into a fixed-length string: read a temporary and copy it back");
+            return Err(LowerErrorKind::UnsupportedType);
         }
         codes.push(item_type(ty)?.0);
     }
@@ -735,8 +738,8 @@ fn lower_record_io(
         VbaType::Double | VbaType::Currency | VbaType::Date => 8,
         VbaType::String => fixed.map_or(0, i32::from),
         VbaType::Variant => -1,
-        VbaType::UserDefined(_) => unimplemented!("Get/Put of a record: its size or layout description"),
-        // Objects cannot be read or written.
+        // A record needs a description of its layout, which is not implemented;
+        // objects cannot be read or written.
         _ => return Err(LowerErrorKind::UnsupportedType),
     };
     releasing_operands(ctx, out, |out| {

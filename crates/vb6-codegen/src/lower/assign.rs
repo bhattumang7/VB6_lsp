@@ -8,6 +8,7 @@ use super::coerce::{conversion_tag, convert};
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
+    is_computed_string,
     is_string_comparison, lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
     Transfer,
 };
@@ -521,6 +522,16 @@ fn assign_static_local(site: &AssignSite, out: &mut Code) -> Result<bool, LowerE
         return Ok(false);
     }
     let ty = ctx.local_type(local_idx).clone();
+    // The store copies a string. One made by the statement would have to be
+    // moved in or released, which is not implemented.
+    let value = unwrap_parens(site.value_id, site.expr_arena);
+    if ty == VbaType::String
+        && (ctx.module.types.get(&value.0) != Some(&VbaType::String)
+            || is_computed_string(ctx, value, site.expr_arena)
+            || class_string_read(ctx, value, site.expr_arena).is_some())
+    {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     let off = ctx.static_offsets[local_idx];
     let coerce_tag = conversion_tag(&ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let mut arena = NodeArena::new();

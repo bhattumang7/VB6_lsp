@@ -969,7 +969,7 @@ fn constant_value(arena: &NodeArena, node: NodeRef, ty: &VbaType) -> Option<(u32
     })
 }
 
-fn variant_variable(ctx: &LowerCtx, slot: Slot, arena: &mut NodeArena) -> NodeRef {
+pub(super) fn variant_variable(ctx: &LowerCtx, slot: Slot, arena: &mut NodeArena) -> NodeRef {
     let mut address = Code::new();
     slot.emit_address(ctx, &mut address);
     let blob = arena.alloc_code(&address);

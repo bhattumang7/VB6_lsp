@@ -2,7 +2,8 @@ use crate::constants::{Code, Constant};
 use vb6_sema::sema::{operator_types, unary_type};
 
 use super::project::{named_type, NamedType};
-use super::assign::Slot;
+use super::assign::{variable_slot, Slot};
+use super::variant_operators::variant_variable;
 use super::data::record_layout;
 use vb6_sema::sema::ExternalDecl;
 use super::*;
@@ -559,6 +560,14 @@ pub(super) fn lower_name_ref(
         .get(&node_id.0)
         .ok_or(LowerErrorKind::Unresolved)?;
 
+    // A `Variant` variable's value is the variable itself: what takes it is
+    // given its address.
+    if let Some(slot) = variant_variable_place(ctx, resolution) {
+        return Ok(variant_variable(ctx, slot, arena));
+    }
+    if let Some(value) = static_variant(ctx, resolution, arena) {
+        return Ok(value);
+    }
     match resolution {
         NameResolution::Local { local_idx, .. } => lower_local_ref(ctx, *local_idx, arena),
         NameResolution::Param { param_idx, .. } => lower_param_ref(ctx, *param_idx, arena),
@@ -569,6 +578,37 @@ pub(super) fn lower_name_ref(
         res if is_project_level(res) => Err(LowerErrorKind::UnsupportedNode),
         _ => Err(LowerErrorKind::Unresolved),
     }
+}
+
+/// Where the `Variant` variable is that `resolution` names, if it names one
+/// that is not a constant or a whole array.
+fn variant_variable_place(ctx: &LowerCtx, resolution: &NameResolution) -> Option<Slot> {
+    let array = match resolution {
+        NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].array_dims.is_some(),
+        NameResolution::Param { param_idx, .. } => ctx.proc.params[*param_idx].flags.is_array,
+        other => ctx.module_variable(other)?.0.array_dims.is_some(),
+    };
+    if array {
+        return None;
+    }
+    let (slot, ty) = variable_slot(ctx, resolution).ok()?;
+    (*ty == VbaType::Variant).then_some(slot)
+}
+
+/// The value of a `Static` `Variant` variable: its address in the procedure's
+/// static data.
+fn static_variant(ctx: &LowerCtx, resolution: &NameResolution, arena: &mut NodeArena) -> Option<NodeRef> {
+    let NameResolution::Local { local_idx, .. } = *resolution else {
+        return None;
+    };
+    let local = &ctx.proc.locals[local_idx];
+    if !local.is_static || local.is_const || local.array_dims.is_some() || local.vba_type != VbaType::Variant {
+        return None;
+    }
+    let mut address = Code::new();
+    emit_static_access(ctx, &mut address, &[0x06], ctx.static_offsets[local_idx]);
+    let blob = arena.alloc_code(&address);
+    Some(arena.alloc(NodeArena::node(0x7e, 0xf, blob, address.len() as u32, 0, 0)))
 }
 
 /// Fold a `Const` to its literal value at the use site (it has no storage).

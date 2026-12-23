@@ -75,7 +75,7 @@ pub enum LowerErrorKind {
     /// The procedure does not fit the 16-bit offsets of its descriptor.
     ProcedureTooLarge,
     /// Module or static data, a record or an in-place array passes the
-    /// 64 KB limit.
+    /// 64 KB limit, or the module's constants are more than their table holds.
     DataTooLarge,
     /// A numeric line label outside the range of line numbers.
     LineNumberOutOfRange,
@@ -351,6 +351,9 @@ fn lower_all(
         statics.extend(body.statics);
         frames.push(body.frame);
         let (code, constants) = table.number(body.code);
+        if table.overflowed() {
+            return Err(LowerErrorKind::DataTooLarge.into());
+        }
         procs.push(ProcCode { code, constants });
     }
     let statics = StaticData { variables: statics, size: static_block.size() };
@@ -381,7 +384,12 @@ pub fn lower_proc_with_classes(
     let module = enumerations::as_long(module, &[]);
     let place = Place::alone(module_desc);
     let body = lower_body(&module, proc_idx, expr_arena, place, DataBlock::default())?;
-    Ok(ConstantTable::default().number(body.code).0)
+    let mut table = ConstantTable::default();
+    let code = table.number(body.code).0;
+    if table.overflowed() {
+        return Err(LowerErrorKind::DataTooLarge.into());
+    }
+    Ok(code)
 }
 
 struct LoweredBody {

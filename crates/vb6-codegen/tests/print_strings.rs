@@ -157,17 +157,16 @@ fn a_plain_function_result_in_a_longer_join() {
 }
 
 macro_rules! not_implemented {
-    ($name:ident, $message:literal, $body:literal) => {
+    ($name:ident, $kind:ident, $statements:literal) => {
         #[test]
-        #[should_panic(expected = $message)]
         fn $name() {
-            let _ = code($body);
+            assert_eq!(code($statements), Err(LowerErrorKind::$kind));
         }
     };
 }
 
-not_implemented!(call_with_a_string_argument, "call's string or Variant result", "Print #1, G(F())");
-not_implemented!(variant_result, "Variant result", "Print #1, V()");
-not_implemented!(variant_result_in_a_number, "Variant result", "Print #Len(V()), a");
-not_implemented!(argument_needing_a_temporary, "call's string or Variant result", "Print #1, Len(F()) + G(a & b)");
-not_implemented!(converted_variant_in_a_length, "call's string or Variant result", "Dim v\nPrint #1, Len(CStr(v))");
+not_implemented!(call_with_a_string_argument, UnsupportedNode, "Print #1, G(F())");
+not_implemented!(variant_result, UnsupportedNode, "Print #1, V()");
+not_implemented!(variant_result_in_a_number, UnsupportedNode, "Print #Len(V()), a");
+not_implemented!(argument_needing_a_temporary, UnsupportedNode, "Print #1, Len(F()) + G(a & b)");
+not_implemented!(converted_variant_in_a_length, UnsupportedNode, "Dim v\nPrint #1, Len(CStr(v))");

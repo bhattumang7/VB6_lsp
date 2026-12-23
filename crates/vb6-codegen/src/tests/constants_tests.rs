@@ -81,10 +81,15 @@ fn the_table_holds_0x8000_entries() {
 }
 
 #[test]
-#[should_panic(expected = "more than 0x8000 entries")]
-fn an_entry_past_the_limit_is_refused() {
+fn an_entry_past_the_limit_is_reported() {
     let mut table = ConstantTable::default();
-    for value in 0..=0x8000 {
+    for value in 0..0x8000 {
         table.intern(Constant::Descriptor(value));
     }
+    assert!(!table.overflowed());
+    // An entry already there takes no new place.
+    assert_eq!(table.intern(Constant::Descriptor(0x7fff)), 0x7fff);
+    assert!(!table.overflowed());
+    table.intern(Constant::Descriptor(0x8000));
+    assert!(table.overflowed());
 }
