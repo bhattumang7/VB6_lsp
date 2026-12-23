@@ -10,6 +10,7 @@ use super::expr::*;
 use super::file_io::lower_file_io;
 use super::intrinsics::*;
 use super::variant_operators::{
+    is_variant_value, store_variant_subject, variant_clause_test,
     emit_computed_string, lower_string_element_value, lower_string_or_variant_value, Transfer,
 };
 
@@ -1074,6 +1075,9 @@ pub(super) fn emit_clause_test(
     temp_offset: i16,
     expr_arena: &ExprArena,
 ) -> Result<Code, LowerErrorKind> {
+    if vba_type_to_node_tag(&VbaType::Variant) == Some(subj_tag) {
+        return variant_clause_test(ctx, clause_id, temp_offset, expr_arena);
+    }
     let mut arena = NodeArena::new();
     let temp_load = build_frame_load_node(&mut arena, 0x74, subj_tag, lctx, temp_offset);
     let string = vba_type_to_node_tag(&VbaType::String) == Some(subj_tag);
@@ -1149,13 +1153,23 @@ pub(super) fn lower_select(
     if matches!(subj_ty, VbaType::Object) {
         return Err(LowerErrorKind::UnsupportedType);
     }
+    // A join of `Variant`s is one too, whatever its recorded type.
+    let subj_ty = if is_variant_value(ctx, subject_id, expr_arena) { &VbaType::Variant } else { subj_ty };
     let subj_tag = vba_type_to_node_tag(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let subj_frame = crate::bridge::type_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
-    let lctx = load_store_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
+    // A `Variant` is held and compared through its address.
+    let lctx = match subj_ty {
+        VbaType::Variant => 0,
+        _ => load_store_ctx(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?,
+    };
 
     // Evaluate the subject once and store it to the hidden temp, which is
     // taken after what evaluating it needs.
-    let temp_offset = store_select_subject(ctx, subject_id, subj_frame, lctx, expr_arena, out)?;
+    let temp_offset = if *subj_ty == VbaType::Variant {
+        store_variant_subject(ctx, subject_id, subj_frame, expr_arena, out)?
+    } else {
+        store_select_subject(ctx, subject_id, subj_frame, lctx, expr_arena, out)?
+    };
 
     let conv = conversion_tag(subj_ty).ok_or(LowerErrorKind::UnsupportedType)?;
     let subject = SelectSubject { tag: subj_tag, conv, lctx, temp_offset };

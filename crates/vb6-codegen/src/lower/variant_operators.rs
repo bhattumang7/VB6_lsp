@@ -7,7 +7,7 @@
 
 use vb6_sema::sema::operator_types;
 
-use super::assign::{emit_variant_move, variable_slot, AssignSite, Slot};
+use super::assign::{emit_variant_copy, emit_variant_move, variable_slot, AssignSite, Slot};
 use super::expr::resolve_udt_field;
 use super::coerce::conversion_tag;
 use super::assign::{
@@ -16,11 +16,11 @@ use super::assign::{
 };
 use super::decl::alloc_concat_temp;
 use super::stmt::lower_expr_to_bytes;
-use super::stmt::lower_converted;
+use super::stmt::{lower_converted, lower_expr_to_bytes_coerced};
 use super::decl::emit_variant_temp_free;
 use super::intrinsics::{emit_runtime_string_call, emit_temp_release_list, lower_call};
 use super::result::ResultKind;
-use super::condition::release_all;
+use super::condition::{release_all, releasing_after_move};
 use super::element::{
     is_array_element, lower_element_reference, lower_variant_element_operand,
 };
@@ -86,8 +86,37 @@ fn operand_type(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<Vb
             let right = operand_type(ctx, *rhs, expr_arena)?;
             Some(operator_types(*op, &left, &right)?.result)
         }
+        _ if variant_unary(ctx, id, expr_arena).is_some()
+            || variant_instr(ctx, id, expr_arena).is_some() =>
+        {
+            Some(VbaType::Variant)
+        }
         _ => ctx.module.types.get(&id.0).cloned(),
     }
+}
+
+/// The instruction and argument of `Len`, `Abs`, `Int` or `Fix` of a
+/// `Variant`, which is an operator with one operand and a `Variant` result.
+fn variant_unary(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<(u16, NodeId)> {
+    let id = without_grouping(id, expr_arena);
+    let (Some(BuiltinCall::Unary(function)), ExprNode::Call { args, .. }) =
+        (ctx.module.builtins.get(&id.0), expr_arena.get(id))
+    else {
+        return None;
+    };
+    let opcode = match function {
+        UnaryIntrinsic::Abs => 8,
+        UnaryIntrinsic::Int => 9,
+        UnaryIntrinsic::Fix => 0xa,
+        UnaryIntrinsic::Len => 0xc,
+        UnaryIntrinsic::Sgn => return None,
+    };
+    let arg = without_grouping(single_index(*args, expr_arena)?, expr_arena);
+    // The function of a constant is computed now, which is not implemented.
+    let constant = matches!(expr_arena.get(arg), ExprNode::Literal { .. })
+        || is_constant_name(ctx, arg);
+    (!constant && operand_type(ctx, arg, expr_arena) == Some(VbaType::Variant))
+        .then_some((opcode, arg))
 }
 
 /// Whether `id` has a `Variant` value, which a comparison of `Variant`s has too.
@@ -98,6 +127,79 @@ pub(super) fn is_variant_value(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprAren
 fn is_variant_operator(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     matches!(expr_arena.get(without_grouping(id, expr_arena)), ExprNode::BinOp { op, .. } if *op != BinOpKind::Is)
         && operand_type(ctx, id, expr_arena) == Some(VbaType::Variant)
+}
+
+/// The start and the two strings of an `InStr` that searches a `Variant` or
+/// searches for one. Both strings are then taken as `Variant`s and the result
+/// is a `Variant`.
+fn variant_instr(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Option<(Option<NodeId>, NodeId, NodeId)> {
+    let id = without_grouping(id, expr_arena);
+    let (Some(BuiltinCall::Instr { .. }), ExprNode::Call { args, .. }) =
+        (ctx.module.builtins.get(&id.0), expr_arena.get(id))
+    else {
+        return None;
+    };
+    let ExprNode::ArgList { args } = expr_arena.get(*args) else {
+        return None;
+    };
+    let (start, first, second) = match args[..] {
+        [first, second] => (None, first, second),
+        [start, first, second] => (Some(start), first, second),
+        _ => return None,
+    };
+    let [first, second] = [first, second].map(|arg| without_grouping(arg, expr_arena));
+    [first, second]
+        .iter()
+        .any(|&arg| operand_type(ctx, arg, expr_arena) == Some(VbaType::Variant))
+        .then_some((start, first, second))
+}
+
+/// The `InStr` of `Variant`s. What the strings need is taken first, then the
+/// `Variant`s made of them, the second string's ahead of the first's, then
+/// what the start needs and last the result, which is released as an operand
+/// is.
+fn lower_variant_instr(
+    ctx: &LowerCtx,
+    (start, first, second): (Option<NodeId>, NodeId, NodeId),
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+    releases: &mut Releases,
+) -> Result<Value, LowerErrorKind> {
+    let first = evaluate_side(ctx, first, expr_arena, arena, releases)?;
+    let second = evaluate_side(ctx, second, expr_arena, arena, releases)?;
+    let second = as_variant(ctx, second, false, expr_arena, arena)?;
+    let first = as_variant(ctx, first, false, expr_arena, arena)?;
+    releases.variants.extend(second.owned);
+    releases.variants.extend(first.owned);
+    let mut code = Code::new();
+    match start {
+        // A start that needs a temporary of its own is not implemented.
+        Some(start) if is_computed_value(ctx, start, expr_arena) => {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        Some(start) => {
+            code.append(&lower_expr_to_bytes_coerced(ctx, start, expr_arena, Some(8))?)
+        }
+        None => code.extend_from_slice(&[0xf5, 0x01, 0x00, 0x00, 0x00]),
+    }
+    for operand in [first.node, second.node] {
+        let mut emitter = Emitter::new(arena);
+        emitter.emit_expr(operand, 2);
+        code.append(&emitter.into_code());
+    }
+    // The omitted compare argument follows `Option Compare`.
+    code.push(0xf5);
+    code.extend_from_slice(&(ctx.module.option_compare as i32).to_le_bytes());
+    let temp = ctx.take_temp(10, true);
+    code.extend_from_slice(&[0xfe, 0xfe]);
+    code.extend_from_slice(&temp.to_le_bytes());
+    let offset = arena.alloc_code(&code);
+    let node = arena.alloc(NodeArena::node(BYTES, VARIANT, offset, code.len() as u32, 0, 0));
+    Ok(Value { node, owned: Some(temp), strings: Vec::new() })
 }
 
 /// The callee and arguments of a call of a function returning a `Variant`.
@@ -121,6 +223,8 @@ fn variant_call(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<(N
 /// operator's result or a function's.
 pub(super) fn is_computed_variant(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     is_variant_operator(ctx, id, expr_arena)
+        || variant_unary(ctx, id, expr_arena).is_some()
+        || variant_instr(ctx, id, expr_arena).is_some()
         || variant_call(ctx, id, expr_arena).is_some()
         || runtime_variant_call(ctx, id, expr_arena).is_some()
 }
@@ -149,6 +253,19 @@ fn lower_computed_variant(
         let offset = arena.alloc_code(&code);
         let node = arena.alloc(NodeArena::node(BYTES, VARIANT, offset, code.len() as u32, 0, 0));
         return Ok(Value { node, owned: Some(temp), strings: Vec::new() });
+    }
+    if let Some(search) = variant_instr(ctx, id, expr_arena) {
+        return lower_variant_instr(ctx, search, expr_arena, arena, releases);
+    }
+    if let Some((opcode, arg)) = variant_unary(ctx, id, expr_arena) {
+        let operand = match evaluate_side(ctx, arg, expr_arena, arena, releases)? {
+            Operand::Ready(value) => value,
+            _ => return Err(LowerErrorKind::UnsupportedNode),
+        };
+        releases.variants.extend(operand.owned);
+        let temp = temporary(ctx.take_temp(10, true), arena);
+        let node = NodeArena::node(opcode, VARIANT, operand.node.0, 0, temp.0, 0);
+        return Ok(Value { node: arena.alloc(node), owned: None, strings: Vec::new() });
     }
     let Some((func, args)) = variant_call(ctx, id, expr_arena) else {
         let id = without_grouping(id, expr_arena);
@@ -328,6 +445,11 @@ pub(super) fn lower_variant_truth(
     }
     let value = if is_computed_variant(ctx, id, expr_arena) {
         lower_computed_variant(ctx, id, expr_arena, arena, releases)?
+    } else if cvar_operand(ctx, id, expr_arena).is_some() {
+        match evaluate_side(ctx, id, expr_arena, arena, releases)? {
+            Operand::Ready(value) => value,
+            _ => return Err(LowerErrorKind::UnsupportedNode),
+        }
     } else {
         match evaluate_operand(ctx, id, expr_arena, arena)? {
             Operand::Ready(value) => value,
@@ -657,6 +779,30 @@ fn ready<'a>(node: NodeRef) -> Operand<'a> {
     Operand::Ready(Value { node, owned: None, strings: Vec::new() })
 }
 
+/// The value `CVar(x)` stands for, where it is `x` made a `Variant` as `x`
+/// would be of itself: `x` is a constant, a variable, an element, a field or a
+/// number. `None` for anything else.
+pub(super) fn cvar_operand(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<NodeId> {
+    let (Some(BuiltinCall::Convert(VbaType::Variant)), ExprNode::Call { args, .. }) =
+        (ctx.module.builtins.get(&id.0), expr_arena.get(id))
+    else {
+        return None;
+    };
+    let arg = without_grouping(single_index(*args, expr_arena)?, expr_arena);
+    if let Some(inner) = cvar_operand(ctx, arg, expr_arena) {
+        return Some(inner);
+    }
+    let empty = matches!(
+        expr_arena.get(arg),
+        ExprNode::Literal { lit: AstLit::Empty | AstLit::Null }
+    );
+    let held = !matches!(expr_arena.get(arg), ExprNode::Paren { .. })
+        && (is_simple(ctx, arg, expr_arena) && fixed_length(ctx, arg).is_none()
+            || is_number_value(ctx, arg, expr_arena));
+    let object = operand_type(ctx, arg, expr_arena) == Some(VbaType::Object);
+    (held && !empty && !object && !is_computed_value(ctx, arg, expr_arena)).then_some(arg)
+}
+
 /// One side of an operator: a nested operator, `Empty` and `Null` are
 /// `Variant`s already, with temporaries taken where they are written.
 fn evaluate_side<'a>(
@@ -666,6 +812,12 @@ fn evaluate_side<'a>(
     arena: &mut NodeArena,
     releases: &mut Releases,
 ) -> Result<Operand<'a>, LowerErrorKind> {
+    // `CVar` makes its `Variant` where it is written, and a constant made one
+    // that way keeps no type of its own.
+    if let Some(arg) = cvar_operand(ctx, id, expr_arena) {
+        let operand = evaluate_operand(ctx, arg, expr_arena, arena)?;
+        return as_variant(ctx, operand, false, expr_arena, arena).map(Operand::Ready);
+    }
     if is_computed_variant(ctx, id, expr_arena) {
         return lower_computed_variant(ctx, id, expr_arena, arena, releases).map(Operand::Ready);
     }
@@ -699,14 +851,14 @@ fn evaluate_operand<'a>(
     }
     let constant_name = is_constant_name(ctx, id);
     let variable = !constant_name && is_variable(ctx, id, expr_arena);
+    // A `Variant` variable is the operand itself: its address is taken as it
+    // stands, with no conversion and no temporary.
+    if variable && ctx.module.types.get(&id.0) == Some(&VbaType::Variant) {
+        return Ok(ready(lower_expr(ctx, id, expr_arena, arena)?));
+    }
     let ty = if variable {
         let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
-        let (slot, ty) = variable_slot(ctx, resolution)?;
-        // A `Variant` variable is the operand itself: its address is taken as
-        // it stands, with no conversion and no temporary.
-        if *ty == VbaType::Variant {
-            return Ok(ready(variant_variable(ctx, slot, arena)));
-        }
+        let (_, ty) = variable_slot(ctx, resolution)?;
         ty.clone()
     } else if is_array_element(ctx, id, expr_arena) {
         let ty = operand_type(ctx, id, expr_arena).ok_or(LowerErrorKind::Unresolved)?;
@@ -970,6 +1122,115 @@ fn constant_value(arena: &NodeArena, node: NodeRef, ty: &VbaType) -> Option<(u32
     })
 }
 
+/// Evaluate a `Variant` `Select Case` subject into the temporary it is held
+/// in: a variable, element or field is copied there, a computed value moved.
+pub(super) fn store_variant_subject(
+    ctx: &LowerCtx,
+    id: NodeId,
+    frame: usize,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<i16, LowerErrorKind> {
+    let id = without_grouping(id, expr_arena);
+    let mut offset = 0;
+    releasing_after_move(ctx, out, |out| {
+        let mut arena = NodeArena::new();
+        let mut releases = Releases::default();
+        let computed = is_computed_variant(ctx, id, expr_arena);
+        let value = if computed {
+            lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?
+        } else if is_variant_place(ctx, id, expr_arena) {
+            match evaluate_operand(ctx, id, expr_arena, &mut arena)? {
+                Operand::Ready(value) => value,
+                _ => return Err(LowerErrorKind::UnsupportedNode),
+            }
+        } else {
+            return Err(LowerErrorKind::UnsupportedNode);
+        };
+        offset = ctx.temps.borrow_mut().hold(frame);
+        let mut emitter = Emitter::new(&arena);
+        emitter.emit_expr(value.node, 2);
+        out.append(&emitter.into_code());
+        let mut moved = 0;
+        if computed {
+            moved = ctx.owned_in(&Releases {
+                variants: value.owned.into_iter().collect(),
+                ..Releases::default()
+            });
+            emit_variant_move(ctx, Slot::Frame(offset), out);
+        } else {
+            emit_variant_copy(ctx, Slot::Frame(offset), out);
+        }
+        release_all(ctx, releases);
+        Ok(moved)
+    })?;
+    Ok(offset)
+}
+
+/// Whether `id` names a variable, array element or record field.
+fn is_variant_place(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    is_variable(ctx, id, expr_arena)
+        || is_array_element(ctx, id, expr_arena)
+        || variant_field(ctx, id, expr_arena).is_some()
+}
+
+/// The test of one clause of a `Case` of a `Variant` subject. Every value is
+/// made a `Variant`, a constant keeping no type of its own, and the upper end
+/// of a range is made one first.
+pub(super) fn variant_clause_test(
+    ctx: &LowerCtx,
+    clause_id: NodeId,
+    subject: i16,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let boolean = conversion_tag(&VbaType::Boolean).ok_or(LowerErrorKind::UnsupportedType)?;
+    let (ids, op) = match expr_arena.get(clause_id) {
+        ExprNode::RangeTo { lo, hi } => (vec![*lo, *hi], None),
+        ExprNode::CaseIs { op, rhs } => {
+            let opcode = binop_node_opcode(*op).ok_or(LowerErrorKind::UnsupportedNode)?;
+            (vec![*rhs], Some(opcode))
+        }
+        // A bare value is compared with `=`.
+        _ => {
+            let equals = binop_node_opcode(BinOpKind::Eq).ok_or(LowerErrorKind::UnsupportedNode)?;
+            (vec![clause_id], Some(equals))
+        }
+    };
+    let mut arena = NodeArena::new();
+    let subject = variant_variable(ctx, Slot::Frame(subject), &mut arena);
+    let mut releases = Releases::default();
+    let mut operands = Vec::with_capacity(ids.len());
+    for id in ids {
+        let id = without_grouping(id, expr_arena);
+        operands.push(evaluate_side(ctx, id, expr_arena, &mut arena, &mut releases)?);
+    }
+    let mut values = Vec::with_capacity(operands.len());
+    for operand in operands.into_iter().rev() {
+        let value = as_variant(ctx, operand, false, expr_arena, &mut arena)?;
+        releases.variants.extend(value.owned);
+        values.push(value.node);
+    }
+    values.reverse();
+    release_all(ctx, releases);
+    let mut emitter;
+    match op {
+        Some(opcode) => {
+            let test = ctx.alloc_comparison(&mut arena, opcode, boolean, subject, values[0]);
+            emitter = Emitter::new(&arena);
+            emitter.emit_expr(test, 2);
+        }
+        None => {
+            emitter = Emitter::new(&arena);
+            emitter.emit_expr(subject, 2);
+            for value in values {
+                emitter.emit_expr(value, 2);
+            }
+            emitter.emit_range_test(VARIANT, ctx.compares_text());
+        }
+    }
+    Ok(emitter.into_code())
+}
+
 pub(super) fn variant_variable(ctx: &LowerCtx, slot: Slot, arena: &mut NodeArena) -> NodeRef {
     let mut address = Code::new();
     slot.emit_address(ctx, &mut address);
@@ -1045,6 +1306,11 @@ pub(super) fn variant_argument(
     release_all(ctx, releases);
     let mut emitter = Emitter::new(&arena);
     emitter.emit_expr(value.node, ARGUMENT);
+    // `InStr` leaves the address of its result, as an operator does, which is
+    // then pushed by value.
+    if variant_instr(ctx, id, expr_arena).is_some() {
+        emitter.emit_validate_type_operation(i32::from(VARIANT), 0, ARGUMENT);
+    }
     Ok(emitter.into_code())
 }
 

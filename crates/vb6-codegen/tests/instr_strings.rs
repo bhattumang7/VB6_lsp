@@ -98,9 +98,3 @@ fn a_start_made_from_a_new_string_is_refused() {
     let result = code("n = InStr(a & b, a, c)");
     assert!(result.is_err(), "{result:?}");
 }
-
-#[test]
-fn a_variant_searched_is_refused() {
-    assert!(code("n = InStr(v, a)").is_err());
-    assert!(code("n = InStr(a, v)").is_err());
-}

@@ -8,7 +8,7 @@ use super::coerce::{conversion_tag, convert};
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
-    is_string_comparison, lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
+    cvar_operand, is_string_comparison, lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
     Transfer,
 };
 use super::intrinsics::*;
@@ -21,6 +21,11 @@ pub(super) fn lower_assign(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
+    // A `Variant` takes `CVar(x)` as it takes `x`.
+    let value_id = match ctx.module.types.get(&target_id.0) {
+        Some(VbaType::Variant) => cvar_operand(ctx, value_id, expr_arena).unwrap_or(value_id),
+        _ => value_id,
+    };
     // Array element store: `a(i) = v` (target is a subscript `Call`).
     if let ExprNode::Call { func, args } = expr_arena.get(target_id) {
         let (func, args) = (*func, *args);
@@ -635,7 +640,7 @@ pub(super) fn emit_variant_move(ctx: &LowerCtx, target: Slot, out: &mut Code) {
 }
 
 /// Copy the `Variant` whose address is on the stack into `target`.
-fn emit_variant_copy(ctx: &LowerCtx, target: Slot, out: &mut Code) {
+pub(super) fn emit_variant_copy(ctx: &LowerCtx, target: Slot, out: &mut Code) {
     let arena = NodeArena::new();
     let mut em = Emitter::new(&arena);
     em.emit_variant_copy(target.storage(ctx));

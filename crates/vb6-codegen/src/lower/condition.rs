@@ -155,15 +155,26 @@ pub(super) fn releasing(
     out: &mut Code,
     lower: impl FnOnce(&mut Code) -> Result<(), LowerErrorKind>,
 ) -> Result<(), LowerErrorKind> {
+    releasing_after_move(ctx, out, |out| lower(out).map(|()| 0))
+}
+
+/// As [`releasing`], for a statement that moves a value into storage that
+/// keeps it: `lower` returns how many of the temporaries it took are handed on
+/// that way, and so are not released.
+pub(super) fn releasing_after_move(
+    ctx: &LowerCtx,
+    out: &mut Code,
+    lower: impl FnOnce(&mut Code) -> Result<usize, LowerErrorKind>,
+) -> Result<(), LowerErrorKind> {
     let outer = ctx.statement_releases.replace(Some(Releases::default()));
     let owned_before = ctx.owned_temps_taken();
     let lowered = lower(out);
     let temps = ctx.statement_releases.replace(outer).unwrap_or_default();
-    lowered?;
+    let moved = lowered?;
     // Where something else is released too, the order of the releases is not
     // implemented.
     let count = temps.strings.len() + temps.variants.len();
-    if count != 0 && ctx.owned_temps_taken() - owned_before != ctx.owned_in(&temps) {
+    if count != 0 && ctx.owned_temps_taken() - owned_before != ctx.owned_in(&temps) + moved {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     temps.emit(out);

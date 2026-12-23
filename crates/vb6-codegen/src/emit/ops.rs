@@ -84,7 +84,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Emit the per-type validation / conversion opcode after an operation.
-    pub(super) fn emit_validate_type_operation(&mut self, op_type: i32, variant: i32, type_flags: u32) -> u32 {
+    pub(crate) fn emit_validate_type_operation(&mut self, op_type: i32, variant: i32, type_flags: u32) -> u32 {
         match op_type {
             2 => {
                 if variant == 0x17 {

@@ -14,7 +14,7 @@ use super::expr::*;
 use super::file_io::fixed_length;
 use super::intrinsics::emit_coerced_expr_bytes;
 use super::variant_operators::{
-    computed_variant_address, converted_number, emit_computed_string, variant_argument,
+    computed_variant_address, converted_number, cvar_operand, emit_computed_string, variant_argument,
     lower_variant_element_value, string_argument_from_variant, string_from_variant, variant_reference_argument, variant_field, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
     string_bytes,
 };
@@ -54,6 +54,8 @@ pub(super) fn build_call_arg(
         && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
     if param.flags.by_val {
         if matches!(ty, VbaType::Variant) {
+            // A `Variant` takes `CVar(x)` as it takes `x`.
+            let inner = cvar_operand(ctx, inner, expr_arena).unwrap_or(inner);
             let code = variant_by_value(ctx, inner, bracketed, expr_arena)?;
             return Ok((code, call_arg_bytes(ty)));
         }
