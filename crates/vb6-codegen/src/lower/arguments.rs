@@ -53,6 +53,11 @@ pub(super) fn build_call_arg(
     let place = !bracketed
         && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
     if param.flags.by_val {
+        // An object passed by value is held in a temporary of its own, which
+        // the statement releases: that is not implemented.
+        if matches!(ty, VbaType::Object) {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
         if matches!(ty, VbaType::Variant) {
             // A `Variant` takes `CVar(x)` as it takes `x`.
             let inner = cvar_operand(ctx, inner, expr_arena).unwrap_or(inner);

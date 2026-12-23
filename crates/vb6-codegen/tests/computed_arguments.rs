@@ -205,12 +205,34 @@ fn a_bracketed_object_is_refused() {
     ] {
         assert_eq!(compile(statement), Err(LowerErrorKind::UnsupportedNode), "{statement}");
     }
-    for (statement, expected) in [
-        ("Call Ov(o)", "6c 78 ff 0a 00 00 04 00 14"),
-        ("Ov o", "6c 78 ff 0a 00 00 04 00 14"),
-        ("Or_ o", "04 78 ff 0a 00 00 04 00 14"),
+    assert_eq!(compile("Or_ o"), Ok(bytes("04 78 ff 0a 00 00 04 00 14")));
+}
+
+/// An object passed by value is held in a temporary of its own, which is not
+/// implemented: no kind of source is pushed as it stands.
+#[test]
+fn an_object_passed_by_value_is_refused() {
+    for statement in [
+        // A local, a parameter and a module variable declared `As Object`.
+        "Ov o",
+        "Call Ov(o)",
+        "Ov p",
+        "Ov m",
+        "l = F(o)",
+        // Values that are not object variables.
+        "Ov Nothing",
+        "Ov v",
     ] {
-        assert_eq!(compile(statement), Ok(bytes(expected)), "{statement}");
+        let source = format!(
+            "Dim m As Object\nSub Ov(ByVal x As Object)\nEnd Sub\n\
+             Function F(ByVal x As Object) As Long\nEnd Function\n\
+             Sub S(p As Object)\nDim o As Object, l As Long, v As Variant\n{statement}\nEnd Sub\n"
+        );
+        assert_eq!(
+            lower(&source).result.err(),
+            Some(LowerErrorKind::UnsupportedNode),
+            "{statement}"
+        );
     }
 }
 

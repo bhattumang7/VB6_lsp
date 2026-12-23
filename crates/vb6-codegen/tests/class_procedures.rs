@@ -500,15 +500,16 @@ fn strings_assigned_to_a_property_are_released_as_arguments_are() {
     );
 }
 
+/// An object passed by value is held in a temporary the statement releases, which is not
+/// lowered yet.
 #[test]
-fn a_set_assigns_an_object_to_the_property_set() {
+fn a_set_of_an_object_passed_by_value_is_refused() {
     let set = "Property Set P(ByVal v As Object)\nEnd Property\n";
     let both = format!("Property Let P(ByVal v As Variant)\nEnd Property\n{set}");
-    assert_eq!(assigning("Dim o As Object\nSet P = o", set), bytes("6c 78 ff 10 20 00 00 00 13"));
-    assert_eq!(
-        assigning("Dim o As Object\nSet P = o", &both),
-        bytes("6c 78 ff 10 24 00 00 00 13")
-    );
+    for accessors in [set.to_string(), both] {
+        let source = format!("Sub S()\nDim o As Object\nSet P = o\nEnd Sub\n{accessors}");
+        assert_eq!(refused(&source), LowerErrorKind::UnsupportedNode, "{accessors}");
+    }
 }
 
 #[test]
