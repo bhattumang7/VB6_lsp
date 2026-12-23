@@ -46,13 +46,16 @@ pub struct Symbol {
     pub id: u16,
     /// flag bits. Bit 1 = name keeps a trailing `$`; bit 2 = this is the
     /// `$`-stripped form of another name; bit 4 = reserved word; bit 8 =
-    /// persistence-path marker.
+    /// [`DECLARED`].
     pub flags: u8,
     /// default attribute word, always `0x3ff` at allocation.
     pub attr: u16,
     /// the interned name, original spelling.
     pub name: String,
 }
+
+/// The flag of a symbol whose spelling a declaration has settled.
+const DECLARED: u8 = 8;
 
 /// The scanner context — contains the symbol table and keyword mapping.
 pub struct ScannerContext {
@@ -231,7 +234,7 @@ impl ScannerContext {
             name: name.to_string(),
         };
         if param_4 & 2 != 0 {
-            sym.flags |= 8;
+            sym.flags |= DECLARED;
         }
 
         if self.mode_flags != 0 {
@@ -326,11 +329,10 @@ impl ScannerContext {
     pub fn intern_ident(&mut self, name: &str) -> Option<SymId> {
         let key = self.name_key(name);
         if let Some(&existing) = self.by_key.get(&key) {
-            // A name written again in other letter case takes the new spelling (unless it is
-            // longer), which every use of the name then shows. Keywords keep theirs.
-            let sym = &mut self.symbols[existing];
-            if sym.token == 0 && sym.flags & 8 == 0 && sym.name != name && name.chars().count() <= sym.name.chars().count() {
-                sym.name = name.to_string();
+            // A name written again in other letter case takes the new spelling, which every use
+            // of the name then shows, until a declaration has settled it.
+            if self.symbols[existing].flags & DECLARED == 0 {
+                self.respell(existing, name);
             }
             return Some(existing);
         }
@@ -357,6 +359,21 @@ impl ScannerContext {
             self.name_index.push(id);
         }
         Some(id)
+    }
+
+    /// Settles the spelling of a symbol at a declaration that writes it `name`: only another
+    /// declaration changes it from then on.
+    pub fn declare_ident(&mut self, id: SymId, name: &str) {
+        self.symbols[id].flags |= DECLARED;
+        self.respell(id, name);
+    }
+
+    /// Spells a symbol `name`, unless that is longer than its spelling.
+    fn respell(&mut self, id: SymId, name: &str) {
+        let sym = &mut self.symbols[id];
+        if sym.name != name && name.chars().count() <= sym.name.chars().count() {
+            sym.name = name.to_string();
+        }
     }
 
     /// Return the canonical name for a symbol by arena index.
@@ -987,9 +1004,29 @@ pub struct Scanner<'a> {
     name_too_long: bool,
     /// Where the names that are too long start in the source.
     long_names: Vec<u32>,
+    /// The words of the last two lines as they are written, with where each starts.
+    words: Vec<(u32, String)>,
+    /// Where in `words` the last line begins.
+    last_line: usize,
 }
 
 impl<'a> Scanner<'a> {
+    /// Settles the spelling of the name `tok`, which a declaration writes; see
+    /// [`ScannerContext::declare_ident`].
+    pub fn declare(&mut self, tok: &Token) {
+        let Some(sym) = tok.sym else { return };
+        let Some((_, written)) = self.words.iter().rev().find(|(start, _)| *start == tok.span.start) else {
+            return;
+        };
+        self.ctx.declare_ident(sym, written);
+    }
+
+    /// Notes that a line has ended, continuations included.
+    pub fn end_line(&mut self) {
+        self.words.drain(..self.last_line);
+        self.last_line = self.words.len();
+    }
+
     /// Return the canonical name for a symbol by id.
     pub fn sym_name(&self, id: u32) -> &str {
         self.ctx.sym_name(id as usize)
@@ -1013,6 +1050,9 @@ impl<'a> Scanner<'a> {
 
     /// The symbol that stands for `name` (the one already interned for it, or a new one).
     pub fn symbol_for(&mut self, name: &str) -> u32 {
+        if let Some(&existing) = self.ctx.by_key.get(&self.ctx.name_key(name)) {
+            return existing as u32;
+        }
         self.ctx.intern_ident(name).unwrap_or(0) as u32
     }
 
@@ -1081,6 +1121,8 @@ impl<'a> Scanner<'a> {
             after_member_operator: false,
             name_too_long: false,
             long_names: Vec::new(),
+            words: Vec::new(),
+            last_line: 0,
         }
     }
 
@@ -1882,6 +1924,7 @@ impl<'a> Scanner<'a> {
         let name: String = self.tok_buf.clone();
         match self.ctx.intern_ident(&name) {
             Some(sym_id) => {
+                self.words.push((span.start, name));
                 let mut tok = self.ident_token(sym_id, span);
                 tok.type_suffix = type_suffix;
                 tok
@@ -1989,6 +2032,7 @@ impl<'a> Scanner<'a> {
         let name: String = self.tok_buf.clone();
         match self.ctx.intern_ident(&name) {
             Some(sym_id) => {
+                self.words.push((span.start, name));
                 self.ctx.set_verbatim_flag(sym_id);
                 let mut tok = Token::ident(sym_id, span);
                 tok.bracketed = true;

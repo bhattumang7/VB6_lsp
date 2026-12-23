@@ -56,8 +56,11 @@ pub struct BoundImport {
     /// The text after `Lib`.
     pub library: Box<str>,
     /// The text after `Alias`; `#` and a number for a procedure imported by
-    /// ordinal. Without one the procedure is imported by its own name.
+    /// ordinal. Without one the procedure is imported by `name`.
     pub alias: Option<Box<str>>,
+    /// The name of the procedure as its `Declare` spells it, whatever the
+    /// spelling the name has in the end.
+    pub name: Box<str>,
 }
 
 /// A bound procedure parameter.

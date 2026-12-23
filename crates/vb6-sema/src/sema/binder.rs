@@ -911,8 +911,11 @@ impl<'a> Binder<'a> {
                     ExprNode::Literal { lit: AstLit::Str(text) } => Some(text.clone()),
                     _ => None,
                 };
-                let import = text(*lib)
-                    .map(|library| BoundImport { library, alias: alias.and_then(text) });
+                let import = text(*lib).map(|library| BoundImport {
+                    library,
+                    alias: alias.and_then(text),
+                    name: self.spans.import_name(id).unwrap_or_default().into(),
+                });
                 if let Some(declared) = self.procs.last_mut() {
                     declared.import = import;
                 }

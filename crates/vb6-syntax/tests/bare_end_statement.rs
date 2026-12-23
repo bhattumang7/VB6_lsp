@@ -69,10 +69,10 @@ fn an_else_does_not_end_a_bare_end() {
     let src = "Sub A()\n If a Then End Else q = 1\n q = 2\nEnd Sub\n";
     let p = parse(src);
     assert_eq!(p.found, vec![(0x9c6f, offset_of(src, "Else", 0), 4)]);
-    assert_eq!(body_shapes(&p), ["(if a {} -)", "(= q Int(2))"]);
+    assert_eq!(body_shapes(&p), ["(if A {} -)", "(= q Int(2))"]);
 
     // A colon between them does.
     let p = parse("Sub A()\n If a Then End: Else q = 1\nEnd Sub\n");
     assert_eq!(p.found, vec![]);
-    assert_eq!(body_shapes(&p), ["(if a {(end)} {(= q Int(1))})"]);
+    assert_eq!(body_shapes(&p), ["(if A {(end)} {(= q Int(1))})"]);
 }

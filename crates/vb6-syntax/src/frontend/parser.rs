@@ -29,6 +29,7 @@ use crate::frontend::token::{Kw, Lit, NumberFailure, Span, Token, TokenKind, Typ
 
 mod graphics;
 mod param_rules;
+mod skipped_text;
 use graphics::{ChainStart, GraphicsWord};
 
 // ── Binding-power table (Pratt) ───────────────────────────────────────────────
@@ -397,6 +398,8 @@ pub struct Parser<'src> {
     cc_stack: Vec<CcFrame>,
     /// One-token pushback for directive processing.
     cc_pending: Option<Token>,
+    /// The words read so far of a line in an inactive branch.
+    skipped_line: Vec<Token>,
     /// How names the module does not declare are resolved in constant expressions.
     external_names: Option<Box<declarations::ExternalResolver>>,
     /// The module-level names found by the declaration checks once the module is read.
@@ -690,6 +693,7 @@ impl<'src> Parser<'src> {
             module_kind: ModuleKind::Standard,
             cc_stack: Vec::new(),
             cc_pending: None,
+            skipped_line: Vec::new(),
             external_names: None,
             module_names: declared_names::ModuleNames::default(),
             cc_module_consts: Vec::new(),
@@ -938,6 +942,7 @@ impl<'src> Parser<'src> {
             }
             self.note_stream_end_or_full_table(&tok);
             if !self.cc_active() {
+                self.skip_inactive_token(&tok);
                 if tok.kind == TokenKind::Eof {
                     return tok;
                 }
@@ -964,6 +969,7 @@ impl<'src> Parser<'src> {
                 self.after_line_cont = Some(next);
             }
             if tok.kind == TokenKind::Eol {
+                self.scanner.end_line();
                 self.line_ends.push(tok.span.start);
                 self.line_continuations = self.continuations;
                 self.continuations = 0;
@@ -1626,6 +1632,11 @@ impl<'src> Parser<'src> {
             self.diagnostics.push_labeled(0x9c6f, span, "end of statement");
             self.skip_line();
         }
+    }
+
+    /// Settles the spelling of a name at its declaration.
+    fn declare_name(&mut self, name: &Token) {
+        self.scanner.declare(name);
     }
 
     /// Remember that a variable, a parameter or a procedure is declared; one called `Error`
@@ -3069,6 +3080,7 @@ impl<'src> Parser<'src> {
         self.after_colon = false; // the colon belongs to the label
         self.colon_on_line = false;
         let sym = name.sym.map(|s| s as u32).unwrap_or(0);
+        self.declare_name(&name);
         self.line_label_read = true;
         self.define_label(LabelRef::Name(sym), name.span);
         let id = arena.alloc(ExprNode::Label { target: LabelRef::Name(sym) });
@@ -3859,6 +3871,10 @@ impl<'src> Parser<'src> {
         let reported = self.diagnostics.len();
         let with_events = self.parse_with_events_prefix(is_const);
         let name = self.expect_decl_name();
+        if !self.in_enum_member {
+            // The member of an `Enum` is written like a statement, and spelled like a use.
+            self.declare_name(&name);
+        }
         if !self.reserved_names_allowed {
             self.note_declared_name(&name, !self.in_procedure);
         }
@@ -5465,6 +5481,7 @@ impl<'src> Parser<'src> {
             return;
         }
         self.cc_advance();
+        self.declare_name(&name_tok);
         let name = name_tok
             .sym
             .map(|id| self.scanner.name_key(self.scanner.sym_name(id as u32)))
@@ -5911,6 +5928,7 @@ impl<'src> Parser<'src> {
             self.diagnostics.push_labeled(ERR_EXPECTED_IDENT, span, "identifier");
         }
         let first = self.expect_decl_name();
+        self.declare_name(&first);
         let first_id = first.sym.map(|s| s as u32).unwrap_or(0);
         // The node spans the interface name (after any `Library.` qualifier).
         let (library, nid, name_span) = if self.eat(TokenKind::Kw(Kw::Dot)) {
@@ -6523,6 +6541,7 @@ impl<'src> Parser<'src> {
         self.error_var_local = false;
         self.local_names.clear();
         let name = self.expect_decl_name();
+        self.declare_name(&name);
         self.local_names.extend(name.sym.map(|sym| sym as u32));
         // Parameter list
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
@@ -6715,6 +6734,7 @@ impl<'src> Parser<'src> {
             }
         };
         let name = self.expect_decl_name();
+        self.declare_name(&name);
         self.local_names.extend(name.sym.map(|sym| sym as u32));
         let name_id = name.sym.map(|s| s as u32).unwrap_or(0);
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
@@ -6813,6 +6833,7 @@ impl<'src> Parser<'src> {
         self.reject_in_standard_module();
         self.advance(); // consume Event
         let name = self.expect_decl_name();
+        self.declare_name(&name);
         self.reject_name_suffix_as(&name, "Identifier without type suffix");
         let nid = name.sym.map(|s| s as u32).unwrap_or(0);
         let params = if self.eat(TokenKind::Kw(Kw::LParen)) {
@@ -6840,6 +6861,7 @@ impl<'src> Parser<'src> {
             return arena.alloc(ExprNode::Block { stmts: vec![] });
         };
         let name_tok = self.expect_decl_name();
+        self.declare_name(&name_tok);
         let name = name_tok.sym.map(|s| s as u32).unwrap_or(0);
         // A `Sub` returns nothing, so its name takes no type character.
         if kind == ProcKind::Sub {
@@ -6884,6 +6906,7 @@ impl<'src> Parser<'src> {
         };
         self.end_stmt();
         let id = arena.alloc(ExprNode::DeclareDecl { kind, name, lib, alias, params, ret_type });
+        self.node_spans.set_import_name(id, self.scanner.sym_name(name));
         self.set_span(id, name_tok.span);
         id
     }
@@ -7034,6 +7057,7 @@ impl<'src> Parser<'src> {
     fn parse_param(&mut self, arena: &mut ExprArena, in_declare: bool) -> NodeId {
         let mut flags = self.parse_param_modifiers();
         let name = self.expect_decl_name();
+        self.declare_name(&name);
         self.note_declared_name(&name, false);
         let nid = name.sym.map(|s| s as u32).unwrap_or(0);
         if self.eat(TokenKind::Kw(Kw::LParen)) {
@@ -7281,6 +7305,7 @@ impl<'src> Parser<'src> {
     fn parse_block_name(&mut self) -> Token {
         self.bracketed_name_ok = true;
         let name = self.expect_decl_name();
+        self.declare_name(&name);
         self.bracketed_name_ok = false;
         self.reject_name_suffix(&name);
         // A character that is no part of the language (a type character after a bracketed

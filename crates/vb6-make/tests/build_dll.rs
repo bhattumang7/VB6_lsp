@@ -356,22 +356,27 @@ fn a_public_class_variable_of_another_type_is_refused() {
     );
 }
 
+/// Builds a class with the public variables `names`, which its library must spell the same way.
+fn check_spelled_as_declared(test: &str, names: &[&str]) {
+    let declarations: String = names.iter().map(|name| format!("Public {name} As Long\r\n")).collect();
+    let text = class("Class1", "True", "True") + &declarations;
+    let folder = folder(test, PROJECT, &[("Class1.cls", &text)]);
+    let file = std::fs::read(build(&folder.input("p.vbp")).unwrap()).unwrap();
+    let variables: Vec<_> =
+        names.iter().map(|name| variable(name, Visibility::Public, TypeDesc::Simple(3))).collect();
+    let library = library_of(&variables);
+    let resources = Image::read(&file).resources();
+    assert_eq!(resources.iter().filter(|(_, _, data)| *data == library).count(), 1);
+}
+
 #[test]
-fn a_public_variable_whose_name_would_be_spelled_otherwise_is_refused() {
-    for (test, declarations, name) in [
-        // `B` is a word the language knows, which the name would come out as.
-        ("dll_spelling_word", "Public b As Long\r\n", "B"),
-        ("dll_spelling_second", "Public a As Long\r\nPublic base As Long\r\n", "Base"),
-    ] {
-        let text = class("Class1", "True", "True") + declarations;
-        let found = failure(test, PROJECT, &[("Class1.cls", &text)]);
-        match found {
-            BuildError::Unsupported { part, name: found } => {
-                assert_eq!((part, &*found), (Unsupported::ServerNameSpelling, name), "{test}");
-            }
-            other => panic!("{test}: {other:?}"),
-        }
-    }
+fn a_public_variable_named_like_the_word_b_is_spelled_as_declared() {
+    check_spelled_as_declared("dll_spelling_word", &["b"]);
+}
+
+#[test]
+fn a_second_public_variable_named_like_the_word_base_is_spelled_as_declared() {
+    check_spelled_as_declared("dll_spelling_second", &["a", "base"]);
 }
 
 #[test]

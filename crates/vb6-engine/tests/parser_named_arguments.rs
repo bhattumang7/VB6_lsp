@@ -42,7 +42,7 @@ fn render(ctx: &ScannerContext, arena: &ExprArena, id: NodeId) -> String {
 fn keyword_named_arguments_in_a_call_statement() {
     assert_eq!(
         body("c.ListItems.Add key:=s.key, text:=s.text"),
-        (0, vec!["(stmt (. (. c ListItems) Add) [(key:=(. s key)) (Text:=(. s Text))])".to_string()])
+        (0, vec!["(stmt (. (. c ListItems) Add) [(key:=(. s key)) (text:=(. s text))])".to_string()])
     );
 }
 
@@ -51,7 +51,7 @@ fn keyword_named_arguments_with_parentheses() {
     assert_eq!(
         body("x = f(Name:=1, Key:=2, Type:=3)"),
         (0, vec![
-            "(= x (call F [(Name:=Int(1)) (Key:=Int(2)) (Type:=Int(3))]))".to_string()
+            "(= x (call f [(Name:=Int(1)) (Key:=Int(2)) (Type:=Int(3))]))".to_string()
         ])
     );
 }

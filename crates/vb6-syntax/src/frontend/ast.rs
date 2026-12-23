@@ -553,6 +553,7 @@ pub type ExprArena = Arena<ExprNode>;
 pub struct NodeSpans {
     spans: Vec<Span>,
     by_val_args: std::collections::HashSet<NodeId>,
+    import_names: std::collections::HashMap<NodeId, Box<str>>,
 }
 
 impl NodeSpans {
@@ -563,6 +564,17 @@ impl NodeSpans {
     /// Record that the argument whose value is `id` was written with `ByVal`.
     pub fn mark_by_val(&mut self, id: NodeId) {
         self.by_val_args.insert(id);
+    }
+
+    /// Record the name of the `Declare` statement `id` as it is spelled there.
+    pub fn set_import_name(&mut self, id: NodeId, name: &str) {
+        self.import_names.insert(id, name.into());
+    }
+
+    /// The name the `Declare` statement `id` imports when it has no `Alias`: its own, as spelled
+    /// there. A later declaration that spells the name another way does not change it.
+    pub fn import_name(&self, id: NodeId) -> Option<&str> {
+        self.import_names.get(&id).map(|name| &**name)
     }
 
     /// Whether `id` is the value of an argument written with `ByVal`.

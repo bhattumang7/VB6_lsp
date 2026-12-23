@@ -208,13 +208,13 @@ Sub S()\nEnd Sub\n";
     for in_project in [false, true] {
         let bound = module(src, ModuleKind::Standard, in_project);
         let imports: Vec<Option<BoundImport>> = bound.procs.iter().map(|p| p.import.clone()).collect();
-        let from = |library: &str, alias: Option<&str>| {
-            Some(BoundImport { library: library.into(), alias: alias.map(Into::into) })
+        let from = |library: &str, alias: Option<&str>, name: &str| {
+            Some(BoundImport { library: library.into(), alias: alias.map(Into::into), name: name.into() })
         };
         let expected = [
-            from("User32.dll", None),
-            from("kernel32", Some("GetTickCount")),
-            from("x", Some("#12")),
+            from("User32.dll", None, "A"),
+            from("kernel32", Some("GetTickCount"), "B"),
+            from("x", Some("#12"), "C"),
             None,
         ];
         assert_eq!(imports, expected);
