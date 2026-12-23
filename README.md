@@ -319,4 +319,4 @@ vb6-lsp/
 
 ## License
 
-MIT
+GPL-3.0
