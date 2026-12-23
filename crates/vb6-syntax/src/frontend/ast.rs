@@ -284,8 +284,16 @@ pub enum ExprNode {
     MidAssign { byte_oriented: bool, dollar: bool, args: NodeId, value: NodeId },
 
     /// Procedure declaration (Sub/Function/Property).
-    /// `params` is the parameter `ArgList`; `ret_type` the return type-spec.
-    ProcDecl { kind: ProcKind, name: u32, params: Option<NodeId>, ret_type: Option<NodeId>, body: NodeId },
+    /// `params` is the parameter `ArgList`; `ret_type` the return type-spec. `is_static` is set
+    /// for a procedure declared `Static`: its variables keep their values between calls.
+    ProcDecl {
+        kind: ProcKind,
+        name: u32,
+        params: Option<NodeId>,
+        ret_type: Option<NodeId>,
+        body: NodeId,
+        is_static: bool,
+    },
 
     // ── Structural nodes ──────────────────────────────────────────────────────
 

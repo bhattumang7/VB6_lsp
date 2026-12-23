@@ -152,7 +152,8 @@ impl Parsed {
             ExprNode::EnumDecl { name, members } => format!("(Enum {} {})", self.name(*name), list(members)),
             ExprNode::TypeDecl { name, members } => format!("(Type {} {})", self.name(*name), list(members)),
             ExprNode::EventDecl { name, params } => format!("(Event {} {})", self.name(*name), self.show(*params)),
-            ExprNode::ProcDecl { kind, name, params, ret_type, body } => {
+            ExprNode::ProcDecl { kind, name, params, ret_type, body, is_static } => {
+                let modifier = if *is_static { "static " } else { "" };
                 let k = match kind {
                     ProcKind::Sub => "Sub",
                     ProcKind::Function => "Function",
@@ -160,7 +161,7 @@ impl Parsed {
                     ProcKind::PropLet => "PropLet",
                     ProcKind::PropSet => "PropSet",
                 };
-                format!("({k} {} params={} ret={} {})", self.name(*name), opt(params), opt(ret_type), self.show(*body))
+                format!("({modifier}{k} {} params={} ret={} {})", self.name(*name), opt(params), opt(ret_type), self.show(*body))
             }
             ExprNode::DeclareDecl { kind, name, params, ret_type, .. } => {
                 let k = if *kind == ProcKind::Sub { "Sub" } else { "Function" };
@@ -261,9 +262,10 @@ pub fn show(p: &Parsed, id: NodeId) -> String {
         ExprNode::Attribute { target, name, values } => {
             format!("(attribute {:?} {} [{}])", target.map(|t| p.name(t)), p.name(*name), list(values))
         }
-        ExprNode::ProcDecl { kind, name, params, ret_type, body } => {
+        ExprNode::ProcDecl { kind, name, params, ret_type, body, is_static } => {
+            let modifier = if *is_static { "static " } else { "" };
             let opt = |n: &Option<NodeId>| n.map_or("-".to_string(), |n| p.show(n));
-            format!("(proc {kind:?} {} params={} ret={} {})", p.name(*name), opt(params), opt(ret_type), show(p, *body))
+            format!("({modifier}proc {kind:?} {} params={} ret={} {})", p.name(*name), opt(params), opt(ret_type), show(p, *body))
         }
         ExprNode::DimItem { .. }
         | ExprNode::DeclareDecl { .. }

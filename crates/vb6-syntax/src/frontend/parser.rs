@@ -6571,7 +6571,8 @@ impl<'src> Parser<'src> {
         }
         self.end_stmt();
         let body = self.parse_procedure_body(arena, kind);
-        let id = arena.alloc(ExprNode::ProcDecl { kind, name: name_id, params, ret_type, body });
+        let is_static = trailing_static || self.static_prefix;
+        let id = arena.alloc(ExprNode::ProcDecl { kind, name: name_id, params, ret_type, body, is_static });
         self.set_span(id, name.span);
         if trailing_static {
             self.decl_static.insert(id.0);

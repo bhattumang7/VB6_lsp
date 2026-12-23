@@ -273,6 +273,8 @@ struct Binder<'a> {
     /// body pass can bind `Optional` default-value expressions, which live in the
     /// parameter list rather than the body block.
     proc_param_nodes: Vec<Option<NodeId>>,
+    /// The bodies of the procedures declared `Static`.
+    static_bodies: std::collections::HashSet<u32>,
     /// Return type-spec node per proc (aligned with `procs`), bound with the
     /// parameters so a named return type is a use of that type.
     proc_ret_nodes: Vec<Option<NodeId>>,
@@ -390,6 +392,7 @@ impl<'a> Binder<'a> {
             inference: HashMap::new(),
             inferred_nodes: std::collections::HashSet::new(),
             variable_required: std::collections::HashSet::new(),
+            static_bodies: std::collections::HashSet::new(),
             ambiguous_nodes: HashMap::new(),
             var_sem: Vec::new(),
             ret_sem: Vec::new(),
@@ -763,7 +766,10 @@ impl<'a> Binder<'a> {
 
     fn collect_top_decl(&mut self, id: NodeId) {
         match self.arena.get(id) {
-            ExprNode::ProcDecl { kind, name, params, ret_type, body } => {
+            ExprNode::ProcDecl { kind, name, params, ret_type, body, is_static } => {
+                if *is_static {
+                    self.static_bodies.insert(body.0);
+                }
                 self.collect_top_proc(id, *kind, *name, *params, *ret_type, *body);
             }
             ExprNode::Block { stmts } => {
@@ -1124,7 +1130,14 @@ impl<'a> Binder<'a> {
             local_names.push(self.decl_types.proc_rets.get(proc_idx).cloned().flatten());
         }
         self.proc_diag_mark = self.diagnostics.len();
+        let own = locals.len();
         self.collect_locals(proc_idx, body_id, &mut locals, &mut local_names);
+        if self.static_bodies.contains(&body_id.0) {
+            // Every variable declared in a `Static` procedure is static; its result is not.
+            for local in locals.iter_mut().skip(own).filter(|local| !local.is_const) {
+                local.is_static = true;
+            }
+        }
         self.check_frame_size(&locals);
         if self.project.is_some() {
             let sems = locals

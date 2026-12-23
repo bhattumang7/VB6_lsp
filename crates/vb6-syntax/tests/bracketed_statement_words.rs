@@ -98,13 +98,14 @@ fn the_words_that_begin_a_declaration_of_a_class() {
 
 #[test]
 fn property_after_access_words_may_be_bracketed() {
-    let shape = "(proc PropGet A params=[] ret=- {})";
     for head in ["Public", "Private", "Friend", "Static", "Public Static", "Static Private", "[Public]"] {
+        let modifier = if head.contains("Static") { "static " } else { "" };
+        let shape = format!("({modifier}proc PropGet A params=[] ret=- {{}})");
         // The second procedure shows that the word also ends the one before it.
         let src = format!("{head} [Property] Get A()\nEnd Property\n{head} [Property] Get B()\nEnd Property\n");
         let p = parse_kind(&src, ModuleKind::Class);
         assert_eq!(p.found, vec![], "{head}");
-        assert_eq!(tops(&p), [shape.to_string(), shape.replace(" A ", " B ")], "{head}");
+        assert_eq!(tops(&p), [shape.clone(), shape.replace(" A ", " B ")], "{head}");
     }
 }
 

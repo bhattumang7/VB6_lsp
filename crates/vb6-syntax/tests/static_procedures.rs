@@ -71,8 +71,23 @@ fn every_static_procedure_spelling() {
     assert_eq!(kinds, vec![ProcKind::Function, ProcKind::Sub, ProcKind::Sub, ProcKind::PropGet, ProcKind::Sub]);
     let st: Vec<bool> = p.iter().map(|(n, _)| o.stat.contains(&n.0)).collect();
     assert_eq!(st, vec![true, true, true, true, false]);
+    let marked: Vec<bool> = p
+        .iter()
+        .map(|(n, _)| matches!(o.arena.get(*n), ExprNode::ProcDecl { is_static: true, .. }))
+        .collect();
+    assert_eq!(marked, st);
     assert_eq!(o.public.get(&p[0].0 .0), Some(&true));
     assert!(o.friend.contains(&p[1].0 .0));
     assert_eq!(o.public.get(&p[2].0 .0), None);
     assert_eq!(o.public.get(&p[3].0 .0), Some(&false));
+}
+
+#[test]
+fn static_after_the_parameters_marks_the_procedure_too() {
+    let o = parse("Sub A() Static\nEnd Sub\nSub B()\nEnd Sub\nSub C()\nEnd Sub\n");
+    let marked: Vec<bool> = procs(&o)
+        .iter()
+        .map(|(n, _)| matches!(o.arena.get(*n), ExprNode::ProcDecl { is_static: true, .. }))
+        .collect();
+    assert_eq!(marked, vec![true, false, false]);
 }

@@ -37,7 +37,7 @@ fn render(p: &Parsed, id: NodeId) -> String {
         _ => panic!("expected ArgList"),
     };
     match p.arena.get(id) {
-        ExprNode::ProcDecl { kind, name: n, params, ret_type, body } => {
+        ExprNode::ProcDecl { kind, name: n, params, ret_type, body, .. } => {
             let k = match kind {
                 ProcKind::Sub => "Sub",
                 ProcKind::Function => "Function",
