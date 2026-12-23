@@ -1155,14 +1155,22 @@ fn store_select_subject(
     out: &mut Code,
 ) -> Result<i16, LowerErrorKind> {
     let id = unparenthesized(id, expr_arena);
-    // The order of the temporaries of a class's string read here is not
-    // implemented.
-    if class_string_read(ctx, id, expr_arena).is_some() {
-        return Err(LowerErrorKind::UnsupportedNode);
-    }
     let mut offset = 0;
     releasing(ctx, out, |out| {
-        if is_kept(ctx, id, expr_arena) {
+        if let Some((base, access)) = class_string_read(ctx, id, expr_arena) {
+            // The read's temporary hands its string over to the subject's.
+            let outer = ctx.string_receiver.replace(Some(access));
+            let mut arena = NodeArena::new();
+            let value = lower_class_field_get(ctx, base, access, false, &mut arena);
+            ctx.string_receiver.set(outer);
+            let value = value?;
+            offset = ctx.temps.borrow_mut().hold(subj_frame);
+            let mut emitter = Emitter::new(&arena);
+            emitter.emit_expr(value, 2);
+            out.append(&emitter.into_code());
+            out.push(0x31);
+            out.extend_from_slice(&offset.to_le_bytes());
+        } else if is_kept(ctx, id, expr_arena) {
             // A computed string is moved into the temporary.
             release(ctx, emit_computed_string(ctx, id, expr_arena, out)?);
             offset = ctx.temps.borrow_mut().hold(subj_frame);

@@ -236,19 +236,25 @@ fn lower_instr_operand(
     } else {
         (None, arg_ids[0], arg_ids[1])
     };
-    // The two searched operands must be Strings.
-    for s in [s1, s2] {
-        if !matches!(ctx.module.types.get(&s.0), Some(VbaType::String)) {
-            return Err(LowerErrorKind::UnsupportedNode);
-        }
-    }
     let mut bytes = Code::new();
     match start {
-        Some(st) => bytes.append(&lower_expr_to_bytes_coerced(ctx, st, expr_arena, Some(8))?),
+        Some(st) => {
+            // A start made from a new string is kept at a different point,
+            // which is not implemented.
+            let st_value = unparenthesized(st, expr_arena);
+            if super::condition::is_kept(ctx, st_value, expr_arena) {
+                return Err(LowerErrorKind::UnsupportedNode);
+            }
+            bytes.append(&lower_expr_to_bytes_coerced(ctx, st, expr_arena, Some(8))?)
+        }
         None => bytes.extend_from_slice(&[0xf5, 0x01, 0x00, 0x00, 0x00]),
     }
-    bytes.extend(lower_expr_to_bytes(ctx, s1, expr_arena)?);
-    bytes.append(&lower_expr_to_bytes(ctx, s2, expr_arena)?);
+    let mut strings = NodeArena::new();
+    for node in super::condition::searched_strings(ctx, [s1, s2], expr_arena, &mut strings)? {
+        let mut emitter = Emitter::new(&strings);
+        emitter.emit_expr(node, 1);
+        bytes.append(&emitter.into_code());
+    }
     // The omitted compare argument follows `Option Compare`.
     bytes.push(0xf5);
     bytes.extend_from_slice(&(ctx.module.option_compare as i32).to_le_bytes());

@@ -6,14 +6,14 @@ use vb6_syntax::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, UnOpKind
 use vb6_syntax::support::arena::NodeId;
 
 use super::coerce::conversion_tag;
-use super::assign::{class_string_read, emit_class_string_read};
+use super::assign::{class_string_read, emit_class_string_read, variable_slot};
 use super::decl::alloc_concat_temp;
 use super::expr::{
     lower_binop, lower_expr, lower_lit, unary_node_opcode, unparenthesized, whole_constant,
 };
 use super::stmt::{lower_converted, negate_comparison};
 use super::variant_operators::{
-    emit_computed_string, is_computed_string, is_variant_value,
+    emit_computed_string, is_computed_string, is_variable, is_variant_value,
     lower_variant_truth,
     string_bytes, Releases,
 };
@@ -170,7 +170,7 @@ pub(super) fn releasing(
 }
 
 /// How an operand of an operator gets its string.
-enum StringOperand {
+pub(super) enum StringOperand {
     /// It is read where it is.
     Plain(NodeRef),
     /// It is made by this code, and is then kept in a temporary.
@@ -183,6 +183,22 @@ enum StringOperand {
 /// statement using it.
 pub(super) fn is_kept(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     is_computed_string(ctx, id, expr_arena) || class_string_read(ctx, id, expr_arena).is_some()
+}
+
+/// The new string made of the `Variant` variable `id`, which is read by its
+/// address.
+fn variant_variable_string(ctx: &LowerCtx, id: NodeId) -> Result<Code, LowerErrorKind> {
+    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
+    let (source, _) = variable_slot(ctx, resolution)?;
+    let target = conversion_tag(&VbaType::String).ok_or(LowerErrorKind::UnsupportedType)?;
+    let variant = conversion_tag(&VbaType::Variant).ok_or(LowerErrorKind::UnsupportedType)?;
+    let mut code = Code::new();
+    source.emit_address(ctx, &mut code);
+    let arena = NodeArena::new();
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_conversion(i32::from(target), i32::from(variant));
+    code.append(&emitter.into_code());
+    Ok(code)
 }
 
 /// How a value of a `Case` clause of a `String` subject gets its string.
@@ -215,14 +231,18 @@ pub(super) fn string_case_values(
         } else {
             match ctx.module.types.get(&id.0) {
                 Some(VbaType::String) => CaseValue::Plain(lower_expr(ctx, id, expr_arena, arena)?),
-                Some(VbaType::Variant | VbaType::Object) | None => {
-                    return Err(LowerErrorKind::UnsupportedType)
+                // The string of a `Variant` made by an operator or a procedure
+                // is handed over differently, which is not implemented.
+                Some(VbaType::Variant) if is_variable(ctx, id, expr_arena) => {
+                    CaseValue::Made(variant_variable_string(ctx, id)?)
                 }
+                Some(VbaType::Variant) => return Err(LowerErrorKind::UnsupportedType),
+                Some(VbaType::Object) | None => return Err(LowerErrorKind::UnsupportedType),
                 // Another type's value, a constant's too, is converted when run.
                 Some(_) => {
                     let tag = vba_type_to_node_tag(&VbaType::String)
                         .ok_or(LowerErrorKind::UnsupportedType)?;
-                    let (value, _) = lower_converted(ctx, id, expr_arena, Some(tag), 2)?;
+    let (value, _) = lower_converted(ctx, id, expr_arena, Some(tag), 2)?;
                     CaseValue::Made(value)
                 }
             }
@@ -284,30 +304,108 @@ pub(super) fn kept_string_operands<const N: usize>(
     }
     let mut operands = Vec::with_capacity(N);
     for id in ids {
-        let mut code = Code::new();
-        operands.push(if let Some(read) = class_string_read(ctx, id, expr_arena) {
-            let temp = emit_class_string_read(ctx, read, &mut code)?;
-            StringOperand::Read(code, temp)
-        } else if is_kept(ctx, id, expr_arena) {
-            release(ctx, emit_computed_string(ctx, id, expr_arena, &mut code)?);
-            StringOperand::Made(code)
-        } else {
-            StringOperand::Plain(lower_expr(ctx, id, expr_arena, arena)?)
-        });
+        operands.push(string_operand(ctx, id, expr_arena, arena)?);
     }
-    let nodes: Vec<NodeRef> = operands
-        .into_iter()
-        .map(|operand| match operand {
-            StringOperand::Plain(node) => node,
-            StringOperand::Made(mut code) => {
-                release(ctx, vec![alloc_concat_temp(ctx, &mut code)]);
-                string_bytes(&code, arena)
-            }
-            StringOperand::Read(code, temp) => {
-                release(ctx, vec![temp]);
-                string_bytes(&code, arena)
-            }
-        })
-        .collect();
+    let mut nodes = Vec::with_capacity(N);
+    for operand in operands {
+        nodes.push(keep(ctx, operand, arena));
+    }
     nodes.try_into().map(Some).map_err(|_| LowerErrorKind::UnsupportedNode)
+}
+
+/// The first part of keeping a string operand: what its own parts need.
+fn string_operand(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<StringOperand, LowerErrorKind> {
+    let mut code = Code::new();
+    Ok(if let Some(read) = class_string_read(ctx, id, expr_arena) {
+        let temp = emit_class_string_read(ctx, read, &mut code)?;
+        StringOperand::Read(code, temp)
+    } else if is_kept(ctx, id, expr_arena) {
+        release(ctx, emit_computed_string(ctx, id, expr_arena, &mut code)?);
+        StringOperand::Made(code)
+    } else {
+        StringOperand::Plain(lower_expr(ctx, id, expr_arena, arena)?)
+    })
+}
+
+/// The second part: the string is put in its temporary, where it needs one,
+/// and listed for release.
+pub(super) fn keep(ctx: &LowerCtx, operand: StringOperand, arena: &mut NodeArena) -> NodeRef {
+    match operand {
+        StringOperand::Plain(node) => node,
+        StringOperand::Made(mut code) => {
+            release(ctx, vec![alloc_concat_temp(ctx, &mut code)]);
+            string_bytes(&code, arena)
+        }
+        StringOperand::Read(code, temp) => {
+            release(ctx, vec![temp]);
+            string_bytes(&code, arena)
+        }
+    }
+}
+
+/// The first part of an operand a statement or function takes as a string. A
+/// number, or a `Variant` variable, is converted to a new string. Nothing is
+/// kept until [`keep`] is called.
+pub(super) fn string_argument(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<StringOperand, LowerErrorKind> {
+    let id = unparenthesized(id, expr_arena);
+    match ctx.module.types.get(&id.0) {
+        Some(VbaType::String) => return string_operand(ctx, id, expr_arena, arena),
+        Some(
+            VbaType::Byte
+            | VbaType::Boolean
+            | VbaType::Integer
+            | VbaType::Long
+            | VbaType::Single
+            | VbaType::Double
+            | VbaType::Currency
+            | VbaType::Date,
+        ) => {}
+        Some(VbaType::Variant) if is_variable(ctx, id, expr_arena) => {
+            return Ok(StringOperand::Made(variant_variable_string(ctx, id)?));
+        }
+        // Computed `Variant`, object and fixed-length values are not implemented.
+        _ => return Err(LowerErrorKind::UnsupportedType),
+    }
+    let tag = vba_type_to_node_tag(&VbaType::String).ok_or(LowerErrorKind::UnsupportedType)?;
+    let (value, _) = lower_converted(ctx, id, expr_arena, Some(tag), 2)?;
+    Ok(StringOperand::Made(value))
+}
+
+/// The two strings `InStr` searches. A value of another type is converted to a
+/// new string. The parts of both are computed in source order; the temporaries
+/// keeping the strings are then taken, and released, for the second string
+/// first. A string that has to be kept is refused where the statement would not
+/// release it.
+pub(super) fn searched_strings(
+    ctx: &LowerCtx,
+    ids: [NodeId; 2],
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<[NodeRef; 2], LowerErrorKind> {
+    let operand = |id: NodeId, arena: &mut NodeArena| -> Result<StringOperand, LowerErrorKind> {
+        // `InStr` of a `Variant` is another function, which is not implemented.
+        if ctx.module.types.get(&unparenthesized(id, expr_arena).0) == Some(&VbaType::Variant) {
+            return Err(LowerErrorKind::UnsupportedType);
+        }
+        string_argument(ctx, id, expr_arena, arena)
+    };
+    let operands = [operand(ids[0], arena)?, operand(ids[1], arena)?];
+    let kept = operands.iter().any(|operand| !matches!(operand, StringOperand::Plain(_)));
+    if kept && ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let [first, second] = operands;
+    let second = keep(ctx, second, arena);
+    let first = keep(ctx, first, arena);
+    Ok([first, second])
 }

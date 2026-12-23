@@ -175,7 +175,6 @@ fn a_join_that_nothing_would_release_is_refused() {
     for statement in [
         "n = s & t",
         "n = CLng(s & t)",
-        "n = InStr(s & t, s)",
         "n = -(s & t)",
         "n = (s + t) + 1",
     ] {
@@ -208,4 +207,45 @@ fn strings_added_are_moved_into_the_variable() {
 #[test]
 fn a_printed_string_field_is_released_after_the_statement() {
     check("Print #1, o.F", format!("{} 6c 4c ff f4 01 ff 0e 02 00 0c 00 2f 4c ff 14", get("4c ff")));
+}
+
+/// The reads of both strings come in source order; the second string is listed
+/// for release ahead of the first.
+#[test]
+fn a_string_searched_by_instr_is_released_after_the_statement() {
+    check(
+        "n = InStr(o.F, o.F)",
+        format!(
+            "f5 01 00 00 00 {} 6c 4c ff {} 6c 48 ff f5 00 00 00 00 fe fd 71 6c ff \
+             32 04 00 48 ff 4c ff 14",
+            get("4c ff"),
+            get("48 ff")
+        ),
+    );
+    check(
+        "n = InStr(t & s, o.F)",
+        format!(
+            "f5 01 00 00 00 6c 70 ff 6c 74 ff 2a 23 48 ff {} 6c 4c ff f5 00 00 00 00 fe fd \
+             71 6c ff 32 04 00 4c ff 48 ff 14",
+            get("4c ff")
+        ),
+    );
+}
+/// The subject of a `Select Case` takes the read's string over, as a variable
+/// does: the temporary of the read is emptied, and nothing is released. It is
+/// taken ahead of the subject's own temporary.
+#[test]
+fn a_selected_string_is_moved_into_the_subject() {
+    let subject = format!("{} 3e 4c ff 31 48 ff", get("4c ff"));
+    check("Select Case o.F\nEnd Select", format!("{subject} 14"));
+    check(
+        "Select Case (o.F)\nCase t\nEnd Select",
+        format!("{subject} 6c 48 ff 6c 70 ff fb 30 1c 1f 00 14"),
+    );
+    // The clause is a statement of its own and takes the temporary of the read
+    // again, keeping its string there until the comparison is made.
+    check(
+        "Select Case o.F\nCase o.F\nEnd Select",
+        format!("{subject} 6c 48 ff {} 6c 4c ff fb 30 2f 4c ff 1c 30 00 14", get("4c ff")),
+    );
 }

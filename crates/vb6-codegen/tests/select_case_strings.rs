@@ -120,10 +120,19 @@ fn unimplemented_string_select_values_are_refused() {
         Err(LowerErrorKind::UnsupportedNode)
     );
     for body in [
-        "Dim v As Variant\nSelect Case a\nCase v\nEnd Select",
+        "Dim v As Variant\nSelect Case a\nCase v + 1\nEnd Select",
         "Dim f As String * 4\nSelect Case a\nCase f\nEnd Select",
         "Dim f As String * 4\nSelect Case f\nEnd Select",
     ] {
         assert_eq!(code(body), Err(LowerErrorKind::UnsupportedType), "{body}");
     }
+}
+
+/// A `Variant` variable is converted to a new string, as a number is.
+#[test]
+fn a_variant_variable_in_a_string_select_is_converted_and_kept() {
+    check(
+        "Dim v As Variant\nSelect Case a\nCase v\nEnd Select",
+        "6c 78 ff 43 58 ff 6c 58 ff 04 5c ff fc 02 23 54 ff fb 30 2f 54 ff 1c 19 00 14",
+    );
 }

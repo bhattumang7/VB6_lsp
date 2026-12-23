@@ -305,11 +305,11 @@ not_implemented!(width, "Width #", "Width #1, 80");
 
 #[test]
 fn name_moves_a_file() {
-    // emission order: old path, new path
+    // Emitted old path first; the new path is kept, and released, first.
     check(r#"Name "a" As "b""#, "1b 00 00 1b 01 00 fb fb 14");
     check(
         "Dim p As String\nName p & \"1\" As p & \"2\"",
-        "6c 78 ff 1b 00 00 2a 23 74 ff 6c 78 ff 1b 01 00 2a 23 70 ff fb fb 32 04 00 74 ff 70 ff 14",
+        "6c 78 ff 1b 00 00 2a 23 70 ff 6c 78 ff 1b 01 00 2a 23 74 ff fb fb 32 04 00 74 ff 70 ff 14",
     );
 }
 
@@ -347,7 +347,6 @@ fn an_item_list_statement_rejects_a_whole_array() {
     rejects("Dim a(3) As Long\nPrint #1, a", LowerErrorKind::UnsupportedType);
 }
 
-not_implemented!(number_from_a_call, "call's string or Variant result", "Close #Len(Chr$(65))");
 not_implemented!(number_from_a_constant_copy, "constant copy", "Const c = 1\nDim n As Long\nGet 1, , c");
 
 #[test]
@@ -355,4 +354,147 @@ not_implemented!(number_from_a_constant_copy, "constant copy", "Const c = 1\nDim
 fn get_record() {
     let _ = compile("Type Point\n x As Long\nEnd Type\nSub S()\nDim p As Point\nGet 1, , p\nEnd Sub\n");
 }
-not_implemented!(path_from_a_variant, "file statement string", "Dim v\nOpen v For Input As #1");
+
+// ── Operands made by calls ───────────────────────────────────────────────────
+
+/// A module with `F`, returning a `String`, and `N`, taking one and returning an
+/// `Integer`, followed by `S`.
+fn calling(statements: &str) -> Result<Vec<u8>, LowerErrorKind> {
+    let source = format!(
+        "Function F() As String\nEnd Function\n\
+         Function N(ByVal x As String) As Integer\nEnd Function\n\
+         Sub S()\n{statements}\nEnd Sub\n"
+    );
+    let mut ctx = ScannerContext::new(1, 1, 0x0409);
+    ctx.intern_keywords();
+    let mut arena = ExprArena::new();
+    let mut parser = Parser::new(&mut ctx, source.as_bytes());
+    let top = parser.parse_module(&mut arena);
+    assert!(parser.diagnostics.is_empty(), "source has diagnostics: {source}");
+    let spans = std::mem::take(&mut parser.node_spans);
+    let visibility = std::mem::take(&mut parser.decl_public);
+    drop(parser);
+    let module = bind(&ctx, &arena, &top, &spans, &visibility);
+    lower_module(&module, &arena, 0x0008)
+        .map(|mut lowered| lowered.procs.remove(2).code)
+        .map_err(|error| error.kind)
+}
+
+#[track_caller]
+fn check_calling(statements: &str, expected: &str) {
+    assert_eq!(calling(statements), Ok(hex(expected)), "{statements}");
+}
+
+const CALL_F: &str = "0b 00 00 00 00";
+
+#[test]
+fn a_called_path_is_kept_until_the_file_is_open() {
+    check_calling(
+        "Open F For Input As #1",
+        &format!("{CALL_F} 23 78 ff f4 01 f4 ff fe 5d 01 00 2f 78 ff 14"),
+    );
+}
+
+/// The record length is converted first, then the channel, then the path.
+#[test]
+fn open_converts_the_length_then_the_channel_then_the_path() {
+    check_calling(
+        "Open F() For Input As #F() Len = F()",
+        &format!(
+            "{CALL_F} 23 70 ff {CALL_F} 23 74 ff fc 1b {CALL_F} 23 78 ff fc 1b \
+             fe 5d 01 00 32 06 00 78 ff 74 ff 70 ff 14"
+        ),
+    );
+}
+
+#[test]
+fn name_keeps_the_new_path_first() {
+    check_calling(
+        "Name F() As F()",
+        &format!("{CALL_F} 23 74 ff {CALL_F} 23 78 ff fb fb 32 04 00 78 ff 74 ff 14"),
+    );
+}
+
+#[test]
+fn seek_converts_the_position_first() {
+    check_calling(
+        "Seek F(), F()",
+        &format!("{CALL_F} 23 74 ff fc 1b {CALL_F} 23 78 ff 50 fb fa 32 04 00 78 ff 74 ff 14"),
+    );
+}
+
+#[test]
+fn a_single_channel_from_a_string_is_released_after_the_close() {
+    check_calling("Close #F()", &format!("{CALL_F} 23 78 ff fc 1b fd 3d 2f 78 ff 14"));
+}
+
+#[test]
+fn a_number_computed_from_a_new_string_is_released_after_the_statement() {
+    check("Close #Len(Chr$(65))", "f5 41 00 00 00 0b 00 00 04 00 23 78 ff 4a e4 fd 3d 2f 78 ff 14");
+    check_calling(
+        "Dim a As String\nLine Input #N(a & a), a",
+        "6c 78 ff 6c 78 ff 2a 23 74 ff 0b 00 00 04 00 04 78 ff fc c0 2f 74 ff 14",
+    );
+    check_calling(
+        "Dim a As String\nLock #N(a & a), N(a & a)",
+        "6c 78 ff 6c 78 ff 2a 23 74 ff 0b 00 00 04 00 6c 78 ff 6c 78 ff 2a 23 70 ff \
+         0b 00 00 04 00 e7 f5 00 00 00 00 fe 5e 04 00 32 04 00 74 ff 70 ff 14",
+    );
+}
+
+#[test]
+fn a_variant_variable_as_path_is_converted_and_kept() {
+    check("Dim v\nOpen v For Input As #1", "04 6c ff fc 02 23 68 ff f4 01 f4 ff fe 5d 01 00 2f 68 ff 14");
+}
+
+/// The channels are converted, and so kept and released, last first; all are
+/// released after the last file is closed.
+#[test]
+fn several_channels_are_released_after_the_last_close() {
+    check_calling(
+        "Close #F(), #F()",
+        &format!(
+            "{CALL_F} 23 78 ff fc 1b fd 3d {CALL_F} 23 74 ff fc 1b fd 3d \
+             32 04 00 78 ff 74 ff 14"
+        ),
+    );
+    check_calling(
+        "Close #F(), #2",
+        &format!("f4 02 fd 3d {CALL_F} 23 78 ff fc 1b fd 3d 2f 78 ff 14"),
+    );
+}
+
+/// The last record is converted first, then the first, then the channel.
+#[test]
+fn lock_converts_its_operands_last_first() {
+    check_calling(
+        "Lock #F(), F() To F()",
+        &format!(
+            "{CALL_F} 23 70 ff fc 1b {CALL_F} 23 74 ff 50 {CALL_F} 23 78 ff 50 \
+             fe 5e 02 00 32 06 00 78 ff 74 ff 70 ff 14"
+        ),
+    );
+}
+
+#[test]
+fn get_and_put_convert_the_record_before_the_channel() {
+    for (statement, operation) in [("Get", "fc 76"), ("Put", "fc 78")] {
+        check_calling(
+            &format!("Dim n As Long\n{statement} #F(), F(), n"),
+            &format!(
+                "{CALL_F} 23 70 ff fc 1b {CALL_F} 23 74 ff 50 04 78 ff f5 04 00 00 00 \
+                 {operation} 32 04 00 74 ff 70 ff 14"
+            ),
+        );
+    }
+}
+
+/// Where the channel of `Input #` keeps a string, the statement is not
+/// implemented.
+#[test]
+fn a_kept_string_in_an_input_channel_is_refused() {
+    assert_eq!(
+        calling("Dim a As String\nInput #N(a & a), a"),
+        Err(LowerErrorKind::UnsupportedNode)
+    );
+}

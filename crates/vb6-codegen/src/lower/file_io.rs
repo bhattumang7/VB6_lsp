@@ -6,13 +6,14 @@ use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
 use super::assign::{
-    class_string_read, emit_class_string_read, emit_concat_operands, join_leaves, join_parts,
+    class_string_read, emit_class_string_read, join_leaves, join_parts,
     string_call, variable_slot,
 };
-use super::condition::{is_kept, kept_string_operands, release, releasing};
+use super::condition::{
+    is_kept, keep, kept_string_operands, release, releasing, string_argument, StringOperand,
+};
 use super::decl::*;
 use super::expr::*;
-use super::intrinsics::emit_temp_release_list;
 use super::variant_operators::emit_computed_string;
 
 const INTEGER: u16 = 6;
@@ -56,37 +57,6 @@ fn emit_tree(arena: &NodeArena, root: NodeRef) -> Code {
     emitter.into_code()
 }
 
-/// Whether evaluating `node` creates an owned temporary (a concatenation, or a
-/// string or Variant result of a call) that must be released after the statement.
-fn creates_temp(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
-    match module.builtins.get(&node.0) {
-        Some(BuiltinCall::RuntimeVariant { .. } | BuiltinCall::RuntimeString { .. }) => return true,
-        // `CStr` of a `String` is the string itself.
-        Some(BuiltinCall::Convert(VbaType::String)) if !is_string_argument(module, node, expr_arena) => {
-            return true;
-        }
-        _ => {}
-    }
-    match expr_arena.get(node) {
-        ExprNode::BinOp { op: BinOpKind::Cat, .. } => return true,
-        ExprNode::Call { func, .. }
-            if names_procedure(module.resolutions.get(&func.0))
-                && matches!(
-                    module.types.get(&node.0),
-                    Some(VbaType::String | VbaType::Variant) | None
-                ) =>
-        {
-            return true;
-        }
-        _ => {}
-    }
-    let mut found = false;
-    expr_arena.get(node).for_each_child(&mut |child| {
-        found = found || creates_temp(module, child, expr_arena);
-    });
-    found
-}
-
 /// Whether the only argument of the call `node` is a `String`.
 fn is_string_argument(module: &BoundModule, node: NodeId, expr_arena: &ExprArena) -> bool {
     let ExprNode::Call { args, .. } = expr_arena.get(node) else { return false };
@@ -94,106 +64,110 @@ fn is_string_argument(module: &BoundModule, node: NodeId, expr_arena: &ExprArena
     matches!(args.as_slice(), [a] if module.types.get(&a.0) == Some(&VbaType::String))
 }
 
-/// A value consumed by the statement without creating a temporary.
-fn lower_plain_value(
-    ctx: &LowerCtx,
-    node: NodeId,
-    expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
-    let node = unwrap_parens(node, expr_arena);
-    if creates_temp(ctx.module, node, expr_arena) {
-        unimplemented!("file statement value: keep a call's string or Variant result in a temporary");
-    }
-    // A property read through a class instance is a call with its own temporaries.
-    if let ExprNode::MemberAccess { base, .. } = expr_arena.get(node) {
-        if member_access_base_is_class(ctx.module, *base) {
-            unimplemented!("file statement value: property read with its temporaries");
-        }
-    }
-    let mut arena = NodeArena::new();
-    let root = lower_expr(ctx, node, expr_arena, &mut arena)?;
-    Ok(emit_tree(&arena, root))
+/// A number operand before the statement's conversions.
+enum Number {
+    /// Already converted; nothing is kept for it.
+    Ready(Code),
+    /// A new string, or a class instance's, still to be kept and converted.
+    Kept(StringOperand),
 }
 
-/// A value converted to the numeric type `target` the statement's operand takes.
-fn lower_numeric(
+/// The first part of a number operand converted to `target`: what its own
+/// parts need.
+fn number_operand(
     ctx: &LowerCtx,
     node: NodeId,
     target: u16,
     expr_arena: &ExprArena,
-) -> Result<Code, LowerErrorKind> {
+) -> Result<Number, LowerErrorKind> {
     let node = unwrap_parens(node, expr_arena);
-    if creates_temp(ctx.module, node, expr_arena) {
-        unimplemented!("file statement number: keep a call's string or Variant result in a temporary");
-    }
     let mut arena = NodeArena::new();
+    if ctx.module.types.get(&node.0) == Some(&VbaType::String) && is_kept(ctx, node, expr_arena) {
+        return Ok(Number::Kept(string_argument(ctx, node, expr_arena, &mut arena)?));
+    }
     let root = lower_expr(ctx, node, expr_arena, &mut arena)?;
     let root = coerce_assign_value(ctx, node, root, target, &mut arena)?;
-    Ok(emit_tree(&arena, root))
+    Ok(Number::Ready(emit_tree(&arena, root)))
 }
 
-fn is_constant(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> bool {
-    let resolution = ctx.module.resolutions.get(&node.0);
-    match resolution {
-        Some(NameResolution::Local { local_idx, .. }) => ctx.proc.locals[*local_idx].is_const,
-        _ => match resolution.and_then(|r| ctx.module_variable(r)) {
-            Some((var, _)) => var.is_const,
-            None => matches!(expr_arena.get(node), ExprNode::Literal { .. }),
-        },
-    }
-}
-
-/// A string operand. A concatenation, or (when `converts`) a number turned into
-/// a string, is kept in temporaries whose offsets are added to `temps`.
-fn lower_string(
+/// The second part: a kept string is put in its temporary and converted.
+fn converted_number(
     ctx: &LowerCtx,
     node: NodeId,
-    converts: bool,
+    operand: Number,
+    target: u16,
     expr_arena: &ExprArena,
-    temps: &mut Vec<i16>,
 ) -> Result<Code, LowerErrorKind> {
-    let node = unwrap_parens(node, expr_arena);
-    let mut out = Code::new();
-    if join_parts(ctx, node, expr_arena).is_some() {
-        let ops = join_leaves(ctx, node, expr_arena);
-        let supported = ops.iter().all(|&op| {
-            !creates_temp(ctx.module, op, expr_arena)
-                && !matches!(
-                    ctx.module.types.get(&op.0),
-                    Some(VbaType::Variant | VbaType::Object | VbaType::UserDefined(_) | VbaType::Array(_))
-                )
-        });
-        if !supported {
-            unimplemented!("concatenation with a Variant, object or call operand as a file statement string");
+    match operand {
+        Number::Ready(code) => Ok(code),
+        Number::Kept(string) => {
+            let mut arena = NodeArena::new();
+            let value = keep(ctx, string, &mut arena);
+            let node = unwrap_parens(node, expr_arena);
+            let root = coerce_assign_value(ctx, node, value, target, &mut arena)?;
+            Ok(emit_tree(&arena, root))
         }
-        // Releasing returned or read strings is not implemented for these statements.
-        if ops.iter().any(|&op| {
-            string_call(ctx, op, expr_arena).is_some()
-                || class_string_read(ctx, op, expr_arena).is_some()
-        }) {
+    }
+}
+
+/// The number operands of a statement, each with the type it is converted to,
+/// in the order written. Their parts are computed in that order; they are then
+/// converted, and so kept, last first.
+fn number_operands(
+    ctx: &LowerCtx,
+    operands: &[(NodeId, u16)],
+    expr_arena: &ExprArena,
+) -> Result<Vec<Code>, LowerErrorKind> {
+    let computed = operands
+        .iter()
+        .map(|&(node, target)| number_operand(ctx, node, target, expr_arena))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut codes = operands
+        .iter()
+        .zip(computed)
+        .rev()
+        .map(|(&(node, target), operand)| converted_number(ctx, node, operand, target, expr_arena))
+        .collect::<Result<Vec<_>, _>>()?;
+    codes.reverse();
+    Ok(codes)
+}
+
+fn append_all(codes: &[Code], out: &mut Code) {
+    for code in codes {
+        out.append(code);
+    }
+}
+
+/// A string operand before the statement's conversions.
+fn text_operand(
+    ctx: &LowerCtx,
+    node: NodeId,
+    expr_arena: &ExprArena,
+    arena: &mut NodeArena,
+) -> Result<StringOperand, LowerErrorKind> {
+    let node = unwrap_parens(node, expr_arena);
+    if fixed_length(ctx, node).is_some() {
+        unimplemented!("copy a fixed-length string into a temporary for a file statement");
+    }
+    string_argument(ctx, node, expr_arena, arena)
+}
+
+/// Run `lower` for a statement, then release the strings its operands keep.
+/// Refused where anything else it would have to release is made.
+fn releasing_operands(
+    ctx: &LowerCtx,
+    out: &mut Code,
+    lower: impl FnOnce(&mut Code) -> Result<(), LowerErrorKind>,
+) -> Result<(), LowerErrorKind> {
+    releasing(ctx, out, |out| {
+        let owned_before = ctx.owned_temps_taken();
+        let listed_before = ctx.listed_releases();
+        lower(out)?;
+        if ctx.owned_temps_taken() - owned_before != ctx.listed_releases() - listed_before {
             return Err(LowerErrorKind::UnsupportedNode);
         }
-        temps.extend(emit_concat_operands(ctx, node, expr_arena, &mut out)?);
-        temps.push(alloc_concat_temp(ctx, &mut out));
-        return Ok(out);
-    }
-    match ctx.module.types.get(&node.0) {
-        Some(VbaType::String) => {
-            if fixed_length(ctx, node).is_some() {
-                unimplemented!("copy a fixed-length string into a temporary for a file statement");
-            }
-            lower_plain_value(ctx, node, expr_arena)
-        }
-        Some(
-            VbaType::Byte | VbaType::Integer | VbaType::Long | VbaType::Single | VbaType::Double
-            | VbaType::Currency | VbaType::Date | VbaType::Boolean,
-        ) if converts && !is_constant(ctx, node, expr_arena) => {
-            emit_concat_operand(ctx, node, expr_arena, &mut out)?;
-            temps.push(alloc_concat_temp(ctx, &mut out));
-            Ok(out)
-        }
-        _ => unimplemented!("convert a constant, Variant or object operand to a file statement string"),
-    }
+        Ok(())
+    })
 }
 
 /// The declared length of a fixed-length string variable.
@@ -285,16 +259,32 @@ fn lower_open(
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
     let &path = args.first().ok_or(LowerErrorKind::UnsupportedNode)?;
-    let mut temps = Vec::new();
-    out.append(&lower_string(ctx, path, true, expr_arena, &mut temps)?);
-    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    match args.get(1) {
-        Some(&length) => out.extend(lower_numeric(ctx, length, INTEGER, expr_arena)?),
-        None => out.extend_from_slice(&[0xf4, 0xff]),
-    }
-    out.extend_from_slice(&[0xfe, 0x5d, operands[0], operands[1]]);
-    emit_temp_release_list(&temps, out);
-    Ok(())
+    let length = args.get(1).copied();
+    releasing_operands(ctx, out, |out| {
+        let mut arena = NodeArena::new();
+        let text = text_operand(ctx, path, expr_arena, &mut arena)?;
+        let number = number_operand(ctx, channel, INTEGER, expr_arena)?;
+        let size = length
+            .map(|length| number_operand(ctx, length, INTEGER, expr_arena))
+            .transpose()?;
+        // Converted in the order record length, channel, path.
+        let size = match (length, size) {
+            (Some(length), Some(size)) => {
+                Some(converted_number(ctx, length, size, INTEGER, expr_arena)?)
+            }
+            _ => None,
+        };
+        let number = converted_number(ctx, channel, number, INTEGER, expr_arena)?;
+        let text = keep(ctx, text, &mut arena);
+        out.append(&emit_tree(&arena, text));
+        out.append(&number);
+        match size {
+            Some(size) => out.extend(size),
+            None => out.extend_from_slice(&[0xf4, 0xff]),
+        }
+        out.extend_from_slice(&[0xfe, 0x5d, operands[0], operands[1]]);
+        Ok(())
+    })
 }
 
 /// `Close`: with no channel every file is closed; otherwise the listed channels
@@ -309,13 +299,18 @@ fn lower_close(
         out.extend_from_slice(&[0xfd, 0x3e]);
         return Ok(());
     }
-    for &channel in channels.iter().rev() {
-        out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-        out.extend_from_slice(&[0xfd, 0x3d]);
-    }
-    Ok(())
+    releasing_operands(ctx, out, |out| {
+        let operands: Vec<_> = channels.iter().map(|&channel| (channel, INTEGER)).collect();
+        for number in number_operands(ctx, &operands, expr_arena)?.iter().rev() {
+            out.append(number);
+            out.extend_from_slice(&[0xfd, 0x3d]);
+        }
+        Ok(())
+    })
 }
 
+/// `Name`: the old path, then the new one. The new path is converted, and so
+/// kept and released, ahead of the old.
 fn lower_rename(
     ctx: &LowerCtx,
     paths: &[NodeId],
@@ -325,15 +320,20 @@ fn lower_rename(
     let &[old, new] = paths else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
-    // Temporaries are taken for the old path before the new one.
-    let mut temps = Vec::new();
-    out.append(&lower_string(ctx, old, true, expr_arena, &mut temps)?);
-    out.append(&lower_string(ctx, new, true, expr_arena, &mut temps)?);
-    out.extend_from_slice(&[0xfb, 0xfb]);
-    emit_temp_release_list(&temps, out);
-    Ok(())
+    releasing_operands(ctx, out, |out| {
+        let mut arena = NodeArena::new();
+        let old = text_operand(ctx, old, expr_arena, &mut arena)?;
+        let new = text_operand(ctx, new, expr_arena, &mut arena)?;
+        let new = keep(ctx, new, &mut arena);
+        let old = keep(ctx, old, &mut arena);
+        out.append(&emit_tree(&arena, old));
+        out.append(&emit_tree(&arena, new));
+        out.extend_from_slice(&[0xfb, 0xfb]);
+        Ok(())
+    })
 }
 
+/// `Seek`: the channel, then the position, which is converted first.
 fn lower_seek(
     ctx: &LowerCtx,
     channel: NodeId,
@@ -344,14 +344,14 @@ fn lower_seek(
     let &[position] = args else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
-    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    out.append(&lower_numeric(ctx, position, LONG, expr_arena)?);
-    out.extend_from_slice(&[0xfb, 0xfa]);
-    Ok(())
+    releasing_operands(ctx, out, |out| {
+        let operands = [(channel, INTEGER), (position, LONG)];
+        append_all(&number_operands(ctx, &operands, expr_arena)?, out);
+        out.extend_from_slice(&[0xfb, 0xfa]);
+        Ok(())
+    })
 }
 
-/// `Lock` / `Unlock`: channel, first and last record. The operand's bits are:
-/// 1 unlock, 2 a `To` bound was written, 4 a single record.
 fn lower_lock(
     ctx: &LowerCtx,
     unlock: bool,
@@ -370,17 +370,26 @@ fn lower_lock(
     } else if first.is_some() {
         flags |= 4;
     }
-    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    match first {
-        Some(first) => out.extend(lower_numeric(ctx, first, LONG, expr_arena)?),
-        None => push_long(out, 1),
-    }
-    match last {
-        Some(last) => out.extend(lower_numeric(ctx, last, LONG, expr_arena)?),
-        None => push_long(out, 0),
-    }
-    out.extend_from_slice(&[0xfe, 0x5e, flags, 0]);
-    Ok(())
+    releasing_operands(ctx, out, |out| {
+        let mut operands = vec![(channel, INTEGER)];
+        operands.extend(first.map(|first| (first, LONG)));
+        operands.extend(last.map(|last| (last, LONG)));
+        let mut numbers = number_operands(ctx, &operands, expr_arena)?.into_iter();
+        let mut push_next = |out: &mut Code| {
+            if let Some(number) = numbers.next() {
+                out.append(&number);
+            }
+        };
+        push_next(out);
+        for (written, default) in [(first, 1), (last, 0)] {
+            match written {
+                Some(_) => push_next(out),
+                None => push_long(out, default),
+            }
+        }
+        out.extend_from_slice(&[0xfe, 0x5e, flags, 0]);
+        Ok(())
+    })
 }
 
 fn lower_line_input(
@@ -399,10 +408,12 @@ fn lower_line_input(
         VbaType::String => unimplemented!("Line Input into a fixed-length string: read a temporary and copy it back"),
         _ => return Err(LowerErrorKind::UnsupportedType),
     };
-    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    out.extend(variable_address(ctx, target, expr_arena)?);
-    out.extend_from_slice(&[0xfc, read]);
-    Ok(())
+    releasing_operands(ctx, out, |out| {
+        append_all(&number_operands(ctx, &[(channel, INTEGER)], expr_arena)?, out);
+        out.extend(variable_address(ctx, target, expr_arena)?);
+        out.extend_from_slice(&[0xfc, read]);
+        Ok(())
+    })
 }
 
 /// The code of a type in an item list, and the bytes its value takes on the stack.
@@ -684,9 +695,16 @@ fn lower_input(
     for &target in targets.iter().rev() {
         out.extend(variable_address(ctx, target, expr_arena)?);
     }
-    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    emit_item_list_op([0xff, 0x10], &codes, 4 * targets.len() as u16, out);
-    Ok(())
+    releasing_operands(ctx, out, |out| {
+        let listed_before = ctx.listed_releases();
+        append_all(&number_operands(ctx, &[(channel, INTEGER)], expr_arena)?, out);
+        // Where what the channel keeps is released among the items is not known.
+        if ctx.listed_releases() != listed_before {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        emit_item_list_op([0xff, 0x10], &codes, 4 * targets.len() as u16, out);
+        Ok(())
+    })
 }
 
 /// `Get` / `Put`: channel, record number if written, the variable's address and
@@ -717,17 +735,18 @@ fn lower_record_io(
         // Objects cannot be read or written.
         _ => return Err(LowerErrorKind::UnsupportedType),
     };
-    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
-    if let Some(record) = record {
-        out.append(&lower_numeric(ctx, record, LONG, expr_arena)?);
-    }
-    out.extend(variable_address(ctx, variable, expr_arena)?);
-    push_long(out, length);
-    let with_record = u8::from(record.is_some());
-    if fixed.is_some() {
-        out.extend_from_slice(&[0xff, if put { 0x14 } else { 0x12 } + with_record]);
-    } else {
-        out.extend_from_slice(&[0xfc, if put { 0x77 } else { 0x75 } + with_record]);
-    }
-    Ok(())
+    releasing_operands(ctx, out, |out| {
+        let mut operands = vec![(channel, INTEGER)];
+        operands.extend(record.map(|record| (record, LONG)));
+        append_all(&number_operands(ctx, &operands, expr_arena)?, out);
+        out.extend(variable_address(ctx, variable, expr_arena)?);
+        push_long(out, length);
+        let with_record = u8::from(record.is_some());
+        if fixed.is_some() {
+            out.extend_from_slice(&[0xff, if put { 0x14 } else { 0x12 } + with_record]);
+        } else {
+            out.extend_from_slice(&[0xfc, if put { 0x77 } else { 0x75 } + with_record]);
+        }
+        Ok(())
+    })
 }
