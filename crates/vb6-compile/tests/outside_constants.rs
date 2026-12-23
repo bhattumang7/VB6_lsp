@@ -246,8 +246,6 @@ fn a_statement_with_a_library_constant_that_is_not_compiled_is_refused() {
         ("n = vbNullString", "vbNullString"),
         ("Dim v As Variant: v = vbNullString", "vbNullString"),
         ("n = Len(vbNullString)", "vbNullString"),
-        // An element of the array assigned at a constant index.
-        ("a(vbOKOnly) = 1", "a(vbOKOnly) = 1"),
     ] {
         let text = using("", statement);
         match compile_modules(&[&text], &[]) {

@@ -1329,10 +1329,54 @@ fn lower_case_clauses(
     Ok((body_patches, next_patch))
 }
 
-/// Array element store `a(i…) = v`: push the value (element-typed), push each Long
-/// index, LdAddr the array descriptor (0x04), then the element-store. A 1-D array
-/// uses the direct store opcode (0xa3 Long / 0xa2 Integer); a multi-dimensional
-/// array uses the indexed-store sequence (0xa7 <dims> 0x8f).
+/// An array whose elements can be assigned.
+struct StoredArray {
+    /// Where the array is.
+    slot: Slot,
+    element: VbaType,
+    /// The declared number of dimensions; a dynamic array declares none.
+    dimensions: Option<u16>,
+    /// The elements are `String * n`.
+    fixed_strings: bool,
+}
+
+/// The array `func_id` names when its elements can be assigned: an array the
+/// procedure declares, or a fixed-size array of a standard module. A module's
+/// dynamic array, an array of a class module, an array parameter and a `Static`
+/// array of fixed size are not implemented.
+fn stored_array(ctx: &LowerCtx, func_id: NodeId) -> Result<StoredArray, LowerErrorKind> {
+    let resolution = ctx
+        .module
+        .resolutions
+        .get(&func_id.0)
+        .ok_or(LowerErrorKind::UnsupportedNode)?;
+    if let NameResolution::Local { local_idx, .. } = resolution {
+        let (offset, element, dimensions) =
+            array_local_info(ctx, func_id).ok_or(LowerErrorKind::UnsupportedNode)?;
+        let fixed_strings = ctx.proc.locals[*local_idx].fixed_string_len.is_some();
+        let slot = Slot::Frame(offset);
+        return Ok(StoredArray { slot, element, dimensions, fixed_strings });
+    }
+    let (variable, _) =
+        ctx.module_variable(resolution).ok_or(LowerErrorKind::UnsupportedNode)?;
+    // An array of a class module is kept in the instance.
+    if ctx.class.is_some() || variable.array_dims.is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let (slot, VbaType::Array(element)) = variable_slot(ctx, resolution)? else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    Ok(StoredArray {
+        slot,
+        element: (**element).clone(),
+        dimensions: variable.array_dims,
+        fixed_strings: variable.fixed_string_len.is_some(),
+    })
+}
+
+/// Array element store `a(i…) = v`: the value as the element's type, each index
+/// as a `Long`, the array's address, then the store. One index stores through
+/// the array directly; more compute the element's address first.
 pub(super) fn lower_array_store(
     ctx: &LowerCtx,
     func_id: NodeId,
@@ -1341,8 +1385,8 @@ pub(super) fn lower_array_store(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
-    let (arr_off, elem, dims) =
-        array_local_info(ctx, func_id).ok_or(LowerErrorKind::UnsupportedNode)?;
+    let StoredArray { slot, element: elem, dimensions: dims, fixed_strings } =
+        stored_array(ctx, func_id)?;
     let indices = match expr_arena.get(args_id) {
         ExprNode::ArgList { args } => args.clone(),
         _ => return Err(LowerErrorKind::UnsupportedNode),
@@ -1352,7 +1396,7 @@ pub(super) fn lower_array_store(
     if count == 0 || dims.is_some_and(|declared| declared != count) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    if is_fixed_string_array(ctx, func_id) {
+    if fixed_strings {
         return Err(LowerErrorKind::UnsupportedType);
     }
     let elem_tag = vba_type_to_node_tag(&elem).ok_or(LowerErrorKind::UnsupportedType)?;
@@ -1396,22 +1440,13 @@ pub(super) fn lower_array_store(
     if temps_of_value > temps_before && ctx.temps_taken() > temps_of_value {
         return Err(LowerErrorKind::UnsupportedNode);
     }
-    out.push(0x04);
-    out.extend_from_slice(&arr_off.to_le_bytes());
+    slot.emit_address(ctx, out);
     emit_element_store(&elem, count, on_fpu, copied, out)?;
     emit_temp_release_list(&strings, out);
     if !variants.is_empty() {
         emit_variant_temp_free(out, &variants);
     }
     Ok(())
-}
-
-fn is_fixed_string_array(ctx: &LowerCtx, func_id: NodeId) -> bool {
-    matches!(
-        ctx.module.resolutions.get(&func_id.0),
-        Some(NameResolution::Local { local_idx, .. })
-            if ctx.proc.locals[*local_idx].fixed_string_len.is_some()
-    )
 }
 
 /// The store into an array element, once the value, the indices and the

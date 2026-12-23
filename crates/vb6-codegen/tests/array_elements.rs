@@ -183,6 +183,101 @@ fn an_element_store_by_type_and_number_of_dimensions() {
     }
 }
 
+/// A fixed-size array of the module is stored into as a local one is, its
+/// address being that of the module's data.
+#[test]
+fn an_element_store_into_a_fixed_array_of_the_module() {
+    for (statement, expected) in [
+        ("a(0) = 1", "f5 01 00 00 00 f5 00 00 00 00 07 08 00 04 00 a3 14"),
+        ("a(n) = 1", "f5 01 00 00 00 6c 78 ff 07 08 00 04 00 a3 14"),
+        ("a(cOk) = 1", "f5 01 00 00 00 f5 02 00 00 00 07 08 00 04 00 a3 14"),
+        ("a(1) = a(2)", "f5 02 00 00 00 07 08 00 04 00 9e f5 01 00 00 00 07 08 00 04 00 a3 14"),
+    ] {
+        check(
+            &format!("Dim a(3) As Long\nConst cOk = 2\nSub S()\nDim n As Long\n{statement}\nEnd Sub\n"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn an_element_store_into_an_array_of_the_module_by_type_and_number_of_dimensions() {
+    for (ty, load, store, two_load, two_store) in [
+        ("Byte", "fc 90", "fc a0", "fd 70", "fd 80"),
+        ("Integer", "9d", "a2", "89", "8e"),
+        ("Boolean", "9d", "a2", "89", "8e"),
+        ("Long", "9e", "a3", "8a", "8f"),
+        ("Single", "a0", "a5", "8c", "91"),
+        ("Double", "a1", "a6", "8d", "92"),
+        ("Date", "a1", "a6", "8d", "92"),
+        ("Currency", "9f", "a4", "8b", "90"),
+    ] {
+        check(
+            &format!("Dim a(3) As {ty}\nSub S()\na(1) = a(2)\nEnd Sub\n"),
+            &format!(
+                "f5 02 00 00 00 07 08 00 04 00 {load} f5 01 00 00 00 07 08 00 04 00 {store} 14"
+            ),
+        );
+        check(
+            &format!("Dim a(3, 4) As {ty}\nSub S()\na(1, 2) = a(3, 4)\nEnd Sub\n"),
+            &format!(
+                "f5 03 00 00 00 f5 04 00 00 00 07 08 00 04 00 a7 02 00 {two_load} 00 00 \
+                 f5 01 00 00 00 f5 02 00 00 00 07 08 00 04 00 a7 02 00 {two_store} 00 00 14"
+            ),
+        );
+    }
+}
+
+/// A `String` element is copied into the array and a `Variant` one moved or
+/// copied into it, as into a local array.
+#[test]
+fn a_string_or_variant_element_store_into_an_array_of_the_module() {
+    for (declaration, statement, expected) in [
+        ("a(3) As String", "a(1) = \"x\"", "1b 00 00 f5 01 00 00 00 07 08 00 04 00 3b 14"),
+        (
+            "a(3) As String",
+            "a(1) = s & s",
+            "6c 78 ff 6c 78 ff 2a 23 64 ff f5 01 00 00 00 07 08 00 04 00 3b 2f 64 ff 14",
+        ),
+        (
+            "a(3, 3) As String",
+            "a(1, 2) = s",
+            "6c 78 ff f5 01 00 00 00 f5 02 00 00 00 07 08 00 04 00 a7 02 00 fd 91 00 00 14",
+        ),
+        ("a(3) As Variant", "a(1) = 5", "28 58 ff 05 00 f5 01 00 00 00 07 08 00 04 00 52 14"),
+        (
+            "a(3) As Variant",
+            "a(1) = s & s",
+            "6c 78 ff 6c 78 ff 2a 46 58 ff f5 01 00 00 00 07 08 00 04 00 52 35 58 ff 14",
+        ),
+        (
+            "a(3, 3) As Variant",
+            "a(1, 2) = v",
+            "04 68 ff f5 01 00 00 00 f5 02 00 00 00 07 08 00 04 00 a7 02 00 fd 90 00 00 14",
+        ),
+    ] {
+        check(
+            &format!("Dim {declaration}\nSub S()\nDim s As String, v\n{statement}\nEnd Sub\n"),
+            expected,
+        );
+    }
+}
+
+#[test]
+fn element_stores_into_arrays_of_the_module_that_are_not_made() {
+    for (source, error) in [
+        // Dynamic arrays of the module and array parameters.
+        ("Dim a() As Long\nSub S()\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
+        ("Sub S(a() As Long)\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
+        ("Dim a(3) As String * 4\nSub S()\na(1) = \"x\"\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        ("Dim a(3) As Object\nSub S()\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        ("Type T\nn As Long\nEnd Type\nDim a(3) As T\nSub S()\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedType),
+        ("Dim a(3, 4) As Long\nSub S()\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
+    ] {
+        assert_eq!(lower(source).result.err(), Some(error), "{source}");
+    }
+}
+
 #[test]
 fn element_stores_that_are_not_made() {
     for (source, error) in [

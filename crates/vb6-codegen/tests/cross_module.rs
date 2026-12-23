@@ -1022,3 +1022,24 @@ fn a_default_of_another_module_that_cannot_be_passed_is_refused() {
         assert_eq!(ping(&format!("Optional {parameter}"), "Ping"), Err(error), "{parameter}");
     }
 }
+
+/// A fixed-size array of another module is stored into through its address,
+/// named by one operand, however the name is written.
+#[test]
+fn an_element_of_another_modules_fixed_array_is_stored() {
+    for statement in ["values(1) = 2", "Other.values(1) = 2"] {
+        let module = lower(
+            &format!("Sub S()\n{statement}\nEnd Sub\n"),
+            "Public values(3) As Long\n",
+        )
+        .expect(statement);
+        assert_eq!(module.constants, [variable(0)], "{statement}");
+        // The value, the index, the array's address and the store.
+        let code = [0xf5, 2, 0, 0, 0, 0xf5, 1, 0, 0, 0, 0x05, 0, 0, 0xa3, 0x14];
+        assert_eq!(module.procs, [proc(&code, &[(11, 0)])], "{statement}");
+    }
+    assert_eq!(
+        lower("Sub S()\nvalues(1) = 2\nEnd Sub\n", "Public values() As Long\n"),
+        Err(LowerErrorKind::UnsupportedNode)
+    );
+}
