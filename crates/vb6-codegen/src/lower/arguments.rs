@@ -7,7 +7,7 @@
 
 use super::*;
 use super::condition::release;
-use super::assign::variable_slot;
+use super::assign::{variable_slot, Slot};
 use super::project::{named_type, NamedType};
 use super::decl::*;
 use super::expr::*;
@@ -15,7 +15,7 @@ use super::file_io::fixed_length;
 use super::intrinsics::emit_coerced_expr_bytes;
 use super::variant_operators::{
     computed_variant_address, converted_number, emit_computed_string, variant_argument,
-    variant_reference_argument, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
+    variant_reference_argument, variant_field, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
     string_bytes,
 };
 use super::element::{is_array_element, lower_element_reference};
@@ -123,12 +123,19 @@ fn record_argument(
         return Err(LowerErrorKind::UnsupportedType);
     };
     // Each module has its own names for types: the declarations are compared.
+    // The variable's type is named as the module declaring it names it.
+    let holder = match slot {
+        Slot::Imported { module, .. } => {
+            ctx.project.get(module).copied().flatten().ok_or(LowerErrorKind::Unresolved)?
+        }
+        _ => ctx.module,
+    };
     let declaring = std::iter::once(ctx.module)
         .chain(ctx.project.iter().flatten().copied())
         .find(|module| module.procs.iter().any(|p| std::ptr::eq(p, proc)))
         .ok_or(LowerErrorKind::Unresolved)?;
     let (NamedType::Record { decl: held, .. }, NamedType::Record { decl: taken, .. }) = (
-        named_type(ctx.module, ctx.project, source)?,
+        named_type(holder, ctx.project, source)?,
         named_type(declaring, ctx.project, sym)?,
     ) else {
         return Err(LowerErrorKind::UnsupportedType);
@@ -151,13 +158,19 @@ fn variant_by_value(
     let is_variant = ctx.module.types.get(&id.0) == Some(&VbaType::Variant);
     let variable = is_variable(ctx, id, expr_arena);
     let element = is_array_element(ctx, id, expr_arena);
-    if is_variant && (variable || element) {
+    let field = variant_field(ctx, id, expr_arena);
+    if is_variant && (variable || element || field.is_some()) {
         // A bracketed `Variant` variable is not implemented.
         if bracketed {
             return Err(LowerErrorKind::UnsupportedNode);
         }
         if element {
             return variant_element_argument(ctx, id, expr_arena);
+        }
+        if let Some(slot) = field {
+            let mut code = Code::new();
+            slot.emit_variant_argument(ctx, &mut code);
+            return Ok(code);
         }
         let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
         let mut code = Code::new();

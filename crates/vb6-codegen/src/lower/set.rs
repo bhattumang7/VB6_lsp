@@ -101,7 +101,9 @@ impl ObjectVariable {
                         OBJECT,
                         Constant::ModuleVariable { module, var_idx: var },
                     ),
-                    Slot::Member { .. } => unreachable!("an object variable is not a field"),
+                    Slot::Member { .. } | Slot::ImportedMember { .. } => {
+                        unreachable!("an object variable is not a field")
+                    }
                 }
                 out.append(&emitter.into_code());
             }
@@ -134,7 +136,9 @@ impl ObjectVariable {
                 out.extend_from_slice(&[0xfd, if owned { 0xbf } else { 0xb8 }]);
                 out.push_constant(Constant::ModuleVariable { module, var_idx: var });
             }
-            Place::Slot(Slot::Member { .. }) => unreachable!("an object variable is not a field"),
+            Place::Slot(Slot::Member { .. } | Slot::ImportedMember { .. }) => {
+                unreachable!("an object variable is not a field")
+            }
         }
     }
 }

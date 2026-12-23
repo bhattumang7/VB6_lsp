@@ -162,6 +162,8 @@ pub struct SymbolContext {
     /// The frame slot holding the address the member's offset is within, for
     /// a member reached through a pointer.
     pub pointer: Option<u16>,
+    /// The record holding the member, when it is a variable of another module.
+    pub record_variable: Option<Constant>,
 }
 
 pub struct Emitter<'a> {

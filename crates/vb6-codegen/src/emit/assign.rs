@@ -6,6 +6,7 @@ const VALUE: i32 = 2;
 const ARGUMENT: i32 = 3;
 const STORE: i32 = 4;
 const ADDRESS: i32 = 5;
+const RECORD_BASE: i32 = 6;
 /// Store flags: the value is floating point; the value is copied.
 const FLOAT_VALUE: u32 = 0x80;
 const COPIED_VALUE: u32 = 0x1000;
@@ -27,6 +28,8 @@ pub(crate) enum Storage {
     Imported(Constant),
     /// An offset in the procedure's static block, which must be on the stack.
     Static(u16),
+    /// A field of a record that is a variable of another module.
+    ImportedField { record: Constant, offset: u16 },
 }
 
 impl Storage {
@@ -51,6 +54,12 @@ impl Storage {
                 desc.constant = Some(constant);
             }
             Storage::Static(offset) => {
+                desc.kind = 3;
+                desc.word6 = offset;
+            }
+            // Reached from the record's address as the static block's
+            // contents are; `emit_variable` pushes that address.
+            Storage::ImportedField { offset, .. } => {
                 desc.kind = 3;
                 desc.word6 = offset;
             }
@@ -141,7 +150,17 @@ impl<'a> Emitter<'a> {
     /// Emit a reference to a variable: operation `n_op` with `f_flags` on a
     /// variable of type code `n_type`.
     pub(crate) fn emit_variable(&mut self, storage: Storage, n_type: i32, n_op: i32, f_flags: u32) {
+        if let Storage::ImportedField { record, .. } = &storage {
+            self.emit_record_base(record.clone());
+        }
         self.emit_reference(&storage.descriptor(), n_op, f_flags, n_type);
+    }
+
+    /// Push the address of a record that is a variable of another module, ahead
+    /// of the reference to one of its fields.
+    pub(crate) fn emit_record_base(&mut self, record: Constant) {
+        let base = Storage::Imported(record).descriptor();
+        self.emit_reference(&base, RECORD_BASE, 0, 0);
     }
 
     /// Push a `Variant` variable's value, as a `ByVal` argument.
@@ -158,7 +177,7 @@ impl<'a> Emitter<'a> {
 
     /// Push the value of a variable of context `type_ctx` as an operand. A
     /// `Variant` is passed by its address.
-    fn emit_value_of(&mut self, storage: Storage, type_ctx: usize) {
+    pub(crate) fn emit_value_of(&mut self, storage: Storage, type_ctx: usize) {
         self.emit_variable(storage, type_code(type_ctx), VALUE, 0);
     }
 
@@ -211,6 +230,10 @@ impl<'a> Emitter<'a> {
     }
 
     /// Push the address of another module's variable.
+    pub(crate) fn emit_address_of(&mut self, target: Storage) {
+        self.emit_variable(target, VARIANT_CODE, ADDRESS, 0);
+    }
+
     pub(crate) fn emit_import_address(&mut self, variable: Constant) {
         self.emit_variable(Storage::Imported(variable), VARIANT_CODE, ADDRESS, 0);
     }

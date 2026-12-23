@@ -301,6 +301,8 @@ pub(super) enum Slot {
     Imported { module: usize, var: usize },
     /// A field of a record whose address the frame slot `record` holds.
     Member { record: i16, offset: u16 },
+    /// A field of a record that is a variable of another standard module.
+    ImportedMember { module: usize, var: usize, offset: u16 },
 }
 
 impl Slot {
@@ -318,6 +320,7 @@ impl Slot {
             Slot::Member { record, offset } => {
                 em.emit_global_load(type_ctx, record as u16, offset)
             }
+            Slot::ImportedMember { .. } => em.emit_value_of(self.storage(ctx), type_ctx),
         }
         out.append(&em.into_code());
     }
@@ -349,6 +352,10 @@ impl Slot {
             Slot::Member { record, offset } => {
                 Storage::Module { module_desc: record as u16, offset }
             }
+            Slot::ImportedMember { module, var, offset } => Storage::ImportedField {
+                record: Constant::ModuleVariable { module, var_idx: var },
+                offset,
+            },
         }
     }
 
@@ -387,6 +394,12 @@ impl Slot {
                 out.push(0x07);
                 out.extend_from_slice(&record.to_le_bytes());
                 out.extend_from_slice(&offset.to_le_bytes());
+            }
+            Slot::ImportedMember { .. } => {
+                let arena = NodeArena::new();
+                let mut em = Emitter::new(&arena);
+                em.emit_address_of(self.storage(ctx));
+                out.append(&em.into_code());
             }
         }
     }

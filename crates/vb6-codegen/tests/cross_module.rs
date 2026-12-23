@@ -1,5 +1,7 @@
 //! Calls to procedures of other standard modules and access to their variables.
 
+mod common;
+
 use vb6_codegen::{
     lower_module, lower_module_in_project, Constant, ConstantUse, LowerErrorKind,
     ModuleCode, ProcCode, ProcedureFrame,
@@ -80,7 +82,15 @@ impl Scope<'_> {
             source.bound.module_vars.iter().position(|v| v.is_public && source.named(v.sym_id, name))
         {
             let var = &source.bound.module_vars[vi];
-            return hit(ExternalDecl::Var(vi), sem(&var.vba_type), None);
+            // A record variable is typed by the declaration of its record.
+            let record = match var.vba_type {
+                VbaType::UserDefined(sym) => {
+                    source.bound.type_decls.iter().position(|t| t.sym_id == sym)
+                }
+                _ => None,
+            };
+            let typed = record.map_or_else(|| sem(&var.vba_type), |idx| SemType::Udt { module, idx });
+            return hit(ExternalDecl::Var(vi), typed, None);
         }
         let enumeration = source
             .bound
@@ -727,17 +737,134 @@ fn an_unqualified_name_two_modules_declare_is_ambiguous() {
     );
 }
 
+/// A public record variable with a field of each type, after another variable.
+const SHARED_RECORD: &str = concat!(
+    "Public Type Rec\na As Integer\nb As Long\nd As String\ne As Byte\nc As Double\n",
+    "v As Variant\nk As Currency\nq As Boolean\nx As Single\ny As Date\nEnd Type\n",
+    "Public pad As Long\nPublic m As Rec\n",
+);
+
+/// The code of `body`, which reaches `m` of the other module: the record's
+/// address is taken by naming the variable, and the field is found from it.
+#[track_caller]
+fn shared_field(body: &str, code: &str, entries: &[Constant], uses: &[(u32, u16)]) {
+    let main = format!(
+        "Sub S()\nDim n As Long, i As Integer, y As Double, s As String, v As Variant\n{body}\n\
+         End Sub\nSub H(x As Long)\nEnd Sub\nSub HS(x As String)\nEnd Sub\n\
+         Sub HV(x As Variant)\nEnd Sub\nSub HB(x As Byte)\nEnd Sub\n"
+    );
+    let module = lower(&main, SHARED_RECORD).expect("lowers");
+    assert_eq!(module.constants, entries, "{body}");
+    assert_eq!(module.procs[0], proc(&common::bytes(code), uses), "{body}");
+}
+
 #[test]
-fn a_field_of_another_modules_record_variable_is_refused() {
-    let other = format!("{RECORD}Public Shared_ As Rec\n");
-    for body in ["n = Shared_.Total", "Shared_.Total = n", "n = Other.Shared_.Total"] {
-        let main = format!("Sub S()\nDim n As Long\n{body}\nEnd Sub\n");
-        assert_eq!(
-            lower(&main, &other).err(),
-            Some(LowerErrorKind::UnsupportedNode),
-            "{body}"
+fn a_field_of_another_modules_record_variable_is_read() {
+    let m = [variable(1)];
+    for (body, code) in [
+        ("n = m.b", "22 00 00 8a 04 00 71 78 ff 14"),
+        ("n = Other.m.b", "22 00 00 8a 04 00 71 78 ff 14"),
+        ("s = m.d", "22 00 00 8a 08 00 43 68 ff 14"),
+        ("i = m.e", "22 00 00 fd 70 0c 00 fc 14 70 76 ff 14"),
+        ("y = m.c", "22 00 00 8d 10 00 74 6c ff 14"),
+        ("y = m.v", "22 00 00 06 18 00 42 74 6c ff 14"),
+        ("i = Len(m.d)", "22 00 00 8a 08 00 4a e4 70 76 ff 14"),
+    ] {
+        shared_field(body, code, &m, &[(1, 0)]);
+    }
+    shared_field(
+        "n = m.b + m.a",
+        "22 00 00 8a 04 00 22 00 00 89 00 00 e7 aa 71 78 ff 14",
+        &m,
+        &[(1, 0), (7, 0)],
+    );
+    shared_field(
+        "If m.a > 1 Then i = 1",
+        "22 00 00 89 00 00 f4 01 da 1c 11 00 f4 01 70 76 ff 14",
+        &m,
+        &[(1, 0)],
+    );
+}
+
+/// The value is pushed first, then the record is named.
+#[test]
+fn a_field_of_another_modules_record_variable_is_stored() {
+    let m = [variable(1)];
+    for (body, code, at) in [
+        ("m.b = n", "6c 78 ff 22 00 00 8f 04 00 14", 4),
+        ("Other.m.b = n", "6c 78 ff 22 00 00 8f 04 00 14", 4),
+        ("m.a = i", "6b 76 ff 22 00 00 8e 00 00 14", 4),
+        ("m.d = s", "6c 68 ff 22 00 00 fd 91 08 00 14", 4),
+        ("m.e = 2", "f4 02 fc 0d 22 00 00 fd 80 0c 00 14", 5),
+        ("m.c = y", "6f 6c ff 22 00 00 92 10 00 14", 4),
+    ] {
+        shared_field(body, code, &m, &[(at, 0)]);
+    }
+    shared_field(
+        "m.d = s & s",
+        "6c 68 ff 6c 68 ff 2a 23 54 ff 22 00 00 fd 91 08 00 2f 54 ff 14",
+        &m,
+        &[(11, 0)],
+    );
+    shared_field("m.v = n", "6c 78 ff fd 69 48 ff 22 00 00 fd 86 18 00 14", &m, &[(8, 0)]);
+    shared_field("m.v = v", "04 58 ff 22 00 00 fd 90 18 00 14", &m, &[(4, 0)]);
+    shared_field(
+        "m.v = \"a\"",
+        "3a 48 ff 00 00 22 01 00 fd 90 18 00 14",
+        &[Constant::Str("a".into()), variable(1)],
+        &[(3, 0), (6, 1)],
+    );
+}
+
+#[test]
+fn a_field_of_another_modules_record_variable_is_loaded_and_stored_by_its_type() {
+    let m = [variable(1)];
+    for (body, code) in [
+        ("m.k = m.k", "22 00 00 8b 28 00 22 00 00 90 28 00 14"),
+        ("m.q = m.q", "22 00 00 89 30 00 22 00 00 8e 30 00 14"),
+        ("m.x = m.x", "22 00 00 8c 34 00 22 00 00 91 34 00 14"),
+        ("m.y = m.y", "22 00 00 8d 38 00 22 00 00 92 38 00 14"),
+        ("m.a = m.a", "22 00 00 89 00 00 22 00 00 8e 00 00 14"),
+    ] {
+        shared_field(body, code, &m, &[(1, 0), (7, 0)]);
+    }
+}
+
+#[test]
+fn a_field_of_another_modules_record_variable_is_passed_by_its_address() {
+    for (body, offset, callee) in [
+        ("H m.b", "04", 1),
+        ("H Other.m.b", "04", 1),
+        ("HS m.d", "08", 2),
+        ("HV m.v", "18", 3),
+        ("HB m.e", "0c", 4),
+    ] {
+        shared_field(
+            body,
+            &format!("22 00 00 06 {offset} 00 0a 01 00 04 00 14"),
+            &[variable(1), Constant::Procedure(callee)],
+            &[(1, 0), (7, 1)],
         );
     }
+}
+
+/// The record's name is one of the declaring module's, so a module that does
+/// not mention the type can still pass the variable on.
+#[test]
+fn another_modules_record_variable_is_passed_whole_by_its_address() {
+    let main = "Sub S()\nOther.Take m\nEnd Sub\n";
+    let other = format!("{SHARED_RECORD}Public Sub Take(r As Rec)\nEnd Sub\n");
+    let module = lower(main, &other).expect("lowers");
+    assert_eq!(module.constants, [variable(1), Constant::ModuleProcedure { module: 1, proc_idx: 0 }]);
+    assert_eq!(module.procs, [proc(&common::bytes("05 00 00 0a 01 00 04 00 14"), &[(1, 0), (4, 1)])]);
+}
+
+/// A `Variant` field is copied, added and passed by value as a variable is,
+/// its address taken from the record's.
+#[test]
+fn a_variant_field_of_another_modules_record_variable_is_used_as_a_variable_is() {
+    let m = [variable(1)];
+    shared_field("v = m.v", "22 00 00 06 18 00 fd 00 58 ff 14", &m, &[(1, 0)]);
 }
 
 /// A record named through its own module is not bound yet; it is refused

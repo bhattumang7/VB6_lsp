@@ -6,7 +6,7 @@ use vb6_syntax::frontend::ast::{AstLit, BinOpKind, ExprArena, ExprNode, UnOpKind
 use vb6_syntax::support::arena::NodeId;
 
 use super::coerce::conversion_tag;
-use super::assign::{class_string_read, emit_class_string_read, variable_slot};
+use super::assign::{class_string_read, emit_class_string_read};
 use super::decl::alloc_concat_temp;
 use super::expr::{
     lower_binop, lower_expr, lower_lit, unary_node_opcode, unparenthesized, whole_constant,
@@ -14,6 +14,7 @@ use super::expr::{
 use super::stmt::{lower_converted, negate_comparison};
 use super::variant_operators::{
     emit_computed_string, is_computed_string, is_variable, is_variant_value,
+    variant_field, variant_place,
     lower_variant_truth,
     string_bytes, Releases,
 };
@@ -185,11 +186,19 @@ pub(super) fn is_kept(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> boo
     is_computed_string(ctx, id, expr_arena) || class_string_read(ctx, id, expr_arena).is_some()
 }
 
+/// Whether `id` names a `Variant` variable or record field.
+fn is_variant_storage(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    is_variable(ctx, id, expr_arena) || variant_field(ctx, id, expr_arena).is_some()
+}
+
 /// The new string made of the `Variant` variable `id`, which is read by its
 /// address.
-fn variant_variable_string(ctx: &LowerCtx, id: NodeId) -> Result<Code, LowerErrorKind> {
-    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
-    let (source, _) = variable_slot(ctx, resolution)?;
+fn variant_variable_string(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let source = variant_place(ctx, id, expr_arena)?;
     let target = conversion_tag(&VbaType::String).ok_or(LowerErrorKind::UnsupportedType)?;
     let variant = conversion_tag(&VbaType::Variant).ok_or(LowerErrorKind::UnsupportedType)?;
     let mut code = Code::new();
@@ -233,8 +242,8 @@ pub(super) fn string_case_values(
                 Some(VbaType::String) => CaseValue::Plain(lower_expr(ctx, id, expr_arena, arena)?),
                 // The string of a `Variant` made by an operator or a procedure
                 // is handed over differently, which is not implemented.
-                Some(VbaType::Variant) if is_variable(ctx, id, expr_arena) => {
-                    CaseValue::Made(variant_variable_string(ctx, id)?)
+                Some(VbaType::Variant) if is_variant_storage(ctx, id, expr_arena) => {
+                    CaseValue::Made(variant_variable_string(ctx, id, expr_arena)?)
                 }
                 Some(VbaType::Variant) => return Err(LowerErrorKind::UnsupportedType),
                 Some(VbaType::Object) | None => return Err(LowerErrorKind::UnsupportedType),
@@ -371,8 +380,8 @@ pub(super) fn string_argument(
             | VbaType::Currency
             | VbaType::Date,
         ) => {}
-        Some(VbaType::Variant) if is_variable(ctx, id, expr_arena) => {
-            return Ok(StringOperand::Made(variant_variable_string(ctx, id)?));
+        Some(VbaType::Variant) if is_variant_storage(ctx, id, expr_arena) => {
+            return Ok(StringOperand::Made(variant_variable_string(ctx, id, expr_arena)?));
         }
         // Computed `Variant`, object and fixed-length values are not implemented.
         _ => return Err(LowerErrorKind::UnsupportedType),

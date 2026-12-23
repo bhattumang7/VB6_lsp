@@ -14,7 +14,7 @@ use super::condition::{
 };
 use super::decl::*;
 use super::expr::*;
-use super::variant_operators::emit_computed_string;
+use super::variant_operators::{emit_computed_string, variant_field};
 
 const INTEGER: u16 = 6;
 const LONG: u16 = 8;
@@ -594,6 +594,10 @@ fn lower_output_value(
     match ctx.module.types.get(&node.0) {
         Some(VbaType::Variant) => {
             refuse_unkept(ctx, node, false, expr_arena);
+            if let Some(slot) = variant_field(ctx, node, expr_arena) {
+                slot.emit_address(ctx, &mut out);
+                return Ok(out);
+            }
             variable_address(ctx, node, expr_arena)
         }
         Some(VbaType::String) => {

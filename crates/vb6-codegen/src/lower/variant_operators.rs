@@ -8,6 +8,7 @@
 use vb6_sema::sema::operator_types;
 
 use super::assign::{emit_variant_move, variable_slot, AssignSite, Slot};
+use super::expr::resolve_udt_field;
 use super::coerce::conversion_tag;
 use super::assign::{
     class_string_read, emit_class_string_read, emit_concat_operands, emit_string_call, join_leaves,
@@ -516,6 +517,34 @@ pub(super) fn is_variable(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) ->
     ctx.is_variable_name(expr_arena, id) && !names_procedure(ctx.module.resolutions.get(&id.0))
 }
 
+/// The place of the `Variant` field of a record that `id` names, if it names
+/// one. Such a field is used as a `Variant` variable is.
+pub(super) fn variant_field(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> Option<Slot> {
+    let ExprNode::MemberAccess { base, member, bang: false, .. } = *expr_arena.get(id) else {
+        return None;
+    };
+    if ctx.names_module_variable(id)
+        || member_access_base_is_class(ctx.module, base)
+        || ctx.module.types.get(&id.0) != Some(&VbaType::Variant)
+    {
+        return None;
+    }
+    resolve_udt_field(ctx, id, base, member).ok().map(|field| field.slot)
+}
+
+/// Where the `Variant` variable or record field `id` names is.
+pub(super) fn variant_place(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Slot, LowerErrorKind> {
+    if let Some(slot) = variant_field(ctx, id, expr_arena) {
+        return Ok(slot);
+    }
+    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
+    Ok(variable_slot(ctx, resolution)?.0)
+}
+
 pub(super) fn is_constant_name(ctx: &LowerCtx, id: NodeId) -> bool {
     ctx.module.resolutions.get(&id.0).is_some_and(|r| ctx.is_constant(r))
 }
@@ -527,6 +556,7 @@ fn is_simple(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
         || is_array_element(ctx, id, expr_arena)
         || is_constant_name(ctx, id)
         || is_variable(ctx, id, expr_arena)
+        || variant_field(ctx, id, expr_arena).is_some()
 }
 
 /// Whether `id` is a number whose value is complete once computed: nothing it
@@ -569,6 +599,7 @@ fn uses_variable(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     let id = unparenthesized(id, expr_arena);
     is_variable(ctx, id, expr_arena)
         || is_array_element(ctx, id, expr_arena)
+        || variant_field(ctx, id, expr_arena).is_some()
         || match expr_arena.get(id) {
             ExprNode::BinOp { lhs, rhs, .. } => {
                 uses_variable(ctx, *lhs, expr_arena) || uses_variable(ctx, *rhs, expr_arena)
@@ -657,6 +688,13 @@ fn evaluate_operand<'a>(
 ) -> Result<Operand<'a>, LowerErrorKind> {
     if let ExprNode::Literal { lit } = expr_arena.get(id) {
         return Ok(Operand::Literal(lit));
+    }
+    if let Some(slot) = variant_field(ctx, id, expr_arena) {
+        return Ok(Operand::Ready(Value {
+            node: variant_variable(ctx, slot, arena),
+            owned: None,
+            strings: Vec::new(),
+        }));
     }
     let constant_name = is_constant_name(ctx, id);
     let variable = !constant_name && is_variable(ctx, id, expr_arena);
@@ -878,7 +916,9 @@ pub(super) fn lower_string_element_value(
     } else if ty == VbaType::String && simple(id) {
         out.append(&lower_expr_to_bytes(ctx, id, expr_arena)?);
         return Ok(only_strings(temps));
-    } else if ty == VbaType::Variant && (is_variable(ctx, id, expr_arena) || is_array_element(ctx, id, expr_arena))
+    } else if ty == VbaType::Variant && (is_variable(ctx, id, expr_arena)
+        || is_array_element(ctx, id, expr_arena)
+        || variant_field(ctx, id, expr_arena).is_some())
     {
         let mut arena = NodeArena::new();
         let value = if is_array_element(ctx, id, expr_arena) {

@@ -743,6 +743,8 @@ pub(super) fn is_project_level(res: &NameResolution) -> bool {
 
 /// The variable whose record a field access names.
 enum RecordHolder {
+    /// A variable of another standard module.
+    Imported { module: usize, var: usize },
     Local(usize),
     Param(usize),
     /// A variable of this module, by its place in the module's data.
@@ -795,13 +797,23 @@ pub(super) fn resolve_udt_field(
             Some((var, Home::Own(idx))) if !var.is_const => {
                 (RecordHolder::Module(ctx.global_offset(idx)?), &var.vba_type)
             }
+            Some((var, Home::Imported { module, var: var_idx })) if !var.is_const => {
+                (RecordHolder::Imported { module, var: var_idx }, &var.vba_type)
+            }
             _ => return Err(LowerErrorKind::UnsupportedNode),
         },
     };
     let VbaType::UserDefined(type_sym) = base_type else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
-    let NamedType::Record { home, decl } = named_type(ctx.module, ctx.project, *type_sym)? else {
+    // The type's name is one of the module that declares the variable.
+    let declaring = match holder {
+        RecordHolder::Imported { module, .. } => {
+            ctx.project.get(module).copied().flatten().ok_or(LowerErrorKind::Unresolved)?
+        }
+        _ => ctx.module,
+    };
+    let NamedType::Record { home, decl } = named_type(declaring, ctx.project, *type_sym)? else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
     // Another module's member names are not this module's, so the binding of
@@ -831,7 +843,14 @@ pub(super) fn resolve_udt_field(
     let type_tag = vba_type_to_node_tag(&decl.members[field_index].vba_type)
         .ok_or(LowerErrorKind::UnsupportedType)?;
 
+    let mut record_variable = None;
     let (slot, field_size, pointer) = match holder {
+        RecordHolder::Imported { module, var } => {
+            let layout = record_layout(declaring, ctx.project, *type_sym)?;
+            let (offset, size) = layout.fields[field_index];
+            record_variable = Some(Constant::ModuleVariable { module, var_idx: var });
+            (Slot::ImportedMember { module, var, offset }, size, None)
+        }
         RecordHolder::Local(local_idx) => {
             let udt = ctx.local_udt(local_idx).ok_or(LowerErrorKind::UnsupportedNode)?;
             let offset = udt.field_offset(field_index);
@@ -871,6 +890,7 @@ pub(super) fn resolve_udt_field(
         context_flags: 0,
         binding: Some((4, 0)),
         pointer,
+        record_variable,
     };
 
     let vba_type = decl.members[field_index].vba_type.clone();
@@ -901,7 +921,9 @@ pub(super) fn lower_udt_field_access(
     // the start of the module's data.
     let offset = match field.slot {
         Slot::Frame(offset) => offset as u32,
-        Slot::Member { offset, .. } | Slot::Module(offset) => u32::from(offset),
+        Slot::Member { offset, .. }
+        | Slot::Module(offset)
+        | Slot::ImportedMember { offset, .. } => u32::from(offset),
         _ => return Err(LowerErrorKind::UnsupportedNode),
     };
     let mut n = NodeArena::node(0x60, field.type_tag, 0, 0, 0, offset);

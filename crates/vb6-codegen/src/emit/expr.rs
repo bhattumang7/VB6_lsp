@@ -1072,7 +1072,7 @@ impl<'a> Emitter<'a> {
     }
 
     /// Descriptor for the member-reference (0x60) form.
-    fn member_reference_descriptor(&self, node: NodeRef) -> RefDescriptor {
+    fn member_reference_descriptor(&mut self, node: NodeRef) -> RefDescriptor {
         let sym = self.symbol_of(node).expect(
             "0x60 member reference needs the module symbol context \
              (Emitter::with_symbol_context)",
@@ -1090,6 +1090,12 @@ impl<'a> Emitter<'a> {
             desc.kind = 4;
             desc.second = desc.operand;
             desc.operand = slot;
+        }
+        if let Some(record) = sym.record_variable.clone() {
+            // The offset is within the record whose address is pushed first.
+            desc.kind = 3;
+            desc.word6 = desc.operand;
+            self.emit_record_base(record);
         }
         desc
     }
