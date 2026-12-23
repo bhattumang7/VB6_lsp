@@ -48,7 +48,7 @@ pub(super) fn lower_assign(
                 return Err(LowerErrorKind::UnsupportedNode);
             }
             let found = resolve_udt_field(ctx, target_id, *base, *member)?;
-            field = Some((Slot::Frame(found.offset), found.vba_type));
+            field = Some((found.slot, found.vba_type));
         }
     }
     // Resolve the target first so its type can be used to coerce integer literals
@@ -299,6 +299,8 @@ pub(super) enum Slot {
     Module(u16),
     /// A variable of another standard module.
     Imported { module: usize, var: usize },
+    /// A field of a record whose address the frame slot `record` holds.
+    Member { record: i16, offset: u16 },
 }
 
 impl Slot {
@@ -312,6 +314,9 @@ impl Slot {
             Slot::Module(offset) => em.emit_global_load(type_ctx, ctx.module_desc, offset),
             Slot::Imported { module, var } => {
                 em.emit_import_load(type_ctx, Constant::ModuleVariable { module, var_idx: var })
+            }
+            Slot::Member { record, offset } => {
+                em.emit_global_load(type_ctx, record as u16, offset)
             }
         }
         out.append(&em.into_code());
@@ -339,6 +344,10 @@ impl Slot {
             Slot::Module(offset) => Storage::Module { module_desc: ctx.module_desc, offset },
             Slot::Imported { module, var } => {
                 Storage::Imported(Constant::ModuleVariable { module, var_idx: var })
+            }
+            // Addressed as a module's variable is, from the pointer in the slot.
+            Slot::Member { record, offset } => {
+                Storage::Module { module_desc: record as u16, offset }
             }
         }
     }
@@ -374,6 +383,11 @@ impl Slot {
                 em.emit_import_address(Constant::ModuleVariable { module, var_idx: var });
                 out.append(&em.into_code());
             }
+            Slot::Member { record, offset } => {
+                out.push(0x07);
+                out.extend_from_slice(&record.to_le_bytes());
+                out.extend_from_slice(&offset.to_le_bytes());
+            }
         }
     }
 }
@@ -392,7 +406,9 @@ pub(super) fn variable_slot<'a>(
             if ctx.proc.locals[*local_idx].is_static {
                 return Err(LowerErrorKind::UnsupportedType);
             }
-            let offset = ctx.local_slot(*local_idx)?.frame_offset;
+            let slot = ctx.local_slot(*local_idx)?;
+            // A record's place is kept apart from the other locals'.
+            let offset = ctx.local_udt(*local_idx).map_or(slot.frame_offset, |r| r.base_offset);
             Ok((Slot::Frame(offset), ctx.local_type(*local_idx)))
         }
         NameResolution::Param { param_idx, .. } => {

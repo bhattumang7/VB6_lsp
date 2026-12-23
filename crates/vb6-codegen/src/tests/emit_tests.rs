@@ -228,6 +228,7 @@ fn member_record_symbol() -> crate::emit::SymbolContext {
         member_off: 0x10,
         context_flags: 0,
         binding: Some((4, 0)), // binder-resolved (kind 4, byref 0)
+        pointer: None,
     }
 }
 
@@ -2057,7 +2058,7 @@ fn dispatch_binding_node(a: &mut NodeArena, op: u16, ctx_kind: u32, size: u32) -
 fn dispatch_binding_sym(member_byte1: u8) -> crate::emit::SymbolContext {
     let mut heap = vec![0u8; 0x20];
     heap[0x11] = member_byte1;
-    crate::emit::SymbolContext { heap, member_off: 0x10, context_flags: 0, binding: None }
+    crate::emit::SymbolContext { heap, member_off: 0x10, context_flags: 0, binding: None, pointer: None }
 }
 
 #[test]

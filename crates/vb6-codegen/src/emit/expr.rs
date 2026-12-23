@@ -1077,14 +1077,21 @@ impl<'a> Emitter<'a> {
             "0x60 member reference needs the module symbol context \
              (Emitter::with_symbol_context)",
         );
-        crate::resolver::resolve_reference(
+        let mut desc = crate::resolver::resolve_reference(
             self.arena,
             node,
             &sym.heap,
             sym.member_off,
             sym.context_flags,
             sym.binding,
-        )
+        );
+        if let Some(slot) = sym.pointer {
+            // The offset is within what the pointer in the slot names.
+            desc.kind = 4;
+            desc.second = desc.operand;
+            desc.operand = slot;
+        }
+        desc
     }
 
     /// Call site. Assemble a `CallDescriptor` from the bound call node and

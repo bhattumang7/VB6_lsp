@@ -33,6 +33,7 @@ mod coerce;
 mod condition;
 mod data;
 mod element;
+mod enumerations;
 mod decl;
 mod expr;
 mod file_io;
@@ -280,12 +281,17 @@ pub fn lower_module_in_project(
     expr_arena: &ExprArena,
     module_desc: u16,
 ) -> Result<ModuleCode, LowerError> {
-    let module = standard_modules
+    let rewritten: Vec<_> = standard_modules
+        .iter()
+        .map(|module| module.map(|module| enumerations::as_long(module, standard_modules)))
+        .collect();
+    let project: Vec<Option<&BoundModule>> = rewritten.iter().map(|m| m.as_deref()).collect();
+    let module = project
         .get(index)
         .copied()
         .flatten()
         .ok_or(LowerErrorKind::ProcIndexOutOfRange)?;
-    let place = Place { project: standard_modules, module_index: Some(index), module_desc };
+    let place = Place { project: &project, module_index: Some(index), module_desc };
     lower_all(module, expr_arena, place)
 }
 
@@ -314,7 +320,8 @@ pub fn lower_module_with_classes(
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<ModuleCode, LowerError> {
-    lower_all(module, expr_arena, Place::alone(module_desc))
+    let module = enumerations::as_long(module, &[]);
+    lower_all(&module, expr_arena, Place::alone(module_desc))
 }
 
 fn lower_all(
@@ -369,8 +376,9 @@ pub fn lower_proc_with_classes(
     module_desc: u16,
     _known_classes: &HashMap<String, ExternalClass>,
 ) -> Result<Vec<u8>, LowerError> {
-    let body =
-        lower_body(module, proc_idx, expr_arena, Place::alone(module_desc), DataBlock::default())?;
+    let module = enumerations::as_long(module, &[]);
+    let place = Place::alone(module_desc);
+    let body = lower_body(&module, proc_idx, expr_arena, place, DataBlock::default())?;
     Ok(ConstantTable::default().number(body.code).0)
 }
 
@@ -415,12 +423,22 @@ fn lower_body<'m>(
     if let Some(param) = proc.params.iter().find(|p| p.flags.param_array) {
         return Err(LowerErrorKind::UnsupportedNode.at(param.name_span));
     }
-    // A class reference takes the place of an `Object`.
+    // A class reference takes the place of an `Object`, as does a record,
+    // which is passed by its address only.
     let param_types: Vec<VbaType> = proc
         .params
         .iter()
         .map(|p| match &p.vba_type {
             VbaType::UserDefined(sym) if module.class_field_info.contains_key(sym) => {
+                VbaType::Object
+            }
+            VbaType::UserDefined(sym)
+                if !p.flags.by_val
+                    && matches!(
+                        project::named_type(module, place.project, *sym),
+                        Ok(project::NamedType::Record { .. })
+                    ) =>
+            {
                 VbaType::Object
             }
             other => other.clone(),
@@ -745,7 +763,6 @@ fn layout_user_defined_local<'m>(
     // every declared field (uniform-size fields only — see
     // `ProcFrame::declare_udt_local`). The slot list keeps an
     // index-aligned placeholder; the real binding lives in the UDT list.
-    // A local of an enumeration type is not laid out here.
     let project::NamedType::Record { decl, .. } = project::named_type(module, project, type_sym)?
     else {
         return Err(LowerErrorKind::Unresolved);
@@ -760,7 +777,23 @@ fn layout_user_defined_local<'m>(
         .iter()
         .map(|m| type_ctx(&m.vba_type).ok_or(LowerErrorKind::UnsupportedType))
         .collect::<Result<_, _>>()?;
-    let udt = frame.declare_anon_udt(&field_ctxs);
+    // The frame keeps a record as it is laid out anywhere else, so that a
+    // procedure it is passed to finds the members.
+    let layout = data::record_layout(module, project, type_sym)?;
+    let offsets = layout
+        .fields
+        .iter()
+        .map(|&(offset, _)| i16::try_from(offset))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| LowerErrorKind::DataTooLarge)?;
+    let sizes = field_ctxs
+        .iter()
+        .zip(&layout.fields)
+        .map(|(&ctx, &(_, size))| if ctx == 10 { 16 } else { size })
+        .collect();
+    let total = i16::try_from(u32::from(layout.size).next_multiple_of(4))
+        .map_err(|_| LowerErrorKind::DataTooLarge)?;
+    let udt = frame.declare_anon_record(offsets, sizes, total);
     Ok((RECORD_SLOT, Some(udt)))
 }
 

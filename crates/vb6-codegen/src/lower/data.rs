@@ -2,7 +2,7 @@
 
 use vb6_sema::sema::{ArrayBound, BoundModule, BoundTypeDecl, BoundVar, VbaType};
 
-use crate::module_data::{layout_module_data, DataItem, DataKind, LayoutError};
+use crate::module_data::{layout_module_data, DataBlock, DataItem, DataKind, LayoutError};
 
 use super::project::{named_type, NamedType};
 use super::{LowerError, LowerErrorKind};
@@ -102,6 +102,34 @@ pub(super) fn variable_kind<'m>(
         return Err(LowerErrorKind::UnsupportedNode);
     }
     Kinds { module, project }.of_declared(&var.vba_type, var.fixed_string_len, var.array_dims)
+}
+
+/// Where the members of a record are within it.
+pub(super) struct RecordLayout {
+    /// Each member's offset and size, in declaration order.
+    pub fields: Vec<(u16, i16)>,
+    pub size: u16,
+}
+
+/// Lay out the record type `sym` names in `module`.
+pub(super) fn record_layout<'m>(
+    module: &'m BoundModule,
+    project: &[Option<&'m BoundModule>],
+    sym: u32,
+) -> Result<RecordLayout, LowerErrorKind> {
+    let kind = Kinds { module, project }.of_named(sym, &mut Vec::new())?;
+    let DataKind::Record(members) = kind else {
+        return Err(LowerErrorKind::UnsupportedType);
+    };
+    let mut block = DataBlock::default();
+    let mut fields = Vec::with_capacity(members.len());
+    for member in &members {
+        let size = member.footprint()?.size;
+        let offset = block.place(member)?;
+        let size = i16::try_from(size).map_err(|_| LowerErrorKind::DataTooLarge)?;
+        fields.push((offset, size));
+    }
+    Ok(RecordLayout { fields, size: block.size() })
 }
 
 struct Kinds<'a> {

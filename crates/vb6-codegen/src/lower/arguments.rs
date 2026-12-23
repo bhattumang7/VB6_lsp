@@ -7,7 +7,8 @@
 
 use super::*;
 use super::condition::release;
-use super::assign::{variable_slot, Slot};
+use super::assign::variable_slot;
+use super::project::{named_type, NamedType};
 use super::decl::*;
 use super::expr::*;
 use super::file_io::fixed_length;
@@ -56,6 +57,12 @@ pub(super) fn build_call_arg(
         let code = build_byval_arg(ctx, inner, ty, place, bracketed, expr_arena)?;
         return Ok((code, call_arg_bytes(ty)));
     }
+    if let VbaType::UserDefined(sym) = *ty {
+        // A record is passed by the address of the variable holding it.
+        if !bracketed && !ctx.module.class_field_info.contains_key(&sym) {
+            return Ok((record_argument(ctx, proc, sym, inner)?, 4));
+        }
+    }
     if !bracketed && is_place(ctx, inner, expr_arena) {
         return Ok((byref_place(ctx, inner, ty, expr_arena)?, 4));
     }
@@ -71,6 +78,38 @@ pub(super) fn build_call_arg(
         _ => number_by_ref(ctx, inner, ty, expr_arena)?,
     };
     Ok((code, 4))
+}
+
+/// Push the address of the record variable `id`, passed to a parameter of
+/// `proc` declared as the record `sym` names in its module.
+fn record_argument(
+    ctx: &LowerCtx,
+    proc: &BoundProc,
+    sym: u32,
+    id: NodeId,
+) -> Result<Code, LowerErrorKind> {
+    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::UnsupportedNode)?;
+    let (slot, ty) = variable_slot(ctx, resolution)?;
+    let VbaType::UserDefined(source) = *ty else {
+        return Err(LowerErrorKind::UnsupportedType);
+    };
+    // Each module has its own names for types: the declarations are compared.
+    let declaring = std::iter::once(ctx.module)
+        .chain(ctx.project.iter().flatten().copied())
+        .find(|module| module.procs.iter().any(|p| std::ptr::eq(p, proc)))
+        .ok_or(LowerErrorKind::Unresolved)?;
+    let (NamedType::Record { decl: held, .. }, NamedType::Record { decl: taken, .. }) = (
+        named_type(ctx.module, ctx.project, source)?,
+        named_type(declaring, ctx.project, sym)?,
+    ) else {
+        return Err(LowerErrorKind::UnsupportedType);
+    };
+    if !std::ptr::eq(held, taken) {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
+    let mut code = Code::new();
+    slot.emit_address(ctx, &mut code);
+    Ok(code)
 }
 
 /// The argument of a `ByVal Variant` parameter.
@@ -178,7 +217,7 @@ fn place_address(
     if let ExprNode::MemberAccess { base, member, bang: false, .. } = *expr_arena.get(id) {
         if !is_variable(ctx, id, expr_arena) {
             let field = resolve_udt_field(ctx, id, base, member)?;
-            Slot::Frame(field.offset).emit_address(ctx, &mut code);
+            field.slot.emit_address(ctx, &mut code);
             return Ok(code);
         }
     }
@@ -199,8 +238,7 @@ fn place_address(
         emit_static_access(ctx, &mut code, &opcode[0..opcode.len()], ctx.static_offsets[local_idx]);
         return Ok(code);
     }
-    // An object is passed from the procedure's own variables only; a whole
-    // record is not implemented.
+    // An object is passed from the procedure's own variables only.
     let supported = match ty {
         VbaType::Object => local.is_some(),
         VbaType::UserDefined(_) => false,

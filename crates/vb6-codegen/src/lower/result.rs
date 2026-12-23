@@ -45,9 +45,6 @@ impl ResultKind {
             VbaType::UserDefined(sym) if module.type_decls.iter().any(|d| d.sym_id == *sym) => {
                 return Err(LowerErrorKind::UnsupportedType)
             }
-            VbaType::UserDefined(sym) if module.enum_decls.iter().any(|d| d.sym_id == *sym) => {
-                Self::Long
-            }
             VbaType::UserDefined(sym) if module.class_field_info.contains_key(sym) => Self::Object,
             // A record result is not implemented.
             VbaType::UserDefined(_) | VbaType::Decimal | VbaType::Any => {

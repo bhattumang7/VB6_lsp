@@ -159,6 +159,9 @@ pub struct SymbolContext {
     pub member_off: usize,
     pub context_flags: u8,
     pub binding: Option<(i32, i32)>,
+    /// The frame slot holding the address the member's offset is within, for
+    /// a member reached through a pointer.
+    pub pointer: Option<u16>,
 }
 
 pub struct Emitter<'a> {

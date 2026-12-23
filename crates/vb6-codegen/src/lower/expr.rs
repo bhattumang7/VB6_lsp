@@ -2,6 +2,8 @@ use crate::constants::{Code, Constant};
 use vb6_sema::sema::{operator_types, unary_type};
 
 use super::project::{named_type, NamedType};
+use super::assign::Slot;
+use super::data::record_layout;
 use vb6_sema::sema::ExternalDecl;
 use super::*;
 use super::coerce::{self, conversion_tag, convert};
@@ -741,12 +743,9 @@ pub(super) struct UdtFieldRef {
     /// (built the same way a real `Type...End Type` field's declaration
     /// would be — see `crate::decl::build_property_slot_scalar`).
     pub sym: crate::emit::SymbolContext,
-    /// The field's combined absolute frame offset: the UDT local's own frame
-    /// base plus the field's byte offset within it (uniform-size fields
-    /// only — see `crate::bind::UdtLocal`). This is what reaches the
-    /// emitted bytecode (`resolver.rs::init_expr_descriptor`'s operand),
-    /// not the type size.
-    pub offset: i16,
+    /// Where the field is stored: in the frame for a local record, behind the
+    /// parameter's pointer for a record parameter.
+    pub slot: Slot,
     /// The field's frame size — feeds the `0x60` node's size descriptor,
     /// which only drives `init_expr_descriptor`'s kind selection.
     pub field_size: i16,
@@ -768,12 +767,15 @@ pub(super) fn resolve_udt_field(
     base: NodeId,
     member: u32,
 ) -> Result<UdtFieldRef, LowerErrorKind> {
-    let local_idx = match ctx.module.resolutions.get(&base.0) {
-        Some(NameResolution::Local { local_idx, .. }) => *local_idx,
+    let (local, base_type) = match ctx.module.resolutions.get(&base.0) {
+        Some(NameResolution::Local { local_idx, .. }) => {
+            (Some(*local_idx), ctx.local_type(*local_idx))
+        }
+        Some(NameResolution::Param { param_idx, .. }) => (None, ctx.param_type(*param_idx)),
         Some(_) => return Err(LowerErrorKind::UnsupportedNode),
         None => return Err(LowerErrorKind::Unresolved),
     };
-    let VbaType::UserDefined(type_sym) = ctx.local_type(local_idx) else {
+    let VbaType::UserDefined(type_sym) = base_type else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
     let NamedType::Record { home, decl } = named_type(ctx.module, ctx.project, *type_sym)? else {
@@ -806,9 +808,24 @@ pub(super) fn resolve_udt_field(
     let type_tag = vba_type_to_node_tag(&decl.members[field_index].vba_type)
         .ok_or(LowerErrorKind::UnsupportedType)?;
 
-    let udt = ctx.local_udt(local_idx).ok_or(LowerErrorKind::UnsupportedNode)?;
-    let offset = udt.field_offset(field_index);
-    let field_size = udt.field_size(field_index);
+    let (slot, field_size, pointer) = match local {
+        Some(local_idx) => {
+            let udt = ctx.local_udt(local_idx).ok_or(LowerErrorKind::UnsupportedNode)?;
+            let offset = udt.field_offset(field_index);
+            (Slot::Frame(offset), udt.field_size(field_index), None)
+        }
+        None => {
+            let Some(NameResolution::Param { param_idx, .. }) =
+                ctx.module.resolutions.get(&base.0)
+            else {
+                return Err(LowerErrorKind::UnsupportedNode);
+            };
+            let record = ctx.param_slots[*param_idx].frame_offset;
+            let layout = record_layout(ctx.module, ctx.project, *type_sym)?;
+            let (offset, size) = layout.fields[field_index];
+            (Slot::Member { record, offset }, size, Some(record as u16))
+        }
+    };
 
     // Build the field's declaration records: a scratch method record that only
     // gives the field's property record somewhere to link under, plus the property
@@ -830,10 +847,11 @@ pub(super) fn resolve_udt_field(
         member_off: field_rec as usize,
         context_flags: 0,
         binding: Some((4, 0)),
+        pointer,
     };
 
     let vba_type = decl.members[field_index].vba_type.clone();
-    Ok(UdtFieldRef { sym, offset, field_size, type_tag, vba_type })
+    Ok(UdtFieldRef { sym, slot, field_size, type_tag, vba_type })
 }
 
 /// Lower `t.X` (read position): a `0x60` reference node whose `word[7]`
@@ -856,7 +874,13 @@ pub(super) fn lower_udt_field_access(
     }
     let field = resolve_udt_field(ctx, access_id, base, member)?;
     let size_desc = arena.alloc(NodeArena::node(4, 0, field.field_size as u32, 0, 0, 0));
-    let mut n = NodeArena::node(0x60, field.type_tag, 0, 0, 0, field.offset as u32);
+    // The offset is from the frame, or from the record the pointer names.
+    let offset = match field.slot {
+        Slot::Frame(offset) => offset as u32,
+        Slot::Member { offset, .. } => u32::from(offset),
+        _ => return Err(LowerErrorKind::UnsupportedNode),
+    };
+    let mut n = NodeArena::node(0x60, field.type_tag, 0, 0, 0, offset);
     n.w[5] = size_desc.0;
     let node = arena.alloc(n);
     arena.set_member_symbol(node, field.sym);

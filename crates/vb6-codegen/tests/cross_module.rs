@@ -608,3 +608,41 @@ fn a_public_variable_of_another_module_is_passed_byref_by_its_address() {
         proc(&[0x05, 0, 0, 0x0a, 1, 0, 4, 0, 0x14], &[(1, 0), (4, 1)])
     );
 }
+
+#[test]
+fn another_modules_record_is_passed_to_its_procedure_and_read_through_the_parameter() {
+    let taking = format!("{RECORD}Public Sub Take(x As Rec)\nEnd Sub\n");
+    let module = lower("Sub S()\nDim r As Rec\nTake r\nEnd Sub\n", &taking).expect("lowers");
+    assert_eq!(module.constants, [called(0)]);
+    assert_eq!(module.procs, [proc(&[0x04, 0x74, 0xff, 0x0a, 0, 0, 4, 0, 0x14], &[(4, 0)])]);
+
+    let module = lower("Sub S(p As Rec)\nDim n As Long\nn = p.Total\nTake p\nEnd Sub\n", &taking)
+        .expect("lowers");
+    assert_eq!(
+        module.procs,
+        [proc(
+            &[0x94, 0x0c, 0, 4, 0, 0x71, 0x78, 0xff, 0x6c, 0x0c, 0, 0x0a, 0, 0, 4, 0, 0x14],
+            &[(12, 0)],
+        )]
+    );
+}
+
+#[test]
+fn a_parameter_of_another_modules_enumeration_is_a_long() {
+    let taking = "Public Enum Colour\nRed\nEnd Enum\nPublic Sub Take(x As Colour)\nEnd Sub\n";
+    let used = "Sub S(c As Colour)\nDim n As Long\nn = c\nTake c\nTake n\nEnd Sub\n";
+    let long = "Sub S(c As Long)\nDim n As Long\nn = c\nTake c\nTake n\nEnd Sub\n";
+    let module = lower(used, taking).expect("lowers");
+    assert_eq!(module.constants, [called(0)]);
+    assert_eq!(
+        module.procs,
+        [proc(
+            &[
+                0x80, 0x0c, 0, 0x71, 0x78, 0xff, 0x6c, 0x0c, 0, 0x0a, 0, 0, 4, 0, 0x04, 0x78,
+                0xff, 0x0a, 0, 0, 4, 0, 0x14,
+            ],
+            &[(10, 0), (18, 0)],
+        )]
+    );
+    assert_eq!(module.procs, lower(long, taking).expect("lowers").procs);
+}

@@ -377,6 +377,18 @@ impl ProcFrame {
         self.alloc_udt(field_type_ctxs)
     }
 
+    /// Allocate a record local whose members are at `field_offsets` within its
+    /// `total_size` bytes.
+    pub fn declare_anon_record(
+        &mut self,
+        field_offsets: Vec<i16>,
+        field_sizes: Vec<i16>,
+        total_size: i16,
+    ) -> UdtLocal {
+        let base_offset = self.alloc_bytes(total_size);
+        UdtLocal { base_offset, field_offsets, field_sizes }
+    }
+
     fn alloc_udt(&mut self, field_type_ctxs: &[usize]) -> UdtLocal {
         let layout = udt_layout(field_type_ctxs);
         let base_offset = self.alloc_bytes(layout.total_size);
