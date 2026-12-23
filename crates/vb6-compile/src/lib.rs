@@ -43,7 +43,8 @@ pub use procedure::{
     NO_PARAMETERS_END,
 };
 pub use project_tables::{
-    class_descriptor_flags, ModuleEntry, ModuleOption, ModuleStatics, ProjectFacts, ProjectTables,
+    class_descriptor_flags, form_descriptor_flags, ModuleEntry, ModuleOption, ModuleStatics,
+    ProjectFacts, ProjectTables,
 };
 pub use public_variable::{public_type, ClassTarget, Creation, PublicMember, PublicType};
 pub use stubs::{is_startup_procedure, procedure_stub, ProcedureKind};

@@ -70,6 +70,12 @@ pub fn class_descriptor_flags(option: ModuleOption) -> u32 {
     PROJECT_MODULE | OBJECT_MODULE | FULLY_COMPILED | CLASS_OPTION | option.flags()
 }
 
+/// The descriptor flags of a form module. A form does not have the option a class module has
+/// from the time it is added.
+pub fn form_descriptor_flags(option: ModuleOption) -> u32 {
+    PROJECT_MODULE | OBJECT_MODULE | FULLY_COMPILED | option.flags()
+}
+
 /// The data a module's `Static` locals live in.
 #[derive(Debug, Clone, Copy)]
 pub struct ModuleStatics {
