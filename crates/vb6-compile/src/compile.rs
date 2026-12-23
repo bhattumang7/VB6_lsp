@@ -120,7 +120,9 @@ pub enum Unsupported {
     TypeName { module: String, name: String },
     /// A module whose declarations name a `Type`, `Enum`, constant or class of a module listed
     /// after it:
-    /// the order the two then take in the program is not implemented.
+    /// the order the two then take in the program is not implemented. So too for a call into a
+    /// later module where that module's declarations name another still to be defined, a class
+    /// module is listed between, or the caller's local variables need records of their own.
     ModuleOrder { module: String },
     /// A constant of a kind there is no record for.
     Constant { module: String, constant: Operand },
@@ -217,19 +219,157 @@ struct Shared {
     declares: DeclareRecords,
     /// The record of each `Declare`, by its module and its index among the procedures there.
     declared: HashMap<(usize, usize), Ref>,
+    /// The modules defined ahead of their turn and not yet come to.
+    early: HashMap<usize, Definitions>,
 }
 
-/// Whether an expression outside the procedure bodies of module `index` names something a
-/// module listed after it declares.
-fn declarations_name_a_later_module(
+/// A standard module's sections and data, made from its declarations.
+struct Definitions {
+    sections: ModuleSections,
+    data: Ref,
+}
+
+/// The sections of a module, which are made in the order modules are defined.
+struct ModuleSections {
+    module: SectionId,
+    /// A class's second section.
+    private: Option<SectionId>,
+    /// One for each procedure with code.
+    procedures: Vec<SectionId>,
+}
+
+impl ModuleSections {
+    fn add(builder: &mut ObjectBuilder, bound: &BoundModule, class: bool) -> Self {
+        let module = builder.add_section(SectionFlags(NAMED_DATA));
+        let private = class.then(|| builder.add_section(SectionFlags(DATA)));
+        let with_code = bound.procs.iter().filter(|proc| proc.body != u32::MAX);
+        let procedures = with_code.map(|_| builder.add_section(SectionFlags(DATA))).collect();
+        ModuleSections { module, private, procedures }
+    }
+}
+
+/// Describes the record types a module declares.
+fn declare_types(
+    shared: &mut Shared,
+    source: &ModuleSource,
+    typed: &[TypedModule],
+    index: usize,
+) -> Result<(), CompileError> {
+    let mut kinds =
+        Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
+    kinds
+        .declare_types()
+        .map_err(|(error, name)| kind_error(source, error, &VbaType::UserDefined(name)))
+}
+
+/// Makes the records of a module's `Declare`s. A `Declare` has them whether or not anything
+/// calls it.
+fn declare_records(
+    shared: &mut Shared,
     source: &ModuleSource,
     bound: &BoundModule,
     index: usize,
+    code_page: &'static encoding_rs::Encoding,
+) -> Result<(), CompileError> {
+    for node in declarations(source.arena, source.top) {
+        let ExprNode::DeclareDecl { name, .. } = *node else {
+            unreachable!("a Declare statement");
+        };
+        let procedure = bound.procs.iter().position(|proc| proc.sym_id == name);
+        let procedure = procedure.expect("a Declare is one of the module's procedures");
+        let import = import(source, node, code_page)?;
+        let record = shared.declares.intern(&mut shared.arenas, import);
+        shared.declared.insert((index, procedure), record);
+    }
+    Ok(())
+}
+
+/// Defines the standard module `declaring` while the code of module `caller`, listed ahead of
+/// it, is compiled: a call of one of its procedures or `Declare`s needs its definitions.
+fn define_early(
+    builder: &mut ObjectBuilder,
+    shared: &mut Shared,
+    sources: &[ModuleSource],
+    typed: &[TypedModule],
+    modules: &[Laid],
+    (caller, declaring): (usize, usize),
+    code_page: &'static encoding_rs::Encoding,
+) -> Result<(), CompileError> {
+    let source = &sources[declaring];
+    let bound = typed[declaring].bound;
+    // The other modules still to be defined. One that the declaring module's declarations name
+    // would be defined first, and a class listed between would change places with the declaring
+    // module: neither is implemented.
+    let waits = |module: usize| {
+        module > caller && module != declaring && !shared.early.contains_key(&module)
+    };
+    let class_waits = (0..declaring).any(|module| waits(module) && modules[module].class.is_some());
+    if class_waits || declarations_name_a_module(source, bound, &waits) {
+        let module = sources[caller].name.to_owned();
+        return Err(Unsupported::ModuleOrder { module }.into());
+    }
+    let sections = ModuleSections::add(builder, bound, false);
+    declare_types(shared, source, typed, declaring)?;
+    declare_records(shared, source, bound, declaring, code_page)?;
+    let code = &modules[declaring].code;
+    let data = module_data(shared, source, typed, declaring, &data_places(code), code.data.size)?;
+    shared.early.insert(declaring, Definitions { sections, data });
+    Ok(())
+}
+
+/// The record of a module's data: what releasing its variables takes.
+fn module_data(
+    shared: &mut Shared,
+    source: &ModuleSource,
+    typed: &[TypedModule],
+    index: usize,
+    places: &[(usize, u16)],
+    size: u16,
+) -> Result<Ref, CompileError> {
+    let mut kinds =
+        Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
+    let variables = variables(source, typed[index].bound, places, &mut kinds)?;
+    Ok(shared.data.intern(&mut shared.arenas, size, &variables)?)
+}
+
+fn record_count(arenas: &Arenas) -> usize {
+    arenas.0.iter().map(|arena| arena.records.len()).sum()
+}
+
+/// Whether the variables of the module's procedures need any records.
+fn locals_need_records(
+    source: &ModuleSource,
+    typed: &[TypedModule],
+    code: &ModuleCode,
+    codes: &[Vec<u8>],
+    place: &Place,
+    arenas: &Arenas,
+) -> Result<bool, CompileError> {
+    // The records are made apart from the program's, and only counted.
+    let mut scratch = Arenas::default();
+    let ids: Vec<ArenaId> = arenas
+        .0
+        .iter()
+        .map(|arena| scratch.push(TypeArena { section: arena.section, records: Vec::new() }))
+        .collect();
+    let mut tables = ModuleDataRecords::new(ids[0]);
+    let index = usize::from(place.index);
+    let mut kinds = Kinds { modules: typed, index, arenas: &mut scratch, tables: &mut tables };
+    procedures(source, typed[index].bound, code, codes.to_vec(), place, &mut kinds)?;
+    Ok(record_count(&scratch) != 0)
+}
+
+/// Whether an expression outside the procedure bodies of a module names something that a
+/// module `wanted` accepts declares.
+fn declarations_name_a_module(
+    source: &ModuleSource,
+    bound: &BoundModule,
+    wanted: &dyn Fn(usize) -> bool,
 ) -> bool {
     let mut pending = source.top.to_vec();
     while let Some(node) = pending.pop() {
         if let Some(NameResolution::External { module, .. }) = bound.resolutions.get(&node.0) {
-            if *module > index {
+            if wanted(*module) {
                 return true;
             }
         }
@@ -358,6 +498,7 @@ pub fn compile_project_with_classes(
         data: ModuleDataRecords::new(first),
         declares: DeclareRecords::new(first),
         declared: HashMap::new(),
+        early: HashMap::new(),
     };
 
     let standard: Vec<Option<&BoundModule>> = bound.iter().map(Some).collect();
@@ -413,7 +554,7 @@ pub fn compile_project_with_classes(
 
     let mut entries = Vec::new();
     let mut outputs = Vec::new();
-    for (index, (module, name)) in (0u16..).zip(project.modules.iter().zip(&names)) {
+    for (index, name) in (0u16..).zip(&names) {
         let place = Place {
             index,
             name,
@@ -427,7 +568,7 @@ pub fn compile_project_with_classes(
             &mut builder,
             &mut shared,
             &mut tables,
-            module,
+            &project.modules,
             &typed,
             &lowered,
             &place,
@@ -501,7 +642,7 @@ fn bind_modules(
         })
         .collect::<Result<Vec<_>, _>>()?;
     let later = bound.iter().zip(modules).enumerate().find(|(index, (bound, module))| {
-        declarations_name_a_later_module(module, bound, *index)
+        declarations_name_a_module(module, bound, &|named| named > *index)
     });
     if let Some((index, _)) = later {
         scope.forward_types.borrow_mut().insert(index);
@@ -575,24 +716,29 @@ fn compile_module(
     builder: &mut ObjectBuilder,
     shared: &mut Shared,
     tables: &mut ProjectTables,
-    source: &ModuleSource,
+    sources: &[ModuleSource],
     typed: &[TypedModule],
     modules: &[Laid],
     place: &Place,
 ) -> Result<(ModuleEntry, ModuleOutput), CompileError> {
     let names = &mut tables.names;
     let index = usize::from(place.index);
+    let source = &sources[index];
     let bound = typed[index].bound;
     let own = &modules[usize::from(place.index)];
     let code = &own.code;
 
-    let section = builder.add_section(SectionFlags(NAMED_DATA));
+    let early = shared.early.remove(&index);
+    let (sections, early_data) = match early {
+        Some(early) => (early.sections, Some(early.data)),
+        None => (ModuleSections::add(builder, bound, own.class.is_some()), None),
+    };
+    let section = sections.module;
     let arena = shared.arenas.push(TypeArena { section, records: Vec::new() });
     assert_eq!(arena.0, own.arena.0, "one arena per module, in order");
-    let private = own.class.map(|_| {
-        let section = builder.add_section(SectionFlags(DATA));
-        shared.arenas.push(TypeArena { section, records: Vec::new() })
-    });
+    let private = sections
+        .private
+        .map(|section| shared.arenas.push(TypeArena { section, records: Vec::new() }));
     // The object information comes first in the module's records; the stubs follow it.
     let info = Ref { arena, record: 0, offset: 0 };
     // The classes that `As New` variables make are the first constants of a class.
@@ -612,10 +758,9 @@ fn compile_module(
         CompareMode::Text => (COMPARES_TEXT, ModuleOption::TextCompare),
         CompareMode::Database => (COMPARES_DATABASE, ModuleOption::DatabaseCompare),
     };
-    let mut kinds = Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
-    kinds.declare_types().map_err(|(error, name)| {
-        kind_error(source, error, &VbaType::UserDefined(name))
-    })?;
+    if early_data.is_none() {
+        declare_types(shared, source, typed, index)?;
+    }
     let class = own.class.map(|class| {
         let (arenas, data) = (&mut shared.arenas, &mut shared.data);
         let facts =
@@ -647,16 +792,8 @@ fn compile_module(
         }
         None => (None, data_places(code), code.data.size),
     };
-    // A `Declare` has its records whether or not anything calls it.
-    for node in declarations(source.arena, source.top) {
-        let ExprNode::DeclareDecl { name, .. } = *node else {
-            unreachable!("a Declare statement");
-        };
-        let procedure = bound.procs.iter().position(|proc| proc.sym_id == name);
-        let procedure = procedure.expect("a Declare is one of the module's procedures");
-        let import = import(source, node, place.code_page)?;
-        let record = shared.declares.intern(&mut shared.arenas, import);
-        shared.declared.insert((index, procedure), record);
+    if early_data.is_none() {
+        declare_records(shared, source, bound, index, place.code_page)?;
     }
     // A class's public variables are described before its data entries are recorded. Their
     // names are converted first, so that a name that cannot be leaves no records.
@@ -673,10 +810,10 @@ fn compile_module(
         &mut tables.parameter_names,
         place.code_page,
     )?;
-    let mut kinds =
-        Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
-    let variables = variables(source, bound, &places, &mut kinds)?;
-    let data = shared.data.intern(&mut shared.arenas, size, &variables)?;
+    let data = match early_data {
+        Some(data) => data,
+        None => module_data(shared, source, typed, index, &places, size)?,
+    };
     // Where the classes `As New` variables make stand among the constants of code that has
     // some of its own is not implemented.
     if !creations.is_empty() && !code.constants.is_empty() {
@@ -685,7 +822,28 @@ fn compile_module(
     }
     // What the module declares has its records ahead of what its procedures' code refers to.
     let interface = class.as_ref().map(|(facts, _)| facts.interface);
-    let codes = enter_constants(&mut constants, shared, source, modules, index, interface)?;
+    let mut records_defined_early = false;
+    let mut define = |shared: &mut Shared, declaring: usize| {
+        // A module up to this one, or already defined, has nothing left to make.
+        if declaring <= index || shared.early.contains_key(&declaring) {
+            return Ok(());
+        }
+        let before = record_count(&shared.arenas);
+        let pair = (index, declaring);
+        define_early(builder, shared, sources, typed, modules, pair, place.code_page)?;
+        records_defined_early |= record_count(&shared.arenas) != before;
+        Ok(())
+    };
+    let codes =
+        enter_constants(&mut constants, shared, source, modules, index, interface, &mut define)?;
+    // Whether what a procedure's variables need recorded stands ahead of the definitions made
+    // during the calls after it, or behind them, is not implemented.
+    if records_defined_early
+        && locals_need_records(source, typed, code, &codes, place, &shared.arenas)?
+    {
+        let module = source.name.to_owned();
+        return Err(Unsupported::ModuleOrder { module }.into());
+    }
     let mut kinds =
         Kinds { modules: typed, index, arenas: &mut shared.arenas, tables: &mut shared.data };
     let procedures = procedures(source, bound, code, codes, place, &mut kinds)?
@@ -736,6 +894,7 @@ fn compile_module(
     // The handlers of `Initialize` and `Terminate`.
     let mut handlers = [None, None];
     let mut procedures = procedures.into_iter();
+    let mut procedure_sections = sections.procedures.into_iter();
     for (proc, lowered) in bound.procs.iter().zip(&code.procs) {
         // A `Declare` takes its place among the procedures and has no code.
         if proc.body == u32::MAX {
@@ -743,7 +902,7 @@ fn compile_module(
             continue;
         }
         let (flags, descriptor) = procedures.next().expect("a procedure for each body");
-        let section = builder.add_section(SectionFlags(DATA));
+        let section = procedure_sections.next().expect("a section for each body");
         let code_len = u16::try_from(lowered.code.len().next_multiple_of(4))
             .map_err(|_| ProcedureError::TooLarge)?;
         let code = ProcCode { section, code_len };
@@ -836,6 +995,7 @@ fn enter_constants(
     modules: &[Laid],
     index: usize,
     interface: Option<Ref>,
+    define: &mut dyn FnMut(&mut Shared, usize) -> Result<(), CompileError>,
 ) -> Result<Vec<Vec<u8>>, CompileError> {
     let own = &modules[index];
     let code = &own.code;
@@ -845,7 +1005,10 @@ fn enter_constants(
             Operand::Str(value) => shared.literals.intern(&mut shared.arenas, value).into(),
             // A class calls its procedures through its function table, not by their stubs.
             Operand::Procedure(index) if own.class.is_none() => own.stub(*index).into(),
+            // The first call of a procedure or `Declare` of a module listed later defines
+            // that module there and then, so its records stand among the caller's literals.
             Operand::ModuleProcedure { module, proc_idx } => {
+                define(shared, *module)?;
                 modules[*module].stub(*proc_idx).into()
             }
             Operand::ModuleVariable { module, var_idx } => {
@@ -854,13 +1017,10 @@ fn enter_constants(
                 let variable = variable.expect("a variable that is named is laid out");
                 ConstantEntry::Storage(other.storage + u32::from(variable.offset))
             }
-            // A module listed later has not had its `Declare`s recorded: the order the
-            // records then take is not implemented.
             Operand::Declare { module, proc_idx } => {
                 let declaring = module.unwrap_or(index);
-                let record = shared.declared.get(&(declaring, *proc_idx));
-                let module = || source.name.to_owned();
-                (*record.ok_or_else(|| Unsupported::ModuleOrder { module: module() })?).into()
+                define(shared, declaring)?;
+                shared.declared[&(declaring, *proc_idx)].into()
             }
             // A class names its own procedures by its default interface.
             Operand::OwnInterface if interface.is_some() => {

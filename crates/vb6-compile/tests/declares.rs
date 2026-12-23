@@ -3,7 +3,9 @@
 mod common;
 
 use common::*;
-use vb6_compile::{CompileError, Unsupported};
+use vb6_compile::{
+    compile_project_with_classes, ClassIdentity, ClassModule, CompileError, Unsupported,
+};
 
 fn compiled(modules: &[(&'static str, &str)]) -> Result<Object, CompileError> {
     let sources: Vec<Source> = modules.iter().map(|(name, text)| parse(name, text)).collect();
@@ -211,20 +213,189 @@ fn declares_of_one_import_are_one_constant_that_calls_reach() {
     assert_eq!(entries[1].0, entries[0].0 + 4);
 }
 
+/// The relocations of the code section that point inside `range`, as (where, target).
+fn pointed_at(object: &Object, range: std::ops::Range<u32>) -> Vec<(u32, u32)> {
+    relocations(object.section(".text"))
+        .into_iter()
+        .filter_map(|(at, target)| {
+            let offset = u32::from_str_radix(target.strip_prefix(".text+0x")?, 16).ok()?;
+            range.contains(&offset).then_some((at, offset))
+        })
+        .collect()
+}
+
+/// Where the code section holds the literal `text`, at its characters.
+fn literal(object: &Object, text: &str) -> u32 {
+    let mut bytes = (2 * text.len() as u32).to_le_bytes().to_vec();
+    bytes.extend(text.encode_utf16().flat_map(u16::to_le_bytes));
+    bytes.extend([0, 0]);
+    let data = &object.section(".text").data;
+    let found: Vec<usize> = (0..data.len()).filter(|&at| data[at..].starts_with(&bytes)).collect();
+    assert_eq!(found.len(), 1, "{text}");
+    found[0] as u32 + 4
+}
+
+/// The first call of a `Declare` of a module listed later records all that module declares,
+/// between the literal the caller's code names ahead of the call and the one after it.
 #[test]
-fn a_call_of_a_declare_of_a_module_listed_later_is_refused() {
+fn a_call_of_a_declare_of_a_later_module_records_that_module_there() {
+    let object = compiled(&[
+        (
+            "Module1",
+            "Dim a As String\nSub S()\n    a = \"one\"\n    Beep\n    a = \"two\"\n\
+             \x20   Beep\nEnd Sub\n",
+        ),
+        (
+            "Module2",
+            "Declare Sub Beep Lib \"kernel32\" ()\n\
+             Declare Sub Sleep Lib \"kernel32\" (ByVal ms As Long)\n\
+             Dim b As String\nDim c As String\n",
+        ),
+    ])
+    .unwrap();
+
+    let expected = joined(&[
+        // The caller's variables, then its first literal.
+        (0x00, hex("10 00 08 00 00 00 01 00 00 00 00 00 00 00 01 00")),
+        (0x10, hex("06 00 00 00 | 6f 00 6e 00 65 00 00 00")),
+        // Both `Declare`s of the later module, the one nothing calls too.
+        (0x1C, hex("09 00 00 00 | 6b 65 72 6e 65 6c 33 32 00 00 00 00")),
+        (0x2C, hex("05 00 00 00 | 42 65 65 70 00 00 00 00")),
+        (0x38, hex("00 00 00 00  00 00 00 00  00 00 04 00  00 00 00 00  00 00 00 00")),
+        (0x4C, vec![0; 4]),
+        (0x50, hex("a1 00 00 00 00 0b c0 74 02 ff e0 68 00 00 00 00")),
+        (0x60, hex("b8 00 00 00 00 ff d0 ff e0 00 00 00")),
+        (0x6C, hex("06 00 00 00 | 53 6c 65 65 70 00 00 00")),
+        (0x78, hex("00 00 00 00  00 00 00 00  00 00 04 00  00 00 00 00  00 00 00 00")),
+        (0x8C, vec![0; 4]),
+        (0x90, hex("a1 00 00 00 00 0b c0 74 02 ff e0 68 00 00 00 00")),
+        (0xA0, hex("b8 00 00 00 00 ff d0 ff e0 00 00 00")),
+        // The later module's variables.
+        (0xAC, hex("14 00 0c 00 00 00 02 00 00 00 00 00 00 00 01 00 04 00 01 00")),
+        // The caller's second literal.
+        (0xC0, hex("06 00 00 00 | 74 00 77 00 6f 00 00 00")),
+    ]);
+    assert_eq!(object.section(".text").data[0x18C..0x258], expected[..]);
+    assert_eq!(
+        pointed_at(&object, 0x18C..0x258),
+        [
+            // The list of the project's `Declare` records, the latest first.
+            (0x1C, 0x204),
+            (0x24, 0x1C4),
+            // The caller's constants: "one", the stub of `Beep`, "two".
+            (0xA0, 0x1A0),
+            (0xA4, 0x1DC),
+            (0xA8, 0x250),
+            // Each module's data.
+            (0x118, 0x18C),
+            (0x148, 0x238),
+            // `Beep`: library and name, then its stub's record.
+            (0x1C4, 0x1AC),
+            (0x1C8, 0x1BC),
+            (0x1E8, 0x1C4),
+            // `Sleep`.
+            (0x204, 0x1AC),
+            (0x208, 0x1FC),
+            (0x228, 0x204),
+        ]
+    );
+}
+
+const CALLER: &str = "Dim a As String\nSub S()\n    a = \"one\"\n    Beep\n    a = \"two\"\nEnd Sub\n";
+const BETWEEN: &str = "Sub T()\n    Dim s As String\n    s = \"mid\"\nEnd Sub\n\
+                       Sub W()\n    Dim s As String\n    s = \"mid\"\nEnd Sub\n";
+const DECLARING: &str = "Declare Sub Beep Lib \"kernel32\" ()\n\
+                         Sub U()\n    Dim s As String\n    s = \"end\"\nEnd Sub\n";
+
+/// Where the descriptor of each procedure is, in the order its module's stubs stand.
+fn descriptors(object: &Object) -> Vec<u32> {
+    let relocations = relocations(object.section(".text"));
+    procedure_stubs(object)
+        .into_iter()
+        .map(|stub| {
+            let (_, target) = relocations.iter().find(|(at, _)| *at == stub + 1).unwrap();
+            u32::from_str_radix(target.strip_prefix(".text+0x").unwrap(), 16).unwrap()
+        })
+        .collect()
+}
+
+/// The module called into is defined ahead of those listed between it and the caller, so its
+/// sections are made ahead of theirs, which decides where sections of one size land; the code
+/// of each is still compiled in the order listed.
+#[test]
+fn a_module_defined_by_a_call_comes_ahead_of_those_listed_between() {
+    let modules = [("Module1", CALLER), ("Module2", BETWEEN), ("Module3", DECLARING)];
+    let object = compiled(&modules).unwrap();
+    assert!(literal(&object, "two") < literal(&object, "mid"));
+    assert!(literal(&object, "mid") < literal(&object, "end"));
+    // The stubs stand as those of `U`, `S`, `T` and `W`. The code of `T`, `U` and `W` is of
+    // one size; with `U`'s section made ahead of the other two it lands after them.
+    let [u, _, t, w] = descriptors(&object)[..] else { panic!("four procedures") };
+    assert!(w < t && t < u, "{w:#x} {t:#x} {u:#x}");
+}
+
+/// Modules are defined in the order their `Declare`s are first called.
+#[test]
+fn later_modules_are_recorded_in_the_order_of_the_calls_that_need_them() {
+    let caller = "Sub S()\n    Nap\n    Beep\n    Nap\nEnd Sub\n";
+    let beep = "Declare Sub Beep Lib \"first\" ()\n";
+    let nap = "Declare Sub Nap Lib \"second\" ()\n";
+    let object =
+        compiled(&[("Module1", caller), ("Module2", beep), ("Module3", nap)]).unwrap();
+    let data = &object.section(".text").data;
+    let place = |text: &[u8]| data.windows(text.len()).position(|part| part == text).unwrap();
+    assert!(place(b"second\0") < place(b"first\0"));
+}
+
+/// A module between that the declaring module names would be defined first: not implemented
+/// unless an earlier call has defined it.
+#[test]
+fn a_declaring_module_that_names_a_module_between_is_refused() {
+    let between = "Public Const N As Long = 1\nDeclare Sub Nap Lib \"kernel32\" ()\n";
+    let declaring = "Private Const M As Long = N\nDeclare Sub Beep Lib \"kernel32\" ()\n";
+    let refused = Unsupported::ModuleOrder { module: "Module1".to_owned() };
     let caller = "Sub S()\n    Beep\nEnd Sub\n";
+    let modules = [("Module1", caller), ("Module2", between), ("Module3", declaring)];
+    assert_eq!(refusal(&modules), refused);
+    let caller = "Sub S()\n    Nap\n    Beep\nEnd Sub\n";
+    let modules = [("Module1", caller), ("Module2", between), ("Module3", declaring)];
+    assert!(compiled(&modules).is_ok());
+}
+
+/// A class between would change places with the declaring module: not implemented.
+#[test]
+fn a_call_past_a_class_module_is_refused() {
+    let caller = "Sub S()\n    Beep\nEnd Sub\n";
+    let declaring = "Declare Sub Beep Lib \"kernel32\" ()\n";
+    let class = "Attribute VB_Name = \"Class1\"\nAttribute VB_GlobalNameSpace = False\n\
+                 Attribute VB_Creatable = True\nAttribute VB_PredeclaredId = False\n\
+                 Attribute VB_Exposed = False\nOption Explicit\n";
+    let with_class = |modules: [(&'static str, &str); 3], at: usize| {
+        let sources: Vec<Source> =
+            modules.iter().map(|(name, text)| parse(name, text)).collect();
+        let identity = ClassIdentity { build_id: [1; 16], interface_id: [2; 16] };
+        let classes = [ClassModule { module: at, identity, has_qualified_procedures: false }];
+        let project = project(sources.iter().map(Source::module).collect());
+        compile_project_with_classes(project, &classes, start, b"a.obj", 0x1234_5678)
+    };
+    let between = [("Module1", caller), ("Class1", class), ("Module2", declaring)];
+    let refused = Unsupported::ModuleOrder { module: "Module1".to_owned() };
+    assert!(matches!(
+        with_class(between, 1),
+        Err(CompileError::Unsupported(part)) if part == refused
+    ));
+    let after = [("Module1", caller), ("Module2", declaring), ("Class1", class)];
+    assert!(with_class(after, 2).is_ok());
+}
+
+/// Where what the caller's variables need recorded stands against the later module's records
+/// is not implemented.
+#[test]
+fn a_caller_whose_locals_need_records_is_refused() {
+    let caller = "Sub S()\n    Dim x(3) As Object\n    Beep\nEnd Sub\n";
     let declaring = "Declare Sub Beep Lib \"kernel32\" ()\n";
     let refused = Unsupported::ModuleOrder { module: "Module1".to_owned() };
     assert_eq!(refusal(&[("Module1", caller), ("Module2", declaring)]), refused);
-    // Also when an earlier module has already recorded the same import.
-    let same = "Private Declare Sub Beep Lib \"kernel32\" ()\n";
-    let both = format!("{same}{}", "Sub R()\nEnd Sub\n");
-    let refused = Unsupported::ModuleOrder { module: "Module2".to_owned() };
-    assert_eq!(
-        refusal(&[("Module1", &both), ("Module2", caller), ("Module3", declaring)]),
-        refused
-    );
     assert!(compiled(&[("Module1", declaring), ("Module2", caller)]).is_ok());
 }
 
@@ -276,4 +447,70 @@ fn a_call_into_a_module_with_a_declare_reaches_the_procedure_it_names() {
     assert_eq!(stubs.len(), 3);
     let reached: Vec<usize> = stubs.iter().map(|&stub| pointers_to(&object, stub)).collect();
     assert_eq!(reached, [0, 1, 0]);
+}
+
+/// The first call of a procedure of a module listed later makes that module's records there
+/// too, between the literal named ahead of the call and the one after it.
+#[test]
+fn a_call_of_a_procedure_of_a_later_module_records_that_module_there() {
+    for (callee, call) in [("Sub T()\nEnd Sub\n", "T"), ("Function T() As Long\nEnd Function\n", "x = T()")] {
+        let caller = format!(
+            "Dim a As String\nSub S()\n    Dim x As Long\n    a = \"one\"\n    {call}\n\
+             \x20   a = \"two\"\nEnd Sub\n"
+        );
+        let declaring = format!("Dim b As String\nDim c As String\n{callee}");
+        let sources = [parse("Module1", &caller), parse("Module2", &declaring)];
+        let project = project(sources.iter().map(Source::module).collect());
+        let object = read(&compile(project).unwrap());
+        let start = literal(&object, "one") - 0x14;
+        let expected = joined(&[
+            (0x00, hex("10 00 08 00 00 00 01 00 00 00 00 00 00 00 01 00")),
+            (0x10, hex("06 00 00 00 | 6f 00 6e 00 65 00 00 00")),
+            (0x1C, hex("14 00 0c 00 00 00 02 00 00 00 00 00 00 00 01 00 04 00 01 00")),
+            (0x30, hex("06 00 00 00 | 74 00 77 00 6f 00 00 00")),
+        ]);
+        let range = start as usize..start as usize + expected.len();
+        assert_eq!(object.section(".text").data[range], expected[..], "{call}");
+    }
+}
+
+/// A later module defined by a call of one of its procedures comes ahead of those listed
+/// between, as with a `Declare`.
+#[test]
+fn a_module_defined_by_a_procedure_call_comes_ahead_of_those_listed_between() {
+    let caller = CALLER.replace("Beep", "U");
+    let modules = [("Module1", caller.as_str()), ("Module2", BETWEEN), ("Module3", DECLARING)];
+    let sources: Vec<Source> = modules.iter().map(|(name, text)| parse(name, text)).collect();
+    let project = project(sources.iter().map(Source::module).collect());
+    let object = read(&compile(project).unwrap());
+    let [u, _, t, w] = descriptors(&object)[..] else { panic!("four procedures") };
+    assert!(w < t && t < u, "{w:#x} {t:#x} {u:#x}");
+}
+
+/// A later module whose declarations name a module still to be defined, listed before it or
+/// after it, is not defined by a procedure call either.
+#[test]
+fn a_call_into_a_module_that_names_one_still_to_be_defined_is_refused() {
+    let named = "Public Const N As Long = 1\n";
+    let declaring = "Private Const M As Long = N\nSub T()\nEnd Sub\n";
+    let caller = "Sub S()\n    T\nEnd Sub\n";
+    let refused = Unsupported::ModuleOrder { module: "Module1".to_owned() };
+    let between = [("Module1", caller), ("Module2", named), ("Module3", declaring)];
+    assert_eq!(refusal(&between), refused);
+    let after = [("Module1", caller), ("Module2", declaring), ("Module3", named)];
+    let refused = Unsupported::ModuleOrder { module: "Module2".to_owned() };
+    assert_eq!(refusal(&after), refused);
+}
+
+/// Records for the caller's variables matter only beside records the call makes: two modules
+/// with no variables share one record of their data.
+#[test]
+fn a_call_that_makes_no_record_leaves_the_callers_locals_alone() {
+    let caller = "Sub S()\n    Dim x(3) As Object\n    T\nEnd Sub\n";
+    let empty = "Sub T()\nEnd Sub\n";
+    assert!(compiled(&[("Module1", caller), ("Module2", empty)]).is_ok());
+    let declaring = "Dim b As String\nSub T()\nEnd Sub\n";
+    let refused = Unsupported::ModuleOrder { module: "Module1".to_owned() };
+    assert_eq!(refusal(&[("Module1", caller), ("Module2", declaring)]), refused);
+    assert!(compiled(&[("Module1", declaring), ("Module2", caller)]).is_ok());
 }
