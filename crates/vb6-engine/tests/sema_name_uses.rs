@@ -114,7 +114,7 @@ fn a_declaration_after_a_use_is_the_second_one() {
             let found: Vec<_> = session
                 .diagnostics(0)
                 .iter()
-                .filter(|d| d.code != TYPE_CHARACTER_MISMATCH && d.code != 57082)
+                .filter(|d| d.code != TYPE_CHARACTER_MISMATCH)
                 .map(|d| (d.code, d.span.start, d.span.len))
                 .collect();
             assert_eq!(found, vec![(DUPLICATE_DECLARATION, at as u32, 1)], "{src}");

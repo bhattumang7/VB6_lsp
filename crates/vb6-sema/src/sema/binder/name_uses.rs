@@ -49,9 +49,8 @@ impl Binder<'_> {
     /// resolved.
     pub(super) fn check_name_uses(&mut self) {
         let mut found: Vec<(u16, Span)> = Vec::new();
-        let untyped = self.untyped_declarations();
         for use_ in self.uses_below(None) {
-            self.check_type_character(&use_, &untyped, &mut found);
+            self.check_type_character(&use_, &mut found);
         }
         for proc_idx in 0..self.procs.len() {
             let body = self.procs[proc_idx].body;
@@ -107,63 +106,34 @@ impl Binder<'_> {
         uses
     }
 
-    /// Where the names stand that are declared without a type: `Def` statements give them one.
-    fn untyped_declarations(&self) -> HashSet<u32> {
-        let mut untyped = HashSet::new();
-        for index in 0..self.arena.len() as u32 {
-            let node = NodeId(index);
-            match self.arena.get(node) {
-                ExprNode::DimItem { type_node: None, .. }
-                | ExprNode::ReDimItem { type_node: None, .. }
-                | ExprNode::ParamDef { type_node: None, .. }
-                | ExprNode::ProcDecl { ret_type: None, .. }
-                | ExprNode::DeclareDecl { ret_type: None, .. } => {
-                    untyped.insert(self.spans.get(node).start);
-                }
-                _ => {}
-            }
-        }
-        untyped
-    }
-
-    /// The type a name takes from its first letter.
-    fn type_by_letter(&self, sym: u32) -> VbaType {
-        let name = self.name_of(sym);
-        name.chars().next().and_then(|letter| self.deftype_map.get(&letter)).cloned().unwrap_or_default()
-    }
-
     /// A name used with a type-declaration character is declared with that type; an array, with
     /// elements of it.
-    fn check_type_character(&self, use_: &NameUse, untyped: &HashSet<u32>, found: &mut Vec<(u16, Span)>) {
+    fn check_type_character(&self, use_: &NameUse, found: &mut Vec<(u16, Span)>) {
         let Some(written) = suffix_type(use_.suffix) else { return };
-        if self.declared_type(use_, untyped).is_some_and(|declared| declared != Some(written)) {
+        if self.declared_type(use_).is_some_and(|declared| declared != Some(written)) {
             found.push((ERR_TYPE_CHARACTER_MISMATCH, use_.span));
         }
     }
 
     /// The type of the declaration a use names; `Some(None)` for a procedure that has no value,
     /// `None` when the use is not one this check judges.
-    fn declared_type(&self, use_: &NameUse, untyped: &HashSet<u32>) -> Option<Option<VbaType>> {
-        let given = |ty: &VbaType, at: Span| match element_type(ty) {
-            VbaType::Variant if untyped.contains(&at.start) => self.type_by_letter(use_.sym),
-            ty => ty.clone(),
-        };
+    fn declared_type(&self, use_: &NameUse) -> Option<Option<VbaType>> {
         let variable = |var: &BoundVar| {
-            // The type of a constant declared without one is that of its value.
-            let unknown = var.is_const && var.vba_type == VbaType::Variant && untyped.contains(&var.name_span.start);
-            (!unknown).then(|| Some(given(&var.vba_type, var.name_span)))
+            // A constant declared without a type whose value is not known has no known type.
+            let unknown = var.is_const && var.vba_type == VbaType::Variant;
+            (!unknown).then(|| Some(element_type(&var.vba_type).clone()))
         };
         match &use_.resolution {
             NameResolution::Local { proc_idx, local_idx: 0 } if self.returns_value(*proc_idx) => {
-                self.result_type(*proc_idx, &given)
+                self.result_type(*proc_idx)
             }
             NameResolution::Local { proc_idx, local_idx } => variable(self.procs.get(*proc_idx)?.locals.get(*local_idx)?),
             NameResolution::Param { proc_idx, param_idx } => {
                 let param = self.procs.get(*proc_idx)?.params.get(*param_idx)?;
-                Some(Some(given(&param.vba_type, param.name_span)))
+                Some(Some(element_type(&param.vba_type).clone()))
             }
             NameResolution::ModuleVar(index) => variable(self.module_vars.get(*index)?),
-            NameResolution::Proc(index) => self.result_type(*index, &given),
+            NameResolution::Proc(index) => self.result_type(*index),
             _ => None,
         }
     }
@@ -173,13 +143,13 @@ impl Binder<'_> {
     }
 
     /// The type of the result of a procedure of the module, as [`Self::declared_type`] gives it.
-    fn result_type(&self, proc_idx: usize, given: &dyn Fn(&VbaType, Span) -> VbaType) -> Option<Option<VbaType>> {
+    fn result_type(&self, proc_idx: usize) -> Option<Option<VbaType>> {
         let proc = self.procs.get(proc_idx)?;
         match proc.kind {
             ProcKind::Sub => Some(None),
-            ProcKind::Function | ProcKind::PropGet => match given(&proc.ret_type, proc.name_span) {
+            ProcKind::Function | ProcKind::PropGet => match element_type(&proc.ret_type) {
                 VbaType::UserDefined(_) => None,
-                ty => Some(Some(ty)),
+                ty => Some(Some(ty.clone())),
             },
             ProcKind::PropLet | ProcKind::PropSet => None,
         }

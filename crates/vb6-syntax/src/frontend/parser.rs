@@ -3599,8 +3599,21 @@ impl<'src> Parser<'src> {
             if args.iter().any(|a| matches!(arena.get(*a), ExprNode::AddressOf { .. })))
     }
 
-    /// Where the chain `target` ends in a member or a name: a call has no span of its own, so
-    /// this is the span of the thing that is called.
+    /// Records that the text of the call `call` runs from the first word of its chain to its
+    /// closing bracket.
+    fn set_chain_span(&mut self, arena: &ExprArena, call: NodeId) {
+        let mut root = call;
+        while let ExprNode::Call { func: next, .. } | ExprNode::MemberAccess { base: next, .. } = arena.get(root) {
+            root = *next;
+        }
+        let first = self.node_spans.get(root);
+        if first != Span::DUMMY {
+            self.set_text_span(call, first.start);
+        }
+    }
+
+    /// Where the chain `target` ends in a member or a name: the span of a call is that
+    /// of its whole text, so this is the span of the thing that is called.
     fn chain_span(&self, arena: &ExprArena, mut target: NodeId) -> Span {
         while let ExprNode::Call { func, .. } = arena.get(target) {
             target = *func;
@@ -7636,8 +7649,11 @@ impl<'src> Parser<'src> {
     /// Pratt precedence-climbing expression parser.
     /// `min_bp` = minimum binding power required to consume an infix operator.
     pub fn parse_expr(&mut self, arena: &mut ExprArena, min_bp: u8) -> NodeId {
+        let start = self.current_span().start;
         let lhs = self.parse_expr_prefix(arena);
-        self.parse_infix(arena, lhs, min_bp)
+        let whole = self.parse_infix(arena, lhs, min_bp);
+        self.set_text_span(whole, start);
+        whole
     }
 
     /// The infix part of an expression whose left operand `lhs` is already
@@ -7769,8 +7785,9 @@ impl<'src> Parser<'src> {
             // Me
             // `Me` takes member access and calls like any other object.
             TokenKind::Kw(Kw::Me) => {
-                self.advance();
+                let me = self.advance();
                 let base = arena.alloc(ExprNode::Me);
+                self.set_span(base, me.span);
                 { self.graphics_chain = chain; self.parse_postfix(arena, base) }
             }
             // Empty / Null
@@ -7962,6 +7979,7 @@ impl<'src> Parser<'src> {
                     special_argument |= one_group && self.has_special_argument(arena, args);
                     self.stmt_special |= special_argument && chain == Some(ChainStart::Statement);
                     base = arena.alloc(ExprNode::Call { func: base, args });
+                    self.set_chain_span(arena, base);
                 }
                 _ => break,
             }
@@ -8022,6 +8040,7 @@ impl<'src> Parser<'src> {
                     let args = self.parse_arg_list(arena);
                     self.close_list();
                     base = arena.alloc(ExprNode::Call { func: base, args });
+                    self.set_chain_span(arena, base);
                     refused = Some(link.span);
                 }
                 _ => break,

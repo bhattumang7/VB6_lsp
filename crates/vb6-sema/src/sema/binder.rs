@@ -98,7 +98,9 @@ use crate::sema::symbol::{
 };
 use crate::sema::types::VbaType;
 
+mod assignment_targets;
 mod name_uses;
+pub use assignment_targets::{ERR_ASSIGNMENT_TO_ARRAY, ERR_ASSIGNMENT_TO_FUNCTION, ERR_VARIABLE_REQUIRED};
 pub use name_uses::ERR_TYPE_CHARACTER_MISMATCH;
 
 // ── Public entry point ────────────────────────────────────────────────────────
@@ -310,6 +312,8 @@ struct Binder<'a> {
     /// Accessor a member use needs, keyed by the `MemberAccess` / `NameRef`
     /// node: set from the enclosing statement before the node is bound.
     access_ctx: HashMap<u32, Access>,
+    /// The names among them that must be variables (`For i`, `Input #1, i`).
+    variable_required: std::collections::HashSet<u32>,
     /// Nodes that resolved to a procedure, with its declared parameter count.
     callable: HashMap<u32, Arity>,
     /// Static types of the `With` objects in force, innermost last.
@@ -385,6 +389,7 @@ impl<'a> Binder<'a> {
             param_names: Vec::new(),
             inference: HashMap::new(),
             inferred_nodes: std::collections::HashSet::new(),
+            variable_required: std::collections::HashSet::new(),
             ambiguous_nodes: HashMap::new(),
             var_sem: Vec::new(),
             ret_sem: Vec::new(),
@@ -441,6 +446,21 @@ impl<'a> Binder<'a> {
     // ── Type extraction from AST nodes ────────────────────────────────────────
 
     /// Extract the `VbaType` from a type-spec node (`None` = absent → Variant).
+    /// The type of the declaration of `sym`: the one written, or the one `Def` statements give its
+    /// first letter.
+    fn declared_type_of(&self, sym: u32, type_node: Option<NodeId>) -> VbaType {
+        match type_node {
+            Some(_) => self.extract_type(type_node),
+            None => self.type_by_letter(sym),
+        }
+    }
+
+    /// The type a name takes from its first letter.
+    fn type_by_letter(&self, sym: u32) -> VbaType {
+        let name = self.name_of(sym);
+        name.chars().next().and_then(|letter| self.deftype_map.get(&letter)).cloned().unwrap_or_default()
+    }
+
     fn extract_type(&self, type_node: Option<NodeId>) -> VbaType {
         let Some(type_node_id) = type_node else {
             return VbaType::Variant;
@@ -569,6 +589,7 @@ impl<'a> Binder<'a> {
         self.check_duplicate_declarations();
         self.check_byval_user_types();
         self.check_name_uses();
+        self.check_assignment_targets();
     }
 
     /// A user-defined type cannot be passed `ByVal`.
@@ -797,7 +818,8 @@ impl<'a> Binder<'a> {
                 for (lo_sym, hi_sym) in &ranges {
                     let lo = self.name_of(*lo_sym).chars().next().unwrap_or('a');
                     let hi = self.name_of(*hi_sym).chars().next().unwrap_or(lo);
-                    for ch in lo..=hi {
+                    // The letters of a range can be given in either order.
+                    for ch in lo.min(hi)..=lo.max(hi) {
                         self.deftype_map.insert(ch, ty.clone());
                     }
                 }
@@ -868,7 +890,7 @@ impl<'a> Binder<'a> {
             vba_type: match constant.vba_type {
                 Some(ty) => ty,
                 None if is_const && type_node.is_none() => VbaType::Variant,
-                None => self.extract_type(type_node),
+                None => self.declared_type_of(sym_id, type_node),
             },
             is_const,
             const_value,
@@ -904,7 +926,10 @@ impl<'a> Binder<'a> {
     ) -> BoundProc {
         let name_span = self.spans.get(id);
         let is_public = self.vis(id, true);
-        let ret_type = self.extract_type(ret_type_id);
+        let ret_type = match kind {
+            ProcKind::Function | ProcKind::PropGet => self.declared_type_of(sym_id, ret_type_id),
+            ProcKind::Sub | ProcKind::PropLet | ProcKind::PropSet => self.extract_type(ret_type_id),
+        };
         let params = match params_id {
             Some(p) => self.collect_params(p),
             None => Vec::new(),
@@ -950,7 +975,12 @@ impl<'a> Binder<'a> {
             ExprNode::ParamDef { flags, name, type_node, .. } => BoundParam {
                 sym_id:   *name,
                 vba_type: {
-                    let t = self.extract_type(*type_node);
+                    // The elements of a ParamArray are Variants whatever their name.
+                    let t = if ParamFlags::from_bits(*flags).param_array {
+                        self.extract_type(*type_node)
+                    } else {
+                        self.declared_type_of(*name, *type_node)
+                    };
                     if flags & 0x08 != 0 { VbaType::Array(Box::new(t)) } else { t }
                 },
                 flags: ParamFlags::from_bits(*flags),
@@ -1690,7 +1720,7 @@ impl<'a> Binder<'a> {
         if self.is_declared_for_redim(proc_idx, *name, out) {
             return;
         }
-        let elem = self.extract_type(*type_node);
+        let elem = self.declared_type_of(*name, *type_node);
         // The bounds of a `ReDim` are run-time expressions; only their number
         // belongs to the declaration.
         out.push(BoundVar {
@@ -1732,7 +1762,7 @@ impl<'a> Binder<'a> {
         let t = match constant.vba_type {
             Some(ty) => ty,
             None if *is_const && type_node.is_none() => VbaType::Variant,
-            None => self.extract_type(*type_node),
+            None => self.declared_type_of(*name, *type_node),
         };
         let vba_type = if bounds.is_some() { as_array(t) } else { t };
         let const_value = constant.number;
@@ -1836,6 +1866,9 @@ impl<'a> Binder<'a> {
                 ExprNode::MemberAccess { .. } | ExprNode::NameRef { .. }
             ) {
                 self.access_ctx.insert(node.0, access);
+                if self.stores_into_variable(id) {
+                    self.variable_required.insert(node.0);
+                }
             }
         }
     }
@@ -2082,13 +2115,9 @@ impl<'a> Binder<'a> {
         if let Some(SemType::Value(v)) = sem {
             ty = v.clone();
         }
-        // Apply DefType letter-range inference: if the name has no explicit
-        // type (resolves to Variant), look up its first letter in the map.
-        if ty == VbaType::Variant {
-            let name = self.name_of(sym_id);
-            if let Some(mapped) = name.chars().next().and_then(|f| self.deftype_map.get(&f)) {
-                ty = mapped.clone();
-            }
+        // An undeclared name has the type of its first letter; declarations already do.
+        if ty == VbaType::Variant && *res == NameResolution::Unresolved {
+            ty = self.type_by_letter(sym_id);
         }
         ty
     }
@@ -2096,10 +2125,11 @@ impl<'a> Binder<'a> {
     /// A constant, an enum member, or a read-only property is not assignable.
     fn check_name_ref_assignment(&mut self, scope: Option<usize>, id: NodeId, res: &NameResolution) {
         let access = self.access_ctx.get(&id.0).copied().unwrap_or(Access::Get);
-        if matches!(access, Access::Get) {
+        // Where a variable is required, anything else is that error.
+        if matches!(access, Access::Get) || self.variable_required.contains(&id.0) {
             return;
         }
-        if self.names_a_constant(res) {
+        if self.names_a_constant(res) && !self.used_before_declared(id, res) {
             let span = self.spans.get(id);
             self.diagnostics.push(ERR_ASSIGNMENT_TO_CONSTANT as u32, span);
         }
@@ -2334,6 +2364,9 @@ impl<'a> Binder<'a> {
     /// `For Each` needs an array or collection source and a Variant/Object
     /// (or array element) variable.
     fn check_for_each(&mut self, var: NodeId, collection: NodeId) {
+        if self.needs_a_variable(var) {
+            return;
+        }
         let var_ty = self.types.get(&var.0).cloned().unwrap_or_default();
         let src_ty = self.types.get(&collection.0).cloned().unwrap_or_default();
         if self.is_scalar_variable_node(var, &var_ty) {

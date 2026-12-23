@@ -3,6 +3,7 @@
 use vb6_engine::session::Session;
 
 const ASSIGNMENT_TO_CONSTANT: u32 = 0xdefa;
+const VARIABLE_REQUIRED: u32 = 40120;
 
 fn session(src: &str) -> Session {
     Session::from_sources(vec![("m.bas".to_string(), src.as_bytes().to_vec())])
@@ -45,8 +46,8 @@ fn variables_and_reads_of_constants_are_fine() {
 }
 
 #[test]
-fn a_constant_as_a_loop_variable_is_assigned() {
+fn a_loop_cannot_count_with_a_constant() {
     let src = "Const Limit = 5\nSub Run()\n    For Limit = 1 To 3\n    Next\nEnd Sub\n";
     let s = session(src);
-    assert_eq!(codes(&s), vec![(ASSIGNMENT_TO_CONSTANT, at(src, "Limit = 1", "Limit"), 5)]);
+    assert_eq!(codes(&s), vec![(VARIABLE_REQUIRED, at(src, "Limit = 1", "Limit"), 5)]);
 }
