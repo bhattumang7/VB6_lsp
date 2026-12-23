@@ -80,6 +80,13 @@ impl TempPool {
         [String, Object, Variant].iter().filter_map(|kind| self.taken.get(kind)).sum()
     }
 
+    /// Whether the temporary at `offset` is a `Variant` that owns nothing.
+    pub(super) fn is_plain_variant(&self, offset: i16) -> bool {
+        self.lists
+            .get(&(false, TemporaryKind::PlainVariant))
+            .is_some_and(|list| list.contains(&offset))
+    }
+
     /// A temporary for the current statement.
     pub(super) fn take(&mut self, type_ctx: usize, owns: bool) -> i16 {
         let kind = TemporaryKind::of(type_ctx, owns);

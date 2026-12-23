@@ -2,11 +2,15 @@ use super::*;
 
 /// The operations of a variable reference.
 const VALUE: i32 = 2;
+/// The value as it is passed to a procedure.
+const ARGUMENT: i32 = 3;
 const STORE: i32 = 4;
 const ADDRESS: i32 = 5;
 /// Store flags: the value is floating point; the value is copied.
 const FLOAT_VALUE: u32 = 0x80;
 const COPIED_VALUE: u32 = 0x1000;
+/// Store flags of a `Variant` copied into a temporary made for it.
+const NEW_TEMPORARY: u32 = 0x240;
 /// The type code of `Variant`.
 const VARIANT_CODE: i32 = 15;
 
@@ -138,6 +142,18 @@ impl<'a> Emitter<'a> {
     /// variable of type code `n_type`.
     pub(crate) fn emit_variable(&mut self, storage: Storage, n_type: i32, n_op: i32, f_flags: u32) {
         self.emit_reference(&storage.descriptor(), n_op, f_flags, n_type);
+    }
+
+    /// Push a `Variant` variable's value, as a `ByVal` argument.
+    pub(crate) fn emit_variant_argument(&mut self, storage: Storage) {
+        self.emit_variable(storage, VARIANT_CODE, ARGUMENT, 0);
+    }
+
+    /// Copy the `Variant` whose address is on the stack into the empty
+    /// temporary at `offset`.
+    pub(crate) fn emit_variant_copy_to_temporary(&mut self, offset: i16) {
+        let flags = COPIED_VALUE | NEW_TEMPORARY;
+        self.emit_variable(Storage::Frame(offset), VARIANT_CODE, STORE, flags);
     }
 
     /// Push the value of a variable of context `type_ctx` as an operand. A

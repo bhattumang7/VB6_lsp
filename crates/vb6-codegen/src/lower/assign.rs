@@ -343,6 +343,14 @@ impl Slot {
         }
     }
 
+    /// Push the `Variant` the variable holds, as a `ByVal` argument.
+    pub(super) fn emit_variant_argument(self, ctx: &LowerCtx, out: &mut Code) {
+        let arena = NodeArena::new();
+        let mut em = Emitter::new(&arena);
+        em.emit_variant_argument(self.storage(ctx));
+        out.append(&em.into_code());
+    }
+
     /// Push the variable's address.
     pub(super) fn emit_address(self, ctx: &LowerCtx, out: &mut Code) {
         match self {

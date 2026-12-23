@@ -139,15 +139,14 @@ fn the_temporaries_of_nested_calls_are_released_after_the_statement() {
     ]);
 }
 
-/// A variable of another type cannot be passed `ByRef`. A `Variant` passed
-/// `ByVal`, a string had from a `Variant` operator and a fixed-length string
+/// A variable of another type cannot be passed `ByRef`. A string had from a
+/// `Variant` operator and a fixed-length string
 /// are not implemented.
 #[test]
 fn arguments_that_are_refused() {
     for statement in [
         "Rl v", "Rs l", "Dim w As String * 5: Rs w", "Dim w As String * 5: Ts w",
-        "Dim w As String * 5: Rs (w)", "Vv 1", "Vv v + 1", "Ts v + 1", "Rs v + 1",
-        "Rv 1",
+        "Dim w As String * 5: Rs (w)", "Ts v + 1", "Rs v + 1",
     ] {
         assert_eq!(compile(statement), Err(LowerErrorKind::UnsupportedNode), "{statement}");
     }

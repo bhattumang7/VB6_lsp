@@ -41,6 +41,8 @@ const CONVERSION: u16 = 0x78;
 /// instruction that tests a `Variant`.
 const TRUTH_TEST: u16 = 0xe;
 const TRUTH_OF_VARIANT: u32 = 0x700;
+/// The use of a value passed to a procedure.
+const ARGUMENT: u32 = 3;
 /// The node of `^`.
 const POWER: u16 = 0x1a;
 pub(super) const VARIANT: u16 = 15;
@@ -733,7 +735,10 @@ fn as_variant(
     if compared {
         node.w[1] |= TYPED_CONVERSION;
     }
-    Ok(Value { node: arena.alloc(node), owned: owns.then_some(offset), strings })
+    // The `Variant` made of a `Boolean` is released too, though it holds
+    // nothing.
+    let listed = owns || (ty == VbaType::Boolean && !constant_name);
+    Ok(Value { node: arena.alloc(node), owned: listed.then_some(offset), strings })
 }
 
 /// The number a `String` is made of, implicitly or by `CStr`: read or computed
@@ -968,6 +973,98 @@ fn variant_constant(
         node.w[1] |= TYPED_CONSTANT;
     }
     arena.alloc(node)
+}
+
+/// The `Variant` a `ByVal` parameter takes, pushed, from anything but a
+/// variable, an element or a function call. What it keeps is released by the
+/// statement.
+pub(super) fn variant_argument(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut arena = NodeArena::new();
+    let mut releases = Releases::default();
+    let value = if is_computed_variant(ctx, id, expr_arena) {
+        // The result of a call is not passed on yet.
+        if runtime_variant_call(ctx, id, expr_arena).is_some()
+            || variant_call(ctx, id, expr_arena).is_some()
+        {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        lower_computed_variant(ctx, id, expr_arena, &mut arena, &mut releases)?
+    } else {
+        lower_operand(ctx, id, expr_arena, &mut arena)?
+    };
+    releases.variants.extend(value.owned);
+    releases.strings.extend(value.strings);
+    release_all(ctx, releases);
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(value.node, ARGUMENT);
+    Ok(emitter.into_code())
+}
+
+/// The address of the `Variant` a `ByRef` parameter takes for a value of
+/// another type, pushed. The procedure may store anything in it, so it is a
+/// temporary the statement releases.
+pub(super) fn variant_reference_argument(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    if ctx.statement_releases.borrow().is_none() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let ty = operand_type(ctx, id, expr_arena);
+    // A bracketed `Variant` variable is copied: not implemented.
+    if ty == Some(VbaType::Variant) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let mut arena = NodeArena::new();
+    let value = lower_operand(ctx, id, expr_arena, &mut arena)?;
+    let mut releases = Releases::default();
+    releases.strings.extend(value.strings);
+    let made = *arena.get(value.node);
+    let constant = made.w[0] & 0xffff == VARIANT_CONSTANT as u32;
+    // `Empty` and `Null` are not implemented.
+    if constant && made.w[4] <= 1 {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    // A string that a constant or variable holds is copied into a second
+    // temporary. Anything else is made in the temporary that is passed.
+    let held_string = if constant {
+        made.w[4] == 8
+    } else {
+        ty == Some(VbaType::String) && value.owned.is_none()
+    };
+    let mut node = value.node;
+    // A number or date gets a temporary whose contents are released, in place
+    // of the one it was first given.
+    if !held_string && value.owned.is_none() && ty != Some(VbaType::String) {
+        let offset = ctx.take_temp(10, true);
+        let mut remade = made;
+        remade.w[6] = temporary(offset, &mut arena).0;
+        node = arena.alloc(remade);
+        releases.variants.push(offset);
+    }
+    releases.variants.extend(value.owned);
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(node, 2);
+    let copy = held_string.then(|| {
+        let offset = ctx.take_temp(10, true);
+        emitter.emit_variant_copy_to_temporary(offset);
+        releases.variants.push(offset);
+        offset
+    });
+    let mut code = emitter.into_code();
+    if let Some(offset) = copy {
+        Slot::Frame(offset).emit_address(ctx, &mut code);
+    }
+    release_all(ctx, releases);
+    Ok(code)
 }
 
 /// The number of type `tag` converted from the `Variant` an operator or a call

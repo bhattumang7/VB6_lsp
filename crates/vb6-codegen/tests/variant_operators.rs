@@ -319,7 +319,7 @@ fn conversions_and_comparisons_of_variables_make_computed_numbers() {
         ("x = v + Len(s)", "04 6c ff 6c 44 ff 4a fd 69 34 ff fb 94 24 ff fc f6 4c ff 14"),
         (
             "x = v + (s = \"a\")",
-            "04 6c ff 6c 44 ff 1b 00 00 fb 30 fd f8 34 ff fb 94 24 ff fc f6 4c ff 14",
+            "04 6c ff 6c 44 ff 1b 00 00 fb 30 fd f8 34 ff fb 94 24 ff fc f6 4c ff 35 34 ff 14",
         ),
     ] {
         check(&format!("Dim i As Integer, s As String\n{body}"), code);

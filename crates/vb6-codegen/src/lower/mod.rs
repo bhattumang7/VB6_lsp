@@ -915,9 +915,17 @@ impl<'m> LowerCtx<'m> {
         self.temps.borrow_mut().take(type_ctx, owns)
     }
 
+    /// How many of the temporaries `releases` lists hold something to
+    /// release.
+    pub(super) fn owned_in(&self, releases: &variant_operators::Releases) -> usize {
+        let temps = self.temps.borrow();
+        let variants = releases.variants.iter().filter(|&&t| !temps.is_plain_variant(t));
+        releases.strings.len() + variants.count()
+    }
+
     /// How many temporaries the current statement has listed for release.
     pub(super) fn listed_releases(&self) -> usize {
-        self.statement_releases.borrow().as_ref().map_or(0, |r| r.strings.len() + r.variants.len())
+        self.statement_releases.borrow().as_ref().map_or(0, |r| self.owned_in(r))
     }
 
     /// How many array locks the current statement has to undo.

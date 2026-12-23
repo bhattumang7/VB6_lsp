@@ -162,7 +162,7 @@ pub(super) fn releasing(
     // Where something else is released too, the order of the releases is not
     // implemented.
     let count = temps.strings.len() + temps.variants.len();
-    if count != 0 && ctx.owned_temps_taken() - owned_before != count {
+    if count != 0 && ctx.owned_temps_taken() - owned_before != ctx.owned_in(&temps) {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     temps.emit(out);

@@ -13,7 +13,8 @@ use super::expr::*;
 use super::file_io::fixed_length;
 use super::intrinsics::emit_coerced_expr_bytes;
 use super::variant_operators::{
-    computed_variant_address, converted_number, emit_computed_string, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
+    computed_variant_address, converted_number, emit_computed_string, variant_argument,
+    variant_reference_argument, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
     string_bytes,
 };
 use super::element::{is_array_element, lower_element_reference};
@@ -22,6 +23,8 @@ use super::stmt::{lower_converted, lower_expr_to_bytes};
 
 /// The instruction taking the address of a `Static` local.
 const STATIC_ADDRESS: usize = 0x27c;
+/// The instruction passing the value of a `Static` `Variant` local.
+const STATIC_ARGUMENT_VARIANT: usize = 0x27d;
 
 /// The push bytes of argument `i`, and the number of argument bytes it
 /// contributes (a `ByRef` argument pushes a 4-byte address). `force_value`
@@ -42,8 +45,12 @@ pub(super) fn build_call_arg(
     let place = !bracketed
         && (is_variable(ctx, inner, expr_arena) || is_array_element(ctx, inner, expr_arena));
     if param.flags.by_val {
-        // A `Variant`, a record and an array are not a plain value load.
-        if matches!(ty, VbaType::Variant | VbaType::UserDefined(_) | VbaType::Array(_)) {
+        if matches!(ty, VbaType::Variant) {
+            let code = variant_by_value(ctx, inner, bracketed, expr_arena)?;
+            return Ok((code, call_arg_bytes(ty)));
+        }
+        // A record and an array are not a plain value load.
+        if matches!(ty, VbaType::UserDefined(_) | VbaType::Array(_)) {
             return Err(LowerErrorKind::UnsupportedNode);
         }
         let code = build_byval_arg(ctx, inner, ty, place, bracketed, expr_arena)?;
@@ -60,9 +67,65 @@ pub(super) fn build_call_arg(
         VbaType::Variant if is_computed_variant(ctx, inner, expr_arena) => {
             computed_variant_address(ctx, inner, expr_arena)?
         }
+        VbaType::Variant => variant_reference_argument(ctx, inner, expr_arena)?,
         _ => number_by_ref(ctx, inner, ty, expr_arena)?,
     };
     Ok((code, 4))
+}
+
+/// The argument of a `ByVal Variant` parameter.
+fn variant_by_value(
+    ctx: &LowerCtx,
+    id: NodeId,
+    bracketed: bool,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let is_variant = ctx.module.types.get(&id.0) == Some(&VbaType::Variant);
+    let variable = is_variable(ctx, id, expr_arena);
+    let element = is_array_element(ctx, id, expr_arena);
+    if is_variant && (variable || element) {
+        // A bracketed `Variant` variable is not implemented.
+        if bracketed {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        if element {
+            return variant_element_argument(ctx, id, expr_arena);
+        }
+        let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
+        let mut code = Code::new();
+        if let NameResolution::Local { local_idx, .. } = resolution {
+            if ctx.proc.locals[*local_idx].is_static {
+                let arena = NodeArena::new();
+                let mut emitter = Emitter::new(&arena);
+                emitter.emit_opcode(STATIC_ARGUMENT_VARIANT);
+                let opcode = emitter.into_code();
+                let offset = ctx.static_offsets[*local_idx];
+                emit_static_access(ctx, &mut code, &opcode[0..opcode.len()], offset);
+                return Ok(code);
+            }
+        }
+        let (slot, _) = variable_slot(ctx, resolution)?;
+        slot.emit_variant_argument(ctx, &mut code);
+        return Ok(code);
+    }
+    variant_argument(ctx, id, expr_arena)
+}
+
+/// The element of a `Variant` array, pushed for a `ByVal` parameter.
+fn variant_element_argument(
+    ctx: &LowerCtx,
+    id: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let ExprNode::Call { func, args } = *expr_arena.get(id) else {
+        return Err(LowerErrorKind::UnsupportedNode);
+    };
+    let mut arena = NodeArena::new();
+    let element = lower_element_reference(ctx, func, args, expr_arena, &mut arena, false)?
+        .ok_or(LowerErrorKind::UnsupportedNode)?;
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_expr(element, 3);
+    Ok(emitter.into_code())
 }
 
 /// Whether `id` names storage a procedure can write to: a variable, an array
