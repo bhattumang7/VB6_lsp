@@ -101,10 +101,25 @@ a = 1</pre><dl><dt>VB6</dt><dd>&quot;Can&#x27;t assign to array&quot;. An array 
 <section><h3>The type Def statements give</h3><pre>DefInt A-Z
 Public a
 Dim b As Variant</pre><dl><dt>VB6</dt><dd>a is an Integer where it is declared, and so are parameters, results and local variables without a type; b is a Variant. The letters of a range can be in either order.</dd><dt>Our checks before the fix</dt><dd>Declared a as a Variant, treated uses of b as Integer, and ignored a range such as Z-A.</dd><dt>Test</dt><dd><code>crates/vb6-sema/tests/deftype_declarations.rs</code></dd></dl></section>
+<section><h3>Variables of a Static procedure</h3><pre>Static Sub Count()
+    Dim n As Long
+    n = n + 1
+End Sub</pre><dl><dt>VB6</dt><dd>Every variable declared in a procedure that is itself declared Static keeps its value between calls. The result of a Static Function does not.</dd><dt>Our checks before the fix</dt><dd>Treated n as an ordinary variable, so a compiled program would have started it at 0 on every call.</dd><dt>Test</dt><dd><code>crates/vb6-sema/tests/static_procedures.rs</code>, <code>crates/vb6-syntax/tests/static_procedures.rs</code></dd></dl></section>
+<section><h3>Which accessor of a property a name means</h3><pre>Property Let P(v)
+End Property
+Property Get P()
+End Property
+
+x = P</pre><dl><dt>VB6</dt><dd>A read uses the Get, an assignment the Let and a Set statement the Set, in whatever order they are declared, and also inside the property itself.</dd><dt>Our checks before the fix</dt><dd>Used the accessor declared first when a module was read on its own, and the Let or Set itself for a read inside it.</dd><dt>Test</dt><dd><code>crates/vb6-sema/tests/property_accessors.rs</code>, <code>crates/vb6-engine/tests/member_access_context.rs</code></dd></dl></section>
+<section><h3>The default of an Optional parameter</h3><pre>Sub S(Optional d As Double = 5)</pre><dl><dt>VB6</dt><dd>The default is converted to the type of the parameter, to Long for an Enum. A Variant or object parameter keeps it in its own type.</dd><dt>Our checks before the fix</dt><dd>Did not work out defaults. One that uses a constant of another module or a library, or depends on the locale, is still marked as not worked out.</dd><dt>Test</dt><dd><code>crates/vb6-sema/tests/parameter_defaults.rs</code></dd></dl></section>
+<section><h3>A named argument and the type of a variable</h3><pre>Sub Mix(ByVal a As Object, ByRef b As Object)
+
+Mix b:=o, a:=Nothing</pre><dl><dt>VB6</dt><dd>o is passed by reference, as b is declared.</dd><dt>Our checks before the fix</dt><dd>Looked at the first parameter because the argument is written first, and went on treating o as the class it was last set to, although Mix can replace it.</dd><dt>Test</dt><dd><code>crates/vb6-engine/tests/member_inference.rs</code></dd></dl></section>
 <h3>Not fixed</h3><table><thead><tr><th>Error VB6 reports and we do not</th><th>Saved modules</th></tr></thead><tbody><tr><td>Type mismatch</td><td>62</td></tr><tr><td>Syntax error found after parsing (some of these records are damaged)</td><td>34</td></tr><tr><td>User-defined type not defined</td><td>30</td></tr><tr><td>Invalid use of New keyword</td><td>22</td></tr><tr><td>Expected Sub, Function, or Property</td><td>8</td></tr><tr><td>Named argument not found</td><td>7</td></tr><tr><td>Other errors, up to 5 cases each</td><td>52</td></tr></tbody></table>
 <p>We wrongly report: "Method or data member not found" for <code>Print</code> on some objects (15), "Too many local, nonstatic variables" for long fixed-length strings (4), and "Named argument already specified" for a call through an Object (1).</p>
 <p>A type-declaration character is not checked yet on enum members, on functions that return a user-defined type or an Enum, on properties with no Get, on members after a dot, on names in ReDim, or on names from other modules and libraries.</p>
 <p>The first argument of the Mid statement and the targets of LSet and RSet are not checked for being variables yet, nor is an assignment to a function of another module.</p>
+<p>The spelling of names is not right yet. In VB6 the last declaration of a name decides its upper and lower case letters throughout the project, and a use does not change them. We take the last place the name is written, separately for each module.</p>
 <h2>Checked and right</h2><p>Text after the value of an attribute line, such as <code>Attribute VB_Name = "M" 5</code>, is accepted by VB6 and by our parser. Only <code>VB_Ext_KEY</code> lines must end after their value.</p>
 <p>Two entries of an earlier version of this report were wrong:</p><ul>
 <li>A name declared twice, such as <code>Dim a(3)</code> and <code>Dim a</code>, is "Ambiguous name detected" in VB6 too.</li>
