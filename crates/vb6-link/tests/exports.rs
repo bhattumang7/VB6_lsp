@@ -163,8 +163,3 @@ fn another_directive() {
     let _ = dll("-defaultlib:x", &[]);
 }
 
-#[test]
-#[should_panic(expected = "write the import library")]
-fn the_import_library() {
-    let _ = vb6_link::import_library(&dll_options(), &[]);
-}

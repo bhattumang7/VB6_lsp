@@ -10,12 +10,14 @@ mod error;
 mod export_file;
 mod exports;
 mod image;
+mod import_lib;
 mod resolve;
 mod sections;
 
 pub use bind::{bind, BindError, Bound, Unchanged};
 pub use error::{LinkError, Unresolved};
 pub use export_file::export_file;
+pub use import_lib::import_library;
 
 /// An object file or a library, in the order given to the linker.
 #[derive(Debug, Clone)]
@@ -72,9 +74,4 @@ pub fn link(options: &LinkOptions, inputs: &[Input]) -> Result<Vec<u8>, LinkErro
     program.discard_unreferenced(options);
     let sections = sections::arrange(&program, options);
     image::write(&program, options, sections)
-}
-
-/// The import library that goes with a program that exports symbols.
-pub fn import_library(_options: &LinkOptions, _inputs: &[Input]) -> Result<Vec<u8>, LinkError> {
-    unimplemented!("write the import library of a program that exports symbols")
 }

@@ -45,6 +45,8 @@ pub(crate) struct Program {
     /// In the order they were first declared.
     weak: Vec<Weak>,
     pub(crate) exports: Vec<Vec<u8>>,
+    /// The objects that added to the exports.
+    pub(crate) exporting_objects: Vec<usize>,
     pub(crate) entry: Vec<u8>,
     /// Sections dropped because nothing refers to them.
     pub(crate) discarded: BTreeSet<SectionRef>,
@@ -69,6 +71,7 @@ impl Program {
             seen: BTreeSet::new(),
             weak: Vec::new(),
             exports: Vec::new(),
+            exporting_objects: Vec::new(),
             entry,
             discarded: BTreeSet::new(),
         };
@@ -261,10 +264,14 @@ impl Program {
             }
             self.globals.insert(symbol.name.clone(), definition);
         }
+        let exported = self.exports.len();
         for section in &object.sections {
             if section.name == b".drectve" && section.characteristics & coff::INFO != 0 {
                 self.directives(&section.data);
             }
+        }
+        if self.exports.len() > exported {
+            self.exporting_objects.push(self.objects.len());
         }
         self.objects.push(object);
         Ok(())
