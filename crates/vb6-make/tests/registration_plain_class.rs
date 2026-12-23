@@ -10,7 +10,7 @@ fn a_plain_multi_use_class_has_every_registration_value() {
         [0x22; 16],
         &interfaces,
         &sources,
-        0x0403_0201,
+        0x0201,
     );
     assert_eq!(
         class,
@@ -18,7 +18,7 @@ fn a_plain_multi_use_class_has_every_registration_value() {
             name: b"Thing",
             description: Some(b"Does things"),
             creation: 2,
-            extra: 0x0403_0201,
+            extra: 0x0000_0201,
             class_id: [0x22; 16],
             interfaces: &[[0x33; 16]],
             source_interfaces: &[[0x44; 16], [0x55; 16]],
@@ -30,6 +30,12 @@ fn a_plain_multi_use_class_has_every_registration_value() {
         }
     );
     assert_eq!(class.flags, class_flags::PROGRAMMABLE);
+}
+
+#[test]
+fn the_last_module_position_fills_only_the_low_half() {
+    let class = ClassRegistration::plain_multi_use(b"A", None, [0; 16], &[], &[], u16::MAX);
+    assert_eq!(class.extra, 0x0000_FFFF);
 }
 
 #[test]

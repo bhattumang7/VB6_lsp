@@ -12,6 +12,7 @@ mod project;
 mod save;
 mod link_program;
 mod public_items;
+mod type_library;
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
@@ -25,6 +26,9 @@ pub use command_line::{
     parse_command_line, project_file_name, ArgumentError, CommandLine, CommandLineError, Mode,
 };
 pub use error::{BuildError, Unsupported};
+pub use type_library::{
+    add_type_library, plain_class_library, LibraryClass, LibraryProject, PlainLibrary, PlainLibraryError,
+};
 
 use crate::options::{application_title, build_options, output_path, BuildEnvironment, Rejection, SourceFacts};
 use crate::program::Language;
