@@ -8,6 +8,7 @@ use super::coerce::{conversion_tag, convert};
 use super::file_io::fixed_length;
 use super::element::is_array_element;
 use super::variant_operators::{
+    is_constant_name,
     lower_string_element_value, lower_string_or_variant_value, lower_variant_element_value, Releases,
     Transfer,
 };
@@ -882,6 +883,15 @@ pub(super) fn emit_concat_operands(
                 _ => return Err(LowerErrorKind::UnsupportedType),
             },
         });
+    }
+    // Two constants at the head of a chain are joined when compiled, which is
+    // not implemented for a chain that goes on.
+    let constant = |&op: &NodeId| {
+        let op = unparenthesized(op, expr_arena);
+        matches!(expr_arena.get(op), ExprNode::Literal { .. }) || is_constant_name(ctx, op)
+    };
+    if ops.len() > 2 && ops[..2].iter().all(constant) {
+        return Err(LowerErrorKind::UnsupportedNode);
     }
     let mut temps: Vec<i16> = Vec::new();
     let reads: Vec<_> = ops.iter().map(|&op| class_string_read(ctx, op, expr_arena)).collect();

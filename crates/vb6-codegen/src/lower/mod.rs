@@ -919,6 +919,11 @@ impl<'m> LowerCtx<'m> {
         self.temps.borrow_mut().queue(type_ctx, true, vec![offset]);
     }
 
+    /// How many temporaries the current statement has listed for release.
+    pub(super) fn listed_releases(&self) -> usize {
+        self.statement_releases.borrow().as_ref().map_or(0, Vec::len)
+    }
+
     /// How many temporaries holding something to release the current
     /// statement has taken.
     pub(super) fn owned_temps_taken(&self) -> usize {

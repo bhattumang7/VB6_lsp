@@ -474,7 +474,7 @@ fn is_variable(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     ctx.is_variable_name(expr_arena, id) && !names_procedure(ctx.module.resolutions.get(&id.0))
 }
 
-fn is_constant_name(ctx: &LowerCtx, id: NodeId) -> bool {
+pub(super) fn is_constant_name(ctx: &LowerCtx, id: NodeId) -> bool {
     ctx.module.resolutions.get(&id.0).is_some_and(|r| ctx.is_constant(r))
 }
 

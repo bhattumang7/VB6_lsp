@@ -91,13 +91,6 @@ pub(super) fn concat_operand_is_fresh(module: &BoundModule, proc: &BoundProc, op
     }
 }
 
-/// Number of concat temps for one concatenation: one per fresh operand plus one
-/// per intermediate result (every concat but the last keeps its accumulator).
-pub(super) fn concat_chain_temps(module: &BoundModule, proc: &BoundProc, ops: &[NodeId]) -> usize {
-    let fresh = ops.iter().filter(|&&o| concat_operand_is_fresh(module, proc, o)).count();
-    fresh + ops.len().saturating_sub(2)
-}
-
 /// Allocate the next 4-byte owned-string call-argument copy temp.
 pub(super) fn alloc_owned_copy_temp(ctx: &LowerCtx) -> i16 {
     ctx.take_temp(5, true)

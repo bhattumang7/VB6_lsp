@@ -5,10 +5,14 @@ use crate::constants::{Code, Constant};
 use vb6_syntax::frontend::ast::{PrintItemKind, PrintSeparator};
 
 use super::*;
-use super::assign::{class_string_read, emit_concat_operands, string_call, variable_slot};
+use super::assign::{
+    class_string_read, emit_class_string_read, emit_concat_operands, string_call, variable_slot,
+};
+use super::condition::{is_kept, kept_string_operands, release, releasing};
 use super::decl::*;
 use super::expr::*;
 use super::intrinsics::emit_temp_release_list;
+use super::variant_operators::emit_computed_string;
 
 const INTEGER: u16 = 6;
 const LONG: u16 = 8;
@@ -138,26 +142,6 @@ fn is_constant(ctx: &LowerCtx, node: NodeId, expr_arena: &ExprArena) -> bool {
     }
 }
 
-/// The number of string temporaries a string operand takes: a concatenation
-/// keeps its intermediate results and the final one; a number converted to a
-/// string keeps the converted string.
-fn string_operand_temps(
-    module: &BoundModule,
-    proc: &BoundProc,
-    node: NodeId,
-    expr_arena: &ExprArena,
-    converts: bool,
-) -> usize {
-    let node = unwrap_parens(node, expr_arena);
-    if matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. }) {
-        let mut ops = Vec::new();
-        flatten_concat(node, expr_arena, &mut ops);
-        concat_chain_temps(module, proc, &ops) + 1
-    } else {
-        usize::from(converts && !matches!(module.types.get(&node.0), Some(VbaType::String) | None))
-    }
-}
-
 /// A string operand. A concatenation, or (when `converts`) a number turned into
 /// a string, is kept in temporaries whose offsets are added to `temps`.
 fn lower_string(
@@ -183,8 +167,7 @@ fn lower_string(
         if !supported || (is_constant(ctx, ops[0], expr_arena) && is_constant(ctx, ops[1], expr_arena)) {
             unimplemented!("concatenation with a constant pair, Variant, object or call operand as a file statement string");
         }
-        // The temporaries of a file statement are counted before it is lowered,
-        // which does not include those of returned strings.
+        // Releasing returned or read strings is not implemented for these statements.
         if ops.iter().any(|&op| {
             string_call(ctx, op, expr_arena).is_some()
                 || class_string_read(ctx, op, expr_arena).is_some()
@@ -516,6 +499,8 @@ fn output_item(ctx: &LowerCtx, index: usize, item: NodeId, expr_arena: &ExprAren
 }
 
 /// `Print #` / `Write #`: the values are pushed last first, then the channel.
+/// A string made for the statement is kept in a temporary, taken in source
+/// order, and released after the statement's operation.
 fn lower_output(
     ctx: &LowerCtx,
     op: [u8; 2],
@@ -530,42 +515,156 @@ fn lower_output(
         .map(|(i, &item)| output_item(ctx, i, item, expr_arena))
         .collect::<Result<_, _>>()?;
 
-    // Temporaries are assigned in source order, though the code runs last first.
-    let mut reserved = Vec::with_capacity(items.len());
-    for item in &items {
-        let count = match (item.value, item.position) {
-            (Some((value, _)), false) => {
-                string_operand_temps(ctx.module, ctx.proc, value, expr_arena, false)
-            }
-            _ => 0,
-        };
-        reserved.push((0..count).map(|_| ctx.take_temp(5, true)).collect::<Vec<_>>());
-    }
-    let mut temps = vec![Vec::new(); items.len()];
-    for (i, item) in items.iter().enumerate().rev() {
-        let Some((value, _)) = item.value else {
-            continue;
-        };
-        ctx.temps.borrow_mut().queue(5, true, std::mem::take(&mut reserved[i]));
-        let ty = ctx.module.types.get(&value.0);
-        let bytes = if item.position {
-            lower_numeric(ctx, value, INTEGER, expr_arena)?
-        } else if matches!(ty, Some(VbaType::Variant)) {
-            variable_address(ctx, value, expr_arena)?
-        } else if matches!(ty, Some(VbaType::String)) {
-            lower_string(ctx, value, false, expr_arena, &mut temps[i])?
-        } else {
-            lower_plain_value(ctx, value, expr_arena)?
-        };
-        out.extend(bytes);
-    }
-    out.append(&lower_numeric(ctx, channel, INTEGER, expr_arena)?);
+    releasing(ctx, out, |out| {
+        let owned_before = ctx.owned_temps_taken();
+        let listed_before = ctx.listed_releases();
+        let channel = lower_output_number(ctx, channel, expr_arena)?;
+        let values = items
+            .iter()
+            .filter_map(|item| item.value.map(|(value, _)| (value, item.position)))
+            .map(|(value, position)| {
+                if position {
+                    lower_output_number(ctx, value, expr_arena)
+                } else {
+                    lower_output_value(ctx, value, expr_arena)
+                }
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // Releasing anything but these strings is not implemented.
+        if ctx.owned_temps_taken() - owned_before != ctx.listed_releases() - listed_before {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        for value in values.iter().rev() {
+            out.append(value);
+        }
+        out.append(&channel);
 
-    let codes: Vec<u8> = items.iter().flat_map(|item| item.codes.iter().copied()).collect();
-    let value_bytes = items.iter().filter_map(|item| item.value.map(|(_, bytes)| bytes)).sum();
-    emit_item_list_op(op, &codes, value_bytes, out);
-    emit_temp_release_list(&temps.concat(), out);
-    Ok(())
+        let codes: Vec<u8> = items.iter().flat_map(|item| item.codes.iter().copied()).collect();
+        let value_bytes = items.iter().filter_map(|item| item.value.map(|(_, bytes)| bytes)).sum();
+        emit_item_list_op(op, &codes, value_bytes, out);
+        Ok(())
+    })
+}
+
+/// The channel, or a column of `Spc`/`Tab`: a number converted to `Integer`.
+fn lower_output_number(
+    ctx: &LowerCtx,
+    node: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let node = unwrap_parens(node, expr_arena);
+    let kept = is_kept(ctx, node, expr_arena);
+    refuse_unkept(ctx, node, kept, expr_arena);
+    let mut arena = NodeArena::new();
+    let root = match kept_string_operands(ctx, [node], expr_arena, &mut arena)? {
+        Some([root]) => root,
+        None => lower_expr(ctx, node, expr_arena, &mut arena)?,
+    };
+    let root = coerce_assign_value(ctx, node, root, INTEGER, &mut arena)?;
+    Ok(emit_tree(&arena, root))
+}
+
+/// A value written by the statement, in its own type.
+fn lower_output_value(
+    ctx: &LowerCtx,
+    node: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let mut out = Code::new();
+    if let Some(read) = class_string_read(ctx, node, expr_arena) {
+        let temp = emit_class_string_read(ctx, read, &mut out)?;
+        release(ctx, vec![temp]);
+        return Ok(out);
+    }
+    if is_kept(ctx, node, expr_arena) {
+        release(ctx, emit_computed_string(ctx, node, expr_arena, &mut out)?);
+        release(ctx, vec![alloc_concat_temp(ctx, &mut out)]);
+        return Ok(out);
+    }
+    match ctx.module.types.get(&node.0) {
+        Some(VbaType::Variant) => {
+            refuse_unkept(ctx, node, false, expr_arena);
+            variable_address(ctx, node, expr_arena)
+        }
+        Some(VbaType::String) => {
+            if fixed_length(ctx, node).is_some() {
+                unimplemented!("copy a fixed-length string into a temporary for a file statement");
+            }
+            if matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. }) {
+                let mut operands = Vec::new();
+                flatten_concat(node, expr_arena, &mut operands);
+                // A join with a class's string is not implemented here.
+                if operands.iter().any(|&op| class_string_read(ctx, op, expr_arena).is_some()) {
+                    return Err(LowerErrorKind::UnsupportedNode);
+                }
+                unimplemented!("join of a constant pair, or with a Variant or object operand, as a file statement string");
+            }
+            lower_output_plain(ctx, node, expr_arena)
+        }
+        _ => lower_output_plain(ctx, node, expr_arena),
+    }
+}
+
+/// A value that is not itself kept in a temporary.
+fn lower_output_plain(
+    ctx: &LowerCtx,
+    node: NodeId,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    refuse_unkept(ctx, node, false, expr_arena);
+    // A property read through a class instance is a call with its own temporaries.
+    if let ExprNode::MemberAccess { base, .. } = expr_arena.get(node) {
+        if member_access_base_is_class(ctx.module, *base) {
+            unimplemented!("file statement value: property read with its temporaries");
+        }
+    }
+    let mut arena = NodeArena::new();
+    let root = lower_expr(ctx, node, expr_arena, &mut arena)?;
+    Ok(emit_tree(&arena, root))
+}
+
+/// Refuse a value whose evaluation makes a temporary that nothing here would
+/// keep and release. `kept` says whether what takes `node` does that for a
+/// string: a join, a comparison, `Len`, or the statement for its own value.
+fn refuse_unkept(ctx: &LowerCtx, node: NodeId, kept: bool, expr_arena: &ExprArena) {
+    let builtin = ctx.module.builtins.get(&node.0);
+    let (name, args) = match *expr_arena.get(node) {
+        ExprNode::Call { func, args } => (Some(func), Some(args)),
+        ExprNode::NameRef { .. } | ExprNode::MemberAccess { .. } => (Some(node), None),
+        _ => (None, None),
+    };
+    let procedure = name.is_some_and(|name| names_procedure(ctx.module.resolutions.get(&name.0)));
+    if procedure && matches!(ctx.module.types.get(&node.0), Some(VbaType::Variant) | None) {
+        unimplemented!("file statement value: keep a procedure's Variant result in a temporary");
+    }
+    let join = matches!(expr_arena.get(node), ExprNode::BinOp { op: BinOpKind::Cat, .. });
+    let made = matches!(builtin, Some(BuiltinCall::RuntimeString { .. }))
+        || join
+        || (matches!(builtin, Some(BuiltinCall::Convert(VbaType::String)))
+            && !is_string_argument(ctx.module, node, expr_arena))
+        || string_call(ctx, node, expr_arena).is_some()
+        || class_string_read(ctx, node, expr_arena).is_some();
+    // Only a join, a converted number, a procedure's `String` or a class's
+    // string is kept by what takes it.
+    if made && !(kept && is_kept(ctx, node, expr_arena)) {
+        unimplemented!("file statement value: keep a call's string or Variant result in a temporary");
+    }
+    let keeps = match expr_arena.get(node) {
+        // Parentheses and argument lists only pass their value on.
+        ExprNode::Paren { .. } | ExprNode::ArgList { .. } => kept,
+        ExprNode::BinOp { op, .. } => join || is_comparison_op(*op),
+        _ => matches!(builtin, Some(BuiltinCall::Unary(UnaryIntrinsic::Len))),
+    };
+    // A procedure's name is not a value of its own.
+    if procedure {
+        if let Some(args) = args {
+            refuse_unkept(ctx, args, false, expr_arena);
+        }
+        return;
+    }
+    expr_arena
+        .get(node)
+        .for_each_child(&mut |child| refuse_unkept(ctx, child, keeps, expr_arena));
 }
 
 /// `Input #`: the variables' addresses are pushed last first, then the channel.

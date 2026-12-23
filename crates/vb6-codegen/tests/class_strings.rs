@@ -191,3 +191,8 @@ fn a_join_that_nothing_would_release_is_refused() {
 fn strings_added_are_moved_into_the_variable() {
     assert_eq!(code("s = s + t"), code("s = s & t"));
 }
+
+#[test]
+fn a_printed_string_field_is_released_after_the_statement() {
+    check("Print #1, o.F", format!("{} 6c 4c ff f4 01 ff 0e 02 00 0c 00 2f 4c ff 14", get("4c ff")));
+}
