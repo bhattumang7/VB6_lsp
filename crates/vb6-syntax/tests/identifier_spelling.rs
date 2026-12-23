@@ -200,3 +200,23 @@ fn a_declare_imports_the_name_as_it_spells_it() {
     assert_eq!(imports("Dim BEEP\nDeclare Sub Beep Lib \"x\" ()\nSub S(beep)\nEnd Sub\n"), ["Beep"]);
     assert_eq!(imports("Declare Sub Beep Lib \"x\" (ByVal bEEP As Long)\n"), ["bEEP"]);
 }
+
+#[test]
+fn the_library_of_a_declare_is_a_declared_name() {
+    let declare = "Declare Sub a Lib \"uSer32\" ()\n";
+    let used = "Sub S()\n USER32 = 1\nEnd Sub\n";
+    assert_eq!(spelling(&format!("{declare}{used}"), "user32"), "uSer32");
+    assert_eq!(spelling(&format!("{used}{declare}"), "user32"), "uSer32");
+    assert_eq!(spelling(&format!("#If 0 Then\n{declare}#End If\n{used}"), "user32"), "uSer32");
+    // The name of the procedure is taken before the library is read.
+    assert_eq!(spelling("Declare Sub uSER32 Lib \"User32\" ()\n", "user32"), "User32");
+}
+
+#[test]
+fn a_name_can_be_declared_without_a_token() {
+    let mut ctx = ScannerContext::new(1, 1, 0x0409);
+    ctx.intern_keywords();
+    ctx.declare_name("Module1");
+    let id = ctx.intern_ident("MODULE1").unwrap();
+    assert_eq!(ctx.sym_name(id), "Module1");
+}

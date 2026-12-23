@@ -2,7 +2,7 @@
 //! is not part of the module, but a name declared there is spelled as it is written there.
 
 use super::Parser;
-use crate::frontend::token::{Kw, Token, TokenKind};
+use crate::frontend::token::{Kw, Lit, Token, TokenKind};
 
 impl Parser<'_> {
     /// Takes the next token of an inactive branch; at the end of a line, declares its names.
@@ -15,6 +15,11 @@ impl Parser<'_> {
         let reserved = |tok: &Token| tok.sym.is_some_and(|sym| self.scanner.is_reserved(sym as u32));
         for index in (Line { tokens: &line, reserved: &reserved }).declared() {
             self.declare_name(&line[index]);
+        }
+        for pair in line.windows(2) {
+            if let (TokenKind::Kw(Kw::Lib), Some(Lit::Str(library))) = (&pair[0].kind, &pair[1].lit) {
+                self.scanner.context().declare_name(library);
+            }
         }
     }
 }

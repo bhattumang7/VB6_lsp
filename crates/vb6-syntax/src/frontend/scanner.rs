@@ -57,6 +57,21 @@ pub struct Symbol {
 /// The flag of a symbol whose spelling a declaration has settled.
 const DECLARED: u8 = 8;
 
+/// How the names of a project are spelled, carried from one module to the next in the order they
+/// are read: a name has one spelling in all of them. See [`ScannerContext::continue_from`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NameSpellings {
+    /// By [`ScannerContext::name_key`]: the spelling, and whether a declaration has settled it.
+    names: HashMap<String, (String, bool)>,
+}
+
+impl NameSpellings {
+    /// The spelling of the name whose key is `key`, if a module read so far has the name.
+    pub fn get(&self, key: &str) -> Option<&str> {
+        self.names.get(key).map(|(name, _)| name.as_str())
+    }
+}
+
 /// The scanner context — contains the symbol table and keyword mapping.
 pub struct ScannerContext {
     /// LCID used for name hashing.
@@ -86,6 +101,8 @@ pub struct ScannerContext {
     symbols: Vec<Symbol>,
     /// Case-folded name → symbol index.
     by_key: HashMap<String, SymId>,
+    /// The names of the modules read before this one.
+    earlier: NameSpellings,
     /// Id-ordered name table (the slot array); only grown when
     /// `mode_flags != 0`. Index `k` holds the symbol with id `(k + 1) << 1`.
     name_index: Vec<SymId>,
@@ -127,6 +144,7 @@ impl ScannerContext {
             counter: 0,
             symbols: Vec::new(),
             by_key: HashMap::new(),
+            earlier: NameSpellings::default(),
             name_index: Vec::new(),
             token_table: vec![None; n],
             keyword_len: vec![0u8; n],
@@ -343,14 +361,15 @@ impl ScannerContext {
         if self.mode_flags != 0 {
             self.counter += 1;
         }
+        let earlier = self.earlier.names.get(&key).cloned();
         let sym = Symbol {
             value: 0,
             dispid: 0,
             token: 0,        // token = 0 → identifier
             id: (self.counter as u16) << 1,
-            flags: 0,
+            flags: if matches!(earlier, Some((_, true))) { DECLARED } else { 0 },
             attr: 0x3ff,
-            name: name.to_string(),
+            name: earlier.map_or_else(|| name.to_string(), |(spelled, _)| spelled),
         };
         let id = self.symbols.len();
         self.symbols.push(sym);
@@ -358,7 +377,44 @@ impl ScannerContext {
         if self.mode_flags != 0 {
             self.name_index.push(id);
         }
+        if self.symbols[id].flags & DECLARED == 0 {
+            self.respell(id, name);
+        }
         Some(id)
+    }
+
+    /// Reads the module as one that follows those `earlier` comes from. Called once the words of
+    /// the language are interned and before the module is read.
+    pub fn continue_from(&mut self, earlier: NameSpellings) {
+        for (key, &id) in &self.by_key {
+            if let Some((name, declared)) = earlier.names.get(key) {
+                let sym = &mut self.symbols[id];
+                sym.name.clone_from(name);
+                sym.flags |= if *declared { DECLARED } else { 0 };
+            }
+        }
+        self.earlier = earlier;
+    }
+
+    /// The spellings after this module, for the next one, or for [`Self::apply_spellings`] when
+    /// it is the last.
+    pub fn spellings(&self) -> NameSpellings {
+        let mut names = self.earlier.names.clone();
+        names.extend(self.by_key.iter().map(|(key, &id)| {
+            let sym = &self.symbols[id];
+            (key.clone(), (sym.name.clone(), sym.flags & DECLARED != 0))
+        }));
+        NameSpellings { names }
+    }
+
+    /// Spells every name of this module as `last` does, which are the spellings after the last
+    /// module of the project.
+    pub fn apply_spellings(&mut self, last: &NameSpellings) {
+        for (key, &id) in &self.by_key {
+            if let Some((name, _)) = last.names.get(key) {
+                self.symbols[id].name.clone_from(name);
+            }
+        }
     }
 
     /// Settles the spelling of a symbol at a declaration that writes it `name`: only another
@@ -366,6 +422,14 @@ impl ScannerContext {
     pub fn declare_ident(&mut self, id: SymId, name: &str) {
         self.symbols[id].flags |= DECLARED;
         self.respell(id, name);
+    }
+
+    /// Declares `name` where no token of the module spells it: the name of the module itself, or
+    /// the library of a `Declare`.
+    pub fn declare_name(&mut self, name: &str) {
+        if let Some(id) = self.intern_ident(name) {
+            self.declare_ident(id, name);
+        }
     }
 
     /// Spells a symbol `name`, unless that is longer than its spelling.

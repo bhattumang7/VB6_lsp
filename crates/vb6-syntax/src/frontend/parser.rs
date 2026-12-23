@@ -6907,6 +6907,10 @@ impl<'src> Parser<'src> {
         self.end_stmt();
         let id = arena.alloc(ExprNode::DeclareDecl { kind, name, lib, alias, params, ret_type });
         self.node_spans.set_import_name(id, self.scanner.sym_name(name));
+        // The library is a name of the project too.
+        if let ExprNode::Literal { lit: crate::frontend::ast::AstLit::Str(library) } = arena.get(lib) {
+            self.scanner.context().declare_name(library);
+        }
         self.set_span(id, name_tok.span);
         id
     }
