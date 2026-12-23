@@ -98,6 +98,9 @@ use crate::sema::symbol::{
 };
 use crate::sema::types::VbaType;
 
+mod name_uses;
+pub use name_uses::ERR_TYPE_CHARACTER_MISMATCH;
+
 // ── Public entry point ────────────────────────────────────────────────────────
 
 /// Bind a parsed module, resolving names and annotating types.
@@ -565,6 +568,7 @@ impl<'a> Binder<'a> {
         // Pass 4: module-local semantic diagnostics (locals are now collected).
         self.check_duplicate_declarations();
         self.check_byval_user_types();
+        self.check_name_uses();
     }
 
     /// A user-defined type cannot be passed `ByVal`.
