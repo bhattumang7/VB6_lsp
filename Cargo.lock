@@ -1306,6 +1306,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "vb6-codegen",
+ "vb6-engine",
  "vb6-image",
  "vb6-object",
  "vb6-sema",

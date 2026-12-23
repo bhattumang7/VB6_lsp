@@ -8,10 +8,11 @@ use vb6_build::object_file_name;
 use vb6_compile::{
     compile_project_with_classes, procedure_stub, ClassIdentity, ClassModule, CompileError,
     ModuleSource, ProcedureKind, ProjectFacts, ProjectSource,
+    ReferencedLibrary,
    
 };
 use vb6_formats::res::{ResourceEntry, ResourceType};
-use vb6_formats::vbp::ProjectType;
+use vb6_formats::vbp::{ProjectType, TypeLibReference};
 use vb6_image::{ProcCode, PROJECT_HEADER_LEN};
 use vb6_object::{ObjectBuilder, ObjectError, ResourceId, SectionFlags, SectionId};
 
@@ -181,6 +182,19 @@ pub(super) fn make(
         language_id: input.environment_language,
     });
 
+    // The order of the references is the order their names are looked for in.
+    let references = project
+        .file
+        .references
+        .iter()
+        .map(|reference| match reference {
+            TypeLibReference::Compiled { guid, major, .. } => {
+                ReferencedLibrary::from_type_library(guid, *major)
+            }
+            TypeLibReference::Subproject { .. } => ReferencedLibrary::Unknown,
+        })
+        .collect();
+
     let source = ProjectSource {
         facts: ProjectFacts {
             name: project_name,
@@ -195,6 +209,7 @@ pub(super) fn make(
         code_page,
         code_page_id: input.code_page_id,
         header: [0; PROJECT_HEADER_LEN],
+        references,
         modules: modules
             .iter()
             .map(|module| ModuleSource {

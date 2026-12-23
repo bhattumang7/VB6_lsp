@@ -26,6 +26,7 @@ use vb6_syntax::frontend::diagnostics::Diagnostic;
 
 use crate::class_attributes::{check_class, ClassAttributes};
 use crate::class_declarations;
+use crate::libraries::{Libraries, ReferencedLibrary};
 use crate::class_method::{method_description, sink_entry};
 use crate::class_procedures::{stub_and_entry, ClassMethods};
 use crate::class_object::{CLASS_STORAGE, CONSTANT_TABLE};
@@ -86,6 +87,9 @@ pub struct ProjectSource<'a> {
     /// The root record; the fields the project tables determine are filled in.
     pub header: [u8; PROJECT_HEADER_LEN],
     pub modules: Vec<ModuleSource<'a>>,
+    /// What the project references besides the libraries every project has, the one whose
+    /// names come first ahead of the others.
+    pub references: Vec<ReferencedLibrary>,
 }
 
 /// A part of a project that cannot be compiled.
@@ -446,7 +450,12 @@ pub fn compile_project_with_classes(
         .collect::<Result<Vec<_>, _>>()?;
     let (project_name, _) = code_page.decode_without_bom_handling(&project.facts.name);
     let Bindings { mut bound, named, classes: class_names } =
-        bind_modules(&project_name, &project.modules, checked.keys().copied().collect())?;
+        bind_modules(
+            &project_name,
+            &project.modules,
+            &Libraries::new(&project.references),
+            checked.keys().copied().collect(),
+        )?;
     // A variable of a class that is declared with a class of the project is held as an object.
     let mut classes_in_order: Vec<usize> = checked.keys().copied().collect();
     classes_in_order.sort_unstable();
@@ -607,9 +616,10 @@ struct Bindings {
 fn bind_modules(
     project_name: &str,
     modules: &[ModuleSource],
+    libraries: &Libraries,
     classes: BTreeSet<usize>,
 ) -> Result<Bindings, CompileError> {
-    let declarations = modules
+    let mut declarations: Vec<Declarations> = modules
         .iter()
         .map(|m| Declarations {
             name: m.name,
@@ -617,30 +627,44 @@ fn bind_modules(
             bound: bind(m.context, m.arena, m.top, m.spans, m.visibility),
         })
         .collect();
-    let scope = StandardModules {
-        project_name,
-        modules: declarations,
-        classes,
-        forward_types: Default::default(),
-        class_types: std::cell::RefCell::new(vec![ClassNames::new(); modules.len()]),
-        named_types: std::cell::RefCell::new(vec![NamedTypes::new(); modules.len()]),
-        ambiguous_types: Default::default(),
-        ambiguous_names: Default::default(),
+    // A constant made from one of another module has its value only when that one is known,
+    // so the modules are bound again for as long as more values become known.
+    let (scope, bound) = loop {
+        let scope = StandardModules {
+            project_name,
+            modules: declarations,
+            libraries,
+            classes: classes.clone(),
+            forward_types: Default::default(),
+            class_types: std::cell::RefCell::new(vec![ClassNames::new(); modules.len()]),
+            named_types: std::cell::RefCell::new(vec![NamedTypes::new(); modules.len()]),
+            ambiguous_types: Default::default(),
+            ambiguous_names: Default::default(),
+        };
+        let bound: Vec<BoundModule> = modules
+            .iter()
+            .enumerate()
+            .map(|(index, m)| {
+                bind_in_project(m.context, m.arena, m.top, m.spans, m.visibility, index, &scope)
+            })
+            .collect();
+        let before = scope.modules.iter().map(|m| known_constants(&m.bound)).sum::<usize>();
+        if bound.iter().map(known_constants).sum::<usize>() <= before {
+            break (scope, bound);
+        }
+        declarations = scope
+            .modules
+            .into_iter()
+            .zip(bound)
+            .map(|(declarations, bound)| Declarations { bound, ..declarations })
+            .collect();
     };
-    let bound = modules
-        .iter()
-        .enumerate()
-        .map(|(index, m)| {
-            let bound =
-                bind_in_project(m.context, m.arena, m.top, m.spans, m.visibility, index, &scope);
-            if bound.diagnostics.is_empty() {
-                Ok(bound)
-            } else {
-                let diagnostics = bound.diagnostics.items().to_vec();
-                Err(CompileError::Binding { module: m.name.to_owned(), diagnostics })
-            }
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    if let Some((module, bound)) =
+        modules.iter().zip(&bound).find(|(_, bound)| !bound.diagnostics.is_empty())
+    {
+        let diagnostics = bound.diagnostics.items().to_vec();
+        return Err(CompileError::Binding { module: module.name.to_owned(), diagnostics });
+    }
     let later = bound.iter().zip(modules).enumerate().find(|(index, (bound, module))| {
         declarations_name_a_module(module, bound, &|named| named > *index)
     });
@@ -661,6 +685,16 @@ fn bind_modules(
     }
     let named = scope.named_types.into_inner();
     Ok(Bindings { bound, named, classes: scope.class_types.into_inner() })
+}
+
+/// How many constants and `Enum` members of the module have a known value.
+fn known_constants(bound: &BoundModule) -> usize {
+    let variables = (0..bound.module_vars.len()).map(ExternalDecl::Var);
+    let members = bound.enum_decls.iter().enumerate().flat_map(|(enum_idx, e)| {
+        (0..e.members.len())
+            .map(move |member_idx| ExternalDecl::EnumMember { enum_idx, member_idx })
+    });
+    variables.chain(members).filter(|decl| bound.constant(decl).is_some()).count()
 }
 
 /// A module's code and the places it has in the object file.

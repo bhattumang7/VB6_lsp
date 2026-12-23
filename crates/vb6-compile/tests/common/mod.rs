@@ -74,6 +74,7 @@ pub fn project(modules: Vec<ModuleSource<'_>>) -> ProjectSource<'_> {
         code_page_id: 1252,
         header: [0; PROJECT_HEADER_LEN],
         modules,
+        references: Vec::new(),
     }
 }
 

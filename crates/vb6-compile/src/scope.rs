@@ -6,10 +6,11 @@ use std::collections::BTreeSet;
 use vb6_sema::frontend::ast::ProcKind;
 use vb6_sema::frontend::scanner::ScannerContext;
 use vb6_sema::sema::{
-    Access, Arity, BoundModule, ExternalDecl, MemberHit, MemberLookup, NameResolution,
-    ProjectScope, Qualifier, SemType, TypeName, VbaType,
+    Access, Arity, BoundModule, ExternalDecl, KnownConstant, MemberHit, MemberLookup,
+    NameResolution, ProjectScope, Qualifier, SemType, TypeName, VbaType,
 };
 
+use crate::libraries::Libraries;
 use crate::variable::{ClassNames, NamedTypes};
 
 /// One module's name and declarations.
@@ -25,6 +26,7 @@ pub(crate) struct Declarations<'a> {
 pub(crate) struct StandardModules<'a> {
     pub project_name: &'a str,
     pub modules: Vec<Declarations<'a>>,
+    pub libraries: &'a Libraries,
     /// The class modules. What they declare belongs to their instances, so their names stand
     /// for nothing by themselves.
     pub classes: BTreeSet<usize>,
@@ -352,6 +354,7 @@ impl ProjectScope for StandardModules<'_> {
                     callable: None,
                 })
             })
+            .or_else(|| self.libraries.global(name))
     }
 
     fn lookup_member(
@@ -400,17 +403,30 @@ impl ProjectScope for StandardModules<'_> {
             SemType::Namespace(Qualifier::Enum { module, idx }) => {
                 found(self.enum_member(*module, *idx, name))
             }
+            SemType::Namespace(Qualifier::Library(lib)) => {
+                self.libraries.library_member(*lib, name)
+            }
+            SemType::Namespace(Qualifier::LibraryEnum { lib, ty }) => {
+                self.libraries.enum_member(*lib, *ty, name)
+            }
+            SemType::Lib { lib, ty } => self.libraries.module_member(*lib, *ty, name),
             SemType::Value(_)
             | SemType::LateBound
             | SemType::Array(_)
             | SemType::Unknown(_)
             | SemType::LibraryNotLoaded(_)
             | SemType::Unresolved
-            | SemType::Class { .. }
-            | SemType::Lib { .. }
-            | SemType::Namespace(Qualifier::Library(_) | Qualifier::LibraryEnum { .. }) => {
-                MemberLookup::NoSuchMember
+            | SemType::Class { .. } => MemberLookup::NoSuchMember,
+        }
+    }
+
+    fn constant(&self, declaration: &NameResolution) -> Option<KnownConstant> {
+        match *declaration {
+            NameResolution::External { module, decl } => self.modules[module].bound.constant(&decl),
+            NameResolution::LibraryMember { lib, ty, member } => {
+                self.libraries.constant(lib, ty, member)
             }
+            _ => None,
         }
     }
 

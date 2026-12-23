@@ -11,6 +11,7 @@ mod constants;
 mod declare;
 mod event_source;
 mod form_source;
+mod libraries;
 mod literals;
 mod local_order;
 mod module_data;
@@ -37,6 +38,7 @@ pub use compile::{
 pub use constants::{ConstantEntry, ConstantTable};
 pub use event_source::event_source;
 pub use form_source::{form_event_source, FORM_EVENTS};
+pub use libraries::ReferencedLibrary;
 pub use literals::StringLiterals;
 pub use local_order::order_locals;
 pub use module_data::ModuleDataRecords;

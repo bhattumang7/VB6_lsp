@@ -12,4 +12,5 @@ vb6-codegen = { path = "../vb6-codegen" }
 vb6-image = { path = "../vb6-image" }
 vb6-object = { path = "../vb6-object" }
 vb6-typelib = { path = "../vb6-typelib" }
+vb6-engine = { path = "../vb6-engine" }
 encoding_rs = "0.8"
