@@ -249,6 +249,8 @@ pub(super) fn assign_number_to_variant(
 pub(super) struct Releases {
     pub(super) strings: Vec<i16>,
     pub(super) variants: Vec<i16>,
+    /// The array locks to undo, after everything else.
+    pub(super) locks: Vec<i16>,
 }
 
 impl Releases {
@@ -256,6 +258,12 @@ impl Releases {
         emit_temp_release_list(&self.strings, out);
         if !self.variants.is_empty() {
             emit_variant_temp_free(out, &self.variants);
+        }
+        for &lock in &self.locks {
+            let arena = NodeArena::new();
+            let mut emitter = Emitter::new(&arena);
+            emitter.emit_opcode_with_operand(super::element::UNLOCK_ARRAY, lock as u16);
+            out.append(&emitter.into_code());
         }
     }
 }
@@ -289,7 +297,7 @@ pub(super) fn lower_variant_element_value(
     let ExprNode::Call { func, args } = expr_arena.get(unparenthesized(id, expr_arena)) else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
-    lower_element_reference(ctx, *func, *args, expr_arena, arena)?
+    lower_element_reference(ctx, *func, *args, expr_arena, arena, false)?
         .ok_or(LowerErrorKind::UnsupportedNode)
 }
 
@@ -818,7 +826,7 @@ pub(super) fn lower_string_element_value(
     out: &mut Code,
 ) -> Result<Releases, LowerErrorKind> {
     let id = unparenthesized(id, expr_arena);
-    let only_strings = |strings| Releases { strings, variants: Vec::new() };
+    let only_strings = |strings| Releases { strings, ..Releases::default() };
     if is_computed_variant(ctx, id, expr_arena) {
         let mut arena = NodeArena::new();
         let mut releases = Releases::default();

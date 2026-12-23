@@ -594,3 +594,17 @@ fn an_element_of_another_modules_array() {
         )]
     );
 }
+
+#[test]
+fn a_public_variable_of_another_module_is_passed_byref_by_its_address() {
+    let module = lower(
+        "Sub S()\nTake Other.count\nEnd Sub\nSub Take(a As Long)\nEnd Sub\n",
+        "Public count As Long\n",
+    )
+    .expect("lowers");
+    assert_eq!(module.constants, [variable(0), Constant::Procedure(1)]);
+    assert_eq!(
+        module.procs[0],
+        proc(&[0x05, 0, 0, 0x0a, 1, 0, 4, 0, 0x14], &[(1, 0), (4, 1)])
+    );
+}

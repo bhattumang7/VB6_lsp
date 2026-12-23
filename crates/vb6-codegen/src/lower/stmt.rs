@@ -231,7 +231,7 @@ pub(super) fn lower_stmt(
         // above it) yields no arguments, since it is not an `ArgList`.
         ExprNode::MemberAccess { base, .. } if member_access_base_is_class(ctx.module, *base) => {
             let base = *base;
-            lower_class_method_call(ctx, base, node_id, node_id, ClassCallMode::STATEMENT, expr_arena, out).map(|_| ())
+            lower_class_statement_call(ctx, base, node_id, node_id, ClassCallMode::STATEMENT, expr_arena, out)
         }
         // `Stop` — break to the debugger: escaped opcode 0xfc 0xc2.
         ExprNode::Stop => {
@@ -521,11 +521,30 @@ fn lower_call_stmt(
         _ => (callee, args),
     };
     if let Some(base) = class_member_access_base(ctx, expr_arena, callee_ref) {
-        return lower_class_method_call(ctx, base, callee_ref, args_ref, ClassCallMode::STATEMENT, expr_arena, out)
-            .map(|_| ());
+        return lower_class_statement_call(ctx, base, callee_ref, args_ref, ClassCallMode::STATEMENT, expr_arena, out);
     }
     releasing(ctx, out, |out| {
         lower_call(ctx, callee_ref, args_ref, false, expr_arena, out).map(|_| ())
+    })
+}
+
+/// A class member called as a statement. An array lock taken for an argument is
+/// undone after the call; a string made for one is not implemented.
+fn lower_class_statement_call(
+    ctx: &LowerCtx,
+    base: NodeId,
+    func: NodeId,
+    args: NodeId,
+    mode: ClassCallMode,
+    expr_arena: &ExprArena,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    releasing(ctx, out, |out| {
+        lower_class_method_call(ctx, base, func, args, mode, expr_arena, out)?;
+        if ctx.listed_releases() != 0 {
+            return Err(LowerErrorKind::UnsupportedNode);
+        }
+        Ok(())
     })
 }
 
@@ -573,7 +592,8 @@ fn lower_call_expr_stmt(
     match class_member_access_base(ctx, expr_arena, func) {
         Some(base) => {
             refuse_bracketed_byref(ctx, func, args, expr_arena)?;
-            lower_class_method_call(ctx, base, func, args, ClassCallMode::STATEMENT, expr_arena, out).map(|_| ())
+            let mode = ClassCallMode { copy_args: true, ..ClassCallMode::STATEMENT };
+            lower_class_statement_call(ctx, base, func, args, mode, expr_arena, out)
         }
         None => Err(LowerErrorKind::UnsupportedNode),
     }

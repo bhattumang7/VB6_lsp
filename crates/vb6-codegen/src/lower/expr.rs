@@ -798,6 +798,11 @@ pub(super) fn resolve_udt_field(
     if ctx.module.types.get(&access_id.0) != Some(&decl.members[field_index].vba_type) {
         return Err(LowerErrorKind::UnsupportedType);
     }
+    // A fixed-length string field holds its characters in the record, not a
+    // reference to them.
+    if decl.members[field_index].fixed_string_len.is_some() {
+        return Err(LowerErrorKind::UnsupportedType);
+    }
     let type_tag = vba_type_to_node_tag(&decl.members[field_index].vba_type)
         .ok_or(LowerErrorKind::UnsupportedType)?;
 

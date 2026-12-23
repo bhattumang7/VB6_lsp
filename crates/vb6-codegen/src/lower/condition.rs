@@ -280,6 +280,7 @@ pub(super) fn release_all(ctx: &LowerCtx, temps: Releases) {
     if let Some(releases) = ctx.statement_releases.borrow_mut().as_mut() {
         releases.strings.extend(temps.strings);
         releases.variants.extend(temps.variants);
+        releases.locks.extend(temps.locks);
     }
 }
 

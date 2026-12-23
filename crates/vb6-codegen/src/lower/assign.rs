@@ -452,7 +452,7 @@ fn assign_dollar_call(site: &AssignSite, out: &mut Code) -> Result<bool, LowerEr
     target.emit_store(ctx, 9, out);
     if ctx.listed_releases() > 0 {
         // Strings are released ahead of `Variant`s.
-        release_all(ctx, Releases { strings: Vec::new(), variants: free });
+        release_all(ctx, Releases { variants: free, ..Releases::default() });
     } else if !free.is_empty() {
         emit_variant_temp_free(out, &free);
     }

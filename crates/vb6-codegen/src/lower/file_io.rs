@@ -696,10 +696,10 @@ fn lower_input(
         out.extend(variable_address(ctx, target, expr_arena)?);
     }
     releasing_operands(ctx, out, |out| {
-        let listed_before = ctx.listed_releases();
+        let listed_before = (ctx.listed_releases(), ctx.listed_locks());
         append_all(&number_operands(ctx, &[(channel, INTEGER)], expr_arena)?, out);
         // Where what the channel keeps is released among the items is not known.
-        if ctx.listed_releases() != listed_before {
+        if (ctx.listed_releases(), ctx.listed_locks()) != listed_before {
             return Err(LowerErrorKind::UnsupportedNode);
         }
         emit_item_list_op([0xff, 0x10], &codes, 4 * targets.len() as u16, out);

@@ -920,6 +920,11 @@ impl<'m> LowerCtx<'m> {
         self.statement_releases.borrow().as_ref().map_or(0, |r| r.strings.len() + r.variants.len())
     }
 
+    /// How many array locks the current statement has to undo.
+    pub(super) fn listed_locks(&self) -> usize {
+        self.statement_releases.borrow().as_ref().map_or(0, |r| r.locks.len())
+    }
+
     /// How many temporaries holding something to release the current
     /// statement has taken.
     pub(super) fn owned_temps_taken(&self) -> usize {

@@ -2,7 +2,9 @@ use crate::constants::{Code, Constant};
 use super::*;
 use super::assign::Slot;
 use super::variant_operators::{is_computed_value, is_plain_value};
-use super::arguments::{build_byval_arg, build_call_arg, is_held_string};
+use super::arguments::{
+    build_byval_arg, build_call_arg, byref_place, is_held_string, is_own_dynamic_array, is_place,
+};
 use super::decl::*;
 use super::expr::*;
 
@@ -226,15 +228,18 @@ pub(super) struct ClassCallMode {
     pub(super) is_value: bool,
     /// Read an Object result back with the generic 4-byte load instead of the plain-pointer read.
     pub(super) object_raw_load: bool,
+    /// The statement's own brackets are around the argument, which therefore
+    /// passes a copy.
+    pub(super) copy_args: bool,
 }
 
 impl ClassCallMode {
     /// A statement-form call whose result is discarded.
-    pub(super) const STATEMENT: Self = Self { is_value: false, object_raw_load: false };
+    pub(super) const STATEMENT: Self = Self { is_value: false, object_raw_load: false, copy_args: false };
     /// A value-producing call read back with the plain-pointer Object read.
-    pub(super) const VALUE: Self = Self { is_value: true, object_raw_load: false };
+    pub(super) const VALUE: Self = Self { is_value: true, object_raw_load: false, copy_args: false };
     /// A value-producing call read back with the generic 4-byte Object load.
-    pub(super) const VALUE_RAW_LOAD: Self = Self { is_value: true, object_raw_load: true };
+    pub(super) const VALUE_RAW_LOAD: Self = Self { is_value: true, object_raw_load: true, copy_args: false };
 }
 
 pub(super) fn lower_class_method_call(
@@ -246,28 +251,43 @@ pub(super) fn lower_class_method_call(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<ClassCallOutcome, LowerErrorKind> {
-    let ClassCallMode { is_value, object_raw_load } = mode;
-    let plan = resolve_class_call(ctx, base, func_access_id, args_id, is_value, expr_arena)?;
+    let ClassCallMode { is_value, object_raw_load, copy_args } = mode;
+    let plan = resolve_class_call(ctx, base, func_access_id, args_id, mode, expr_arena)?;
 
     // Assign each argument that actually needs a pool temp its own
     // `(type_ctx, index-within-that-context's-bucket)` — a plain-variable
     // argument needing no staging costs no slot. Temps are bucketed per type
     // context, not numbered from one flat pool.
+    let by_place: Vec<bool> = plan
+        .args
+        .iter()
+        .zip(&plan.params)
+        .map(|(&arg, (ty, by_val))| !copy_args && passes_place(ctx, expr_arena, arg, ty, *by_val))
+        .collect();
     let needs_staging: Vec<bool> = plan
         .args
         .iter()
         .zip(&plan.params)
-        .map(|(&arg, (ty, by_val))| {
-            class_method_arg_needs_staging(ctx.module, arg, ty, *by_val, expr_arena)
+        .zip(&by_place)
+        .map(|((&arg, (ty, by_val)), &place)| {
+            !place && class_method_arg_needs_staging(ctx.module, arg, ty, *by_val, expr_arena)
         })
         .collect();
     let result_ctx = class_call_result_ctx(&plan, is_value)?;
     let (stage_slot, _buckets, result_slot) =
         bucket_method_call_slots(&plan.params, &needs_staging, result_ctx)?;
 
-    // The temporaries are created in parameter order, the result's last.
-    let arg_temps: Vec<Option<i16>> =
-        stage_slot.iter().map(|slot| slot.map(|(ctx_, _)| ctx.take_temp(ctx_, true))).collect();
+    // The temporaries are created in parameter order, the result's last. An
+    // array element passed by address takes one to lock its array with.
+    let mut arg_temps = Vec::with_capacity(plan.args.len());
+    let mut places = Vec::with_capacity(plan.args.len());
+    for (i, slot) in stage_slot.iter().enumerate() {
+        arg_temps.push(slot.map(|(ctx_, _)| ctx.take_temp(ctx_, true)));
+        places.push(match by_place[i] {
+            true => Some(byref_place(ctx, plan.args[i], &plan.params[i].0, expr_arena)?),
+            false => None,
+        });
+    }
     let result_temp = result_slot.map(|(ctx_, _)| {
         let off = ctx.take_temp(ctx_, true);
         out.push(0x04);
@@ -287,7 +307,16 @@ pub(super) fn lower_class_method_call(
             needs_staging: needs_staging[i],
             temp: arg_temps[i],
         };
-        push_class_arg(ctx, expr_arena, &arg, &mut releases, out)?;
+        match &places[i] {
+            Some(address) => out.append(address),
+            None => push_class_arg(ctx, expr_arena, &arg, &mut releases, out)?,
+        }
+    }
+
+    // The order of unlocking an array and writing an object back is not
+    // implemented for a statement that does both.
+    if !releases.byref_writebacks.is_empty() && ctx.listed_locks() != 0 {
+        return Err(LowerErrorKind::UnsupportedNode);
     }
 
     emit_class_vtable_call(&plan, out);
@@ -383,7 +412,7 @@ fn resolve_class_call(
     base: NodeId,
     func_access_id: NodeId,
     args_id: NodeId,
-    is_value: bool,
+    mode: ClassCallMode,
     expr_arena: &ExprArena,
 ) -> Result<ClassCallPlan, LowerErrorKind> {
     let (obj_offset, class_sym) = class_instance_local(ctx, base)?;
@@ -395,9 +424,9 @@ fn resolve_class_call(
     let method_slot = resolved.method_slot.ok_or(LowerErrorKind::UnsupportedNode)?;
     let params = resolved.method_params.clone();
     let args = call_arg_list(expr_arena, args_id);
-    validate_class_call_args(ctx, &params, &args, expr_arena)?;
+    validate_class_call_args(ctx, &params, &args, mode.copy_args, expr_arena)?;
     let ret_type = resolved.method_ret_type.clone();
-    if is_value
+    if mode.is_value
         && !matches!(
             ret_type,
             Some(VbaType::Long) | Some(VbaType::String) | Some(VbaType::Object) | Some(VbaType::Double)
@@ -407,7 +436,7 @@ fn resolve_class_call(
     }
     // A `Function` writes its result through a pointer even when the result is
     // discarded: the temporary for that and its release are not implemented.
-    if !is_value && ret_type.is_some() {
+    if !mode.is_value && ret_type.is_some() {
         return Err(LowerErrorKind::UnsupportedNode);
     }
     Ok(ClassCallPlan { obj_offset, class_sym, method_slot, params, args, ret_type })
@@ -420,11 +449,27 @@ fn is_plain_var_arg(ctx: &LowerCtx, expr_arena: &ExprArena, arg: NodeId, ty: &Vb
         && ctx.module.types.get(&arg.0) == Some(ty)
 }
 
+/// Whether the argument is passed as the address of the storage it names, so
+/// that the member writes to it. Arrays, objects and records have their own
+/// forms.
+fn passes_place(
+    ctx: &LowerCtx,
+    expr_arena: &ExprArena,
+    arg: NodeId,
+    ty: &VbaType,
+    by_val: bool,
+) -> bool {
+    !by_val
+        && !matches!(ty, VbaType::Object | VbaType::Array(_) | VbaType::UserDefined(_))
+        && is_place(ctx, arg, expr_arena)
+}
+
 /// Gate the argument list of a class-member call to the implemented shapes.
 fn validate_class_call_args(
     ctx: &LowerCtx,
     params: &[(VbaType, bool)],
     args: &[NodeId],
+    copy_args: bool,
     expr_arena: &ExprArena,
 ) -> Result<(), LowerErrorKind> {
     // TODO(not implemented): same Optional gap as `lower_call` — an omitted
@@ -442,15 +487,19 @@ fn validate_class_call_args(
     // plain same-type variable source (see `class_method_param_is_supported`'s
     // doc comment) — a literal/expression Variant argument's boxing
     // sequence is not implemented.
-    for (&arg, (ty, _)) in args.iter().zip(params) {
-        if matches!(ty, VbaType::Variant) && !is_plain_var_arg(ctx, expr_arena, arg, ty) {
+    for (&arg, (ty, by_val)) in args.iter().zip(params) {
+        if matches!(ty, VbaType::Variant)
+            && !is_plain_var_arg(ctx, expr_arena, arg, ty)
+            && (copy_args || !passes_place(ctx, expr_arena, arg, ty, *by_val))
+        {
             return Err(LowerErrorKind::UnsupportedNode);
         }
     }
     // A `String` parameter takes a string a constant or variable holds; one
     // made or converted for the call is not implemented.
-    if args.iter().zip(params).any(|(&arg, (ty, _))| {
+    if args.iter().zip(params).any(|(&arg, (ty, by_val))| {
         matches!(ty, VbaType::String)
+            && (copy_args || !passes_place(ctx, expr_arena, arg, ty, *by_val))
             && !is_held_string(ctx, unparenthesized(arg, expr_arena), expr_arena)
     }) {
         return Err(LowerErrorKind::UnsupportedNode);
@@ -541,6 +590,12 @@ fn push_plain_var_byref(off: i16, out: &mut Code) {
 /// further push follows. ByVal is impossible to write (VB6 has no array
 /// literals) and is rejected via `class_method_param_is_supported`.
 fn push_array_arg(ctx: &LowerCtx, arg: &ClassArg, out: &mut Code) -> Result<(), LowerErrorKind> {
+    // Only a fixed array is passed through a temporary holding its address; a
+    // dynamic one is already held as a reference, and passing it to a class
+    // member is not implemented.
+    if is_own_dynamic_array(ctx, arg.node) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
     let src_off = arg_var_offset(ctx, arg.node).ok_or(LowerErrorKind::UnsupportedNode)?;
     out.push(0x04);
     out.extend_from_slice(&src_off.to_le_bytes());

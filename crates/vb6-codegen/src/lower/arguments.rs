@@ -7,6 +7,7 @@
 
 use super::*;
 use super::condition::release;
+use super::assign::{variable_slot, Slot};
 use super::decl::*;
 use super::expr::*;
 use super::file_io::fixed_length;
@@ -15,9 +16,12 @@ use super::variant_operators::{
     computed_variant_address, converted_number, emit_computed_string, number_from_variant, is_computed_string, is_computed_variant, is_constant_name, is_variable,
     string_bytes,
 };
-use super::element::is_array_element;
+use super::element::{is_array_element, lower_element_reference};
 use super::assign::{class_string_read, emit_class_string_read};
 use super::stmt::{lower_converted, lower_expr_to_bytes};
+
+/// The instruction taking the address of a `Static` local.
+const STATIC_ADDRESS: usize = 0x27c;
 
 /// The push bytes of argument `i`, and the number of argument bytes it
 /// contributes (a `ByRef` argument pushes a 4-byte address). `force_value`
@@ -45,17 +49,8 @@ pub(super) fn build_call_arg(
         let code = build_byval_arg(ctx, inner, ty, place, bracketed, expr_arena)?;
         return Ok((code, call_arg_bytes(ty)));
     }
-    if place {
-        // A variable of another type is passed through a converted copy or
-        // wrapper, as is a fixed-length string: neither is implemented.
-        if Some(ty) != ctx.module.types.get(&inner.0) || fixed_length(ctx, inner).is_some() {
-            return Err(LowerErrorKind::UnsupportedNode);
-        }
-        let off = arg_var_offset(ctx, inner).ok_or(LowerErrorKind::UnsupportedNode)?;
-        let mut code = Code::new();
-        code.push(0x04);
-        code.extend_from_slice(&off.to_le_bytes());
-        return Ok((code, 4));
+    if !bracketed && is_place(ctx, inner, expr_arena) {
+        return Ok((byref_place(ctx, inner, ty, expr_arena)?, 4));
     }
     if !bracketed && !is_value_expression(ctx, inner, expr_arena) {
         return Err(LowerErrorKind::UnsupportedNode);
@@ -68,6 +63,103 @@ pub(super) fn build_call_arg(
         _ => number_by_ref(ctx, inner, ty, expr_arena)?,
     };
     Ok((code, 4))
+}
+
+/// Whether `id` names storage a procedure can write to: a variable, an array
+/// element or a record field. A bracketed expression is a value.
+pub(super) fn is_place(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
+    if is_variable(ctx, id, expr_arena) || is_array_element(ctx, id, expr_arena) {
+        return true;
+    }
+    let ExprNode::MemberAccess { base, member, bang: false, .. } = *expr_arena.get(id) else {
+        return false;
+    };
+    resolve_udt_field(ctx, id, base, member).is_ok()
+}
+
+/// Push the address of the place `id`, passed to a `ByRef` parameter of type
+/// `ty`.
+pub(super) fn byref_place(
+    ctx: &LowerCtx,
+    id: NodeId,
+    ty: &VbaType,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    // A variable of another type is passed through a converted copy or
+    // wrapper, as is a fixed-length string: neither is implemented.
+    if Some(ty) != ctx.module.types.get(&id.0) || fixed_length(ctx, id).is_some() {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    place_address(ctx, id, ty, expr_arena)
+}
+
+/// Push the address of a variable, an array element or a record field of type
+/// `ty`, which a `ByRef` parameter takes.
+fn place_address(
+    ctx: &LowerCtx,
+    id: NodeId,
+    ty: &VbaType,
+    expr_arena: &ExprArena,
+) -> Result<Code, LowerErrorKind> {
+    let mut code = Code::new();
+    if let ExprNode::Call { func, args } = *expr_arena.get(id) {
+        let mut arena = NodeArena::new();
+        let element = lower_element_reference(ctx, func, args, expr_arena, &mut arena, true)?
+            .ok_or(LowerErrorKind::UnsupportedNode)?;
+        let tag = (arena.get(element).w[0] >> 16) as u16;
+        let address = arena.alloc(NodeArena::node(0x11, tag, element.0, 0, 0, 0));
+        let mut emitter = Emitter::new(&arena);
+        emitter.emit_expr(address, 2);
+        return Ok(emitter.into_code());
+    }
+    if let ExprNode::MemberAccess { base, member, bang: false, .. } = *expr_arena.get(id) {
+        if !is_variable(ctx, id, expr_arena) {
+            let field = resolve_udt_field(ctx, id, base, member)?;
+            Slot::Frame(field.offset).emit_address(ctx, &mut code);
+            return Ok(code);
+        }
+    }
+    let resolution = ctx.module.resolutions.get(&id.0).ok_or(LowerErrorKind::Unresolved)?;
+    let local = match resolution {
+        NameResolution::Local { local_idx, .. } => Some(*local_idx),
+        _ => None,
+    };
+    // Passing a whole array to a standard procedure is not implemented.
+    if matches!(ty, VbaType::Array(_)) {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    if let Some(local_idx) = local.filter(|&idx| ctx.proc.locals[idx].is_static) {
+        let arena = NodeArena::new();
+        let mut emitter = Emitter::new(&arena);
+        emitter.emit_opcode(STATIC_ADDRESS);
+        let opcode = emitter.into_code();
+        emit_static_access(ctx, &mut code, &opcode[0..opcode.len()], ctx.static_offsets[local_idx]);
+        return Ok(code);
+    }
+    // An object is passed from the procedure's own variables only; a whole
+    // record is not implemented.
+    let supported = match ty {
+        VbaType::Object => local.is_some(),
+        VbaType::UserDefined(_) => false,
+        _ => true,
+    };
+    if !supported {
+        return Err(LowerErrorKind::UnsupportedNode);
+    }
+    let (slot, _) = variable_slot(ctx, resolution)?;
+    slot.emit_address(ctx, &mut code);
+    Ok(code)
+}
+
+/// Whether `id` names a dynamic array the procedure declares itself and keeps
+/// in its frame.
+pub(super) fn is_own_dynamic_array(ctx: &LowerCtx, id: NodeId) -> bool {
+    matches!(
+        ctx.module.resolutions.get(&id.0),
+        Some(NameResolution::Local { local_idx, .. })
+            if !ctx.proc.locals[*local_idx].is_static
+                && ctx.proc.locals[*local_idx].array_dims.is_none()
+    )
 }
 
 /// An expression that is not a place a procedure could write to.

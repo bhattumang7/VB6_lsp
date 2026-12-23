@@ -18,6 +18,10 @@ pub(super) fn is_array_element(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprAren
         })
 }
 
+/// The instruction locking an array; the one after it unlocks it.
+pub(super) const LOCK_ARRAY: usize = 0x20d;
+pub(super) const UNLOCK_ARRAY: usize = 0x20e;
+
 /// `a(i, j, …)` used for its value, or `None` when the call is something else.
 ///
 /// A `Variant` element is read as an operand of a `Variant` operator
@@ -30,7 +34,7 @@ pub(super) fn lower_array_element(
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
 ) -> Result<Option<NodeRef>, LowerErrorKind> {
-    let Some(element) = lower_element_reference(ctx, func, args_id, expr_arena, arena)? else {
+    let Some(element) = lower_element_reference(ctx, func, args_id, expr_arena, arena, false)? else {
         return Ok(None);
     };
     if arena.get(element).w[0] >> 16 == u32::from(VARIANT) {
@@ -50,7 +54,7 @@ pub(super) fn lower_variant_element_operand(
     let ExprNode::Call { func, args } = expr_arena.get(unparenthesized(id, expr_arena)) else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
-    let element = lower_element_reference(ctx, *func, *args, expr_arena, arena)?
+    let element = lower_element_reference(ctx, *func, *args, expr_arena, arena, false)?
         .ok_or(LowerErrorKind::UnsupportedNode)?;
     Ok(arena.alloc(NodeArena::node(0x11, VARIANT, element.0, 0, 0, 0)))
 }
@@ -60,12 +64,16 @@ pub(super) fn lower_variant_element_operand(
 /// The indices are pushed in order as `Long`s, then the array's address; the
 /// element is loaded by a `0x69` node, which takes the instruction for the
 /// element type, the number of indices and the use made of the element.
+///
+/// With `lock`, a dynamic array is locked until the statement ends, so that the
+/// element cannot move while a procedure holds its address.
 pub(super) fn lower_element_reference(
     ctx: &LowerCtx,
     func: NodeId,
     args_id: NodeId,
     expr_arena: &ExprArena,
     arena: &mut NodeArena,
+    lock: bool,
 ) -> Result<Option<NodeRef>, LowerErrorKind> {
     let Some(resolution) = ctx.module.resolutions.get(&func.0) else {
         return Ok(None);
@@ -101,6 +109,9 @@ pub(super) fn lower_element_reference(
         code.append(&lower_expr_to_bytes_coerced(ctx, index, expr_arena, Some(8))?);
     }
     slot.emit_address(ctx, &mut code);
+    if lock && dimensions.is_none() {
+        lock_array(ctx, &mut code)?;
+    }
     let offset = arena.alloc_code(&code);
     let address = arena.alloc(NodeArena::node(0x7e, 8, offset, code.len() as u32, 0, 0));
     let mut node = NodeArena::node(0x69, tag, address.0, 0, 0, 0);
@@ -108,4 +119,18 @@ pub(super) fn lower_element_reference(
     node.w[1] = 1;
     node.w[8] = u32::from(count);
     Ok(Some(arena.alloc(node)))
+}
+
+/// Lock the array whose address is on the stack, keeping in a temporary what
+/// the statement unlocks it by.
+fn lock_array(ctx: &LowerCtx, code: &mut Code) -> Result<(), LowerErrorKind> {
+    let mut releases = ctx.statement_releases.borrow_mut();
+    let releases = releases.as_mut().ok_or(LowerErrorKind::UnsupportedNode)?;
+    let temp = ctx.take_temp(2, false);
+    let arena = NodeArena::new();
+    let mut emitter = Emitter::new(&arena);
+    emitter.emit_opcode_with_operand(LOCK_ARRAY, temp as u16);
+    code.append(&emitter.into_code());
+    releases.locks.push(temp);
+    Ok(())
 }
