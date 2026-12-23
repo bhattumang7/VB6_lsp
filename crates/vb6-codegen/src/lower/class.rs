@@ -103,13 +103,6 @@ pub(super) fn check_procedure(proc: &BoundProc, expr_arena: &ExprArena) -> Resul
     if let Some(local) = proc.locals.iter().find(|local| local.is_static) {
         return Err(LowerErrorKind::UnsupportedNode.at(local.name_span));
     }
-    // How a `Property Let` or `Set` receives a value declared `ByRef` is not
-    // implemented.
-    if matches!(proc.kind, ProcKind::PropLet | ProcKind::PropSet) {
-        if let Some(value) = proc.params.last().filter(|param| !param.flags.by_val) {
-            return Err(LowerErrorKind::UnsupportedNode.at(value.name_span));
-        }
-    }
     Ok(())
 }
 

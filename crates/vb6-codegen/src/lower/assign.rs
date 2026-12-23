@@ -1,6 +1,7 @@
 use vb6_sema::sema::operator_types;
 use crate::constants::{Code, Constant};
 use super::*;
+use super::property::lower_property_assign;
 use super::condition::{release_all, releasing};
 use super::decl::*;
 use super::expr::*;
@@ -21,6 +22,9 @@ pub(super) fn lower_assign(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
+    if lower_property_assign(ctx, target_id, value_id, false, expr_arena, out)? {
+        return Ok(());
+    }
     // A `Variant` takes `CVar(x)` as it takes `x`.
     let value_id = match ctx.module.types.get(&target_id.0) {
         Some(VbaType::Variant) => cvar_operand(ctx, value_id, expr_arena).unwrap_or(value_id),
@@ -1102,6 +1106,9 @@ pub(super) fn lower_set_assign(
     expr_arena: &ExprArena,
     out: &mut Code,
 ) -> Result<(), LowerErrorKind> {
+    if lower_property_assign(ctx, target_id, value_id, true, expr_arena, out)? {
+        return Ok(());
+    }
     if let ExprNode::MemberAccess { base, bang, .. } = expr_arena.get(target_id) {
         let (base, bang) = (*base, *bang);
         if member_access_base_is_class(ctx.module, base) {

@@ -44,6 +44,7 @@ mod intrinsics;
 mod objects;
 mod position;
 mod project;
+mod property;
 mod result;
 mod temps;
 mod variant_operators;

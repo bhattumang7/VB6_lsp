@@ -183,7 +183,7 @@ fn lower_project_call(
 }
 
 /// The argument node ids of an `ArgList` node (empty for any other node).
-fn call_arg_list(expr_arena: &ExprArena, args_id: NodeId) -> Vec<NodeId> {
+pub(super) fn call_arg_list(expr_arena: &ExprArena, args_id: NodeId) -> Vec<NodeId> {
     match expr_arena.get(args_id) {
         ExprNode::ArgList { args } => args.clone(),
         _ => Vec::new(),
@@ -192,7 +192,7 @@ fn call_arg_list(expr_arena: &ExprArena, args_id: NodeId) -> Vec<NodeId> {
 
 /// Emit a call of a standard module's procedure with its
 /// `<constant-index><arg-bytes>` operands, or of a class's own procedure.
-fn emit_call_op(
+pub(super) fn emit_call_op(
     ctx: &LowerCtx,
     opcode: &[u8],
     callee: Constant,
@@ -246,7 +246,7 @@ pub(super) fn emit_coerced_expr_bytes(
 /// runtime into a temp, copy that owned BSTR into a string temp (0xfd 0xfe), pass the
 /// string temp, and after the call free the string temp (0x2f) and the runtime result
 /// temp (0x35). Only the single-argument Sub-call form is handled.
-fn lower_call_owned_string_arg(
+pub(super) fn lower_call_owned_string_arg(
     ctx: &LowerCtx,
     proc: &BoundProc,
     callee: Constant,

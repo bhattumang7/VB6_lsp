@@ -313,9 +313,11 @@ fn what_an_own_property_is_not_implemented_for_is_refused() {
         // A read discarded.
         ("P 1", get.to_string()),
         ("Call P(1)", get.to_string()),
-        // Writes.
-        ("P(1) = 2", format!("{get}{let_}")),
-        ("P(1) = 2", format!("{let_}{get}")),
+        // Writes: without the accessor, without all its arguments, and of
+        // `Nothing`.
+        ("P(1) = 2", get.to_string()),
+        ("P = 2", format!("{get}{let_}")),
+        ("Set P(1) = Nothing", let_.to_string()),
         ("Set Q = Nothing", set.to_string()),
         // A read where the name stands for the `Property Let` declared first.
         ("n = P(1)", format!("{let_}{get}")),
@@ -379,8 +381,6 @@ fn what_is_not_implemented_in_a_class_is_refused() {
         ("Private n As Long\nSub S()\nWith Me\n.n = 1\nEnd With\nEnd Sub\n", UnsupportedNode),
         ("Sub S()\nMe.S\nEnd Sub\n", UnsupportedNode),
         ("Sub S()\nStatic n As Long\nn = 1\nEnd Sub\n", UnsupportedNode),
-        ("Property Let P(v As Long)\nEnd Property\n", UnsupportedNode),
-        ("Property Set P(v As Object)\nEnd Property\n", UnsupportedNode),
         ("Function F() As Long()\nEnd Function\n", UnsupportedType),
         ("Private a(3) As Long\nSub S()\na(1) = 2\nEnd Sub\n", UnsupportedNode),
         ("Private a() As Long\nSub S()\nReDim a(3)\nEnd Sub\n", LowerErrorKind::Unresolved),
@@ -402,4 +402,130 @@ fn error_handling_is_that_of_any_procedure() {
     let standard = common::lower(source).module().procs[0].code.clone();
     let as_class: Vec<u8> = standard.iter().map(|&b| if b == 0x14 { 0x13 } else { b }).collect();
     assert_eq!(code, as_class);
+}
+
+/// The code of `S`, which assigns in `body`, followed by `accessors`.
+#[track_caller]
+fn assigning(body: &str, accessors: &str) -> Vec<u8> {
+    codes(&format!("Sub S()\n{body}\nEnd Sub\n{accessors}")).swap_remove(0)
+}
+
+#[test]
+fn an_assignment_to_an_own_property_calls_its_let_with_the_value_last() {
+    let one = "Property Let P(ByVal v As Long)\nEnd Property\n";
+    let two = "Property Let P(ByVal i As Long, ByVal j As Integer, ByVal v As Long)\nEnd Property\n";
+    for (body, accessors, code) in [
+        ("P = 5", one, "f5 05 00 00 00 10 20 00 00 00 13"),
+        ("Let p = 5", one, "f5 05 00 00 00 10 20 00 00 00 13"),
+        ("P(2, 3) = 5", two, "f5 05 00 00 00 f4 03 f5 02 00 00 00 10 20 00 00 00 13"),
+    ] {
+        assert_eq!(assigning(body, accessors), bytes(code), "{body}");
+    }
+}
+
+#[test]
+fn the_let_is_called_wherever_the_get_is_declared() {
+    let get = "Property Get P() As Long\nEnd Property\n";
+    let lets = "Property Let P(ByVal v As Long)\nEnd Property\n";
+    for (accessors, slot) in [(format!("{get}{lets}"), "24"), (format!("{lets}{get}"), "20")] {
+        let code = format!("f5 05 00 00 00 10 {slot} 00 00 00 13");
+        assert_eq!(assigning("P = 5", &accessors), bytes(&code));
+    }
+}
+
+#[test]
+fn the_value_is_converted_as_an_argument_of_its_parameter() {
+    let value = |ty: &str| format!("Property Let P(ByVal v As {ty})\nEnd Property\n");
+    for (ty, body, code) in [
+        ("Integer", "Dim n As Long\nP = n", "6c 78 ff e4 10 20 00 00 00 13"),
+        ("Long", "Dim n As Long\nP = n", "6c 78 ff 10 20 00 00 00 13"),
+    ] {
+        assert_eq!(assigning(body, &value(ty)), bytes(code), "{ty}");
+    }
+}
+
+#[test]
+fn a_value_declared_by_reference_is_passed_as_a_copy() {
+    let value = "Property Let P(v As Long)\nEnd Property\n";
+    assert_eq!(
+        assigning("Dim n As Long\nP = n", value),
+        bytes("6c 78 ff 59 74 ff 10 20 00 00 00 13")
+    );
+    assert_eq!(assigning("P = 5", value), bytes("f5 05 00 00 00 59 78 ff 10 20 00 00 00 13"));
+    // The index argument is passed as any argument is.
+    let indexed = "Property Let P(i As Long, v As Long)\nEnd Property\n";
+    assert_eq!(
+        assigning("Dim n As Long\nP(n) = 5", indexed),
+        bytes("f5 05 00 00 00 59 74 ff 04 78 ff 10 20 00 00 00 13")
+    );
+}
+
+#[test]
+fn strings_assigned_to_a_property_are_released_as_arguments_are() {
+    // A copy of the variable for a value declared `ByRef`.
+    let by_ref = "Property Let P(v As String)\nEnd Property\n";
+    assert_eq!(
+        assigning("Dim t As String\nP = t", by_ref),
+        bytes("6c 78 ff 43 74 ff 04 74 ff 10 20 00 00 00 2f 74 ff 13")
+    );
+    // What a runtime function made, and the copy of it that is passed.
+    let by_value = "Property Let P(ByVal v As String)\nEnd Property\n";
+    assert_eq!(
+        assigning("Dim t As String\nP = Trim(t)", by_value),
+        bytes(
+            "04 78 ff 4d 68 ff 08 40 04 58 ff 0a 00 00 08 00 04 58 ff fd fe 54 ff \
+             10 20 00 01 00 2f 54 ff 35 58 ff 13"
+        )
+    );
+}
+
+#[test]
+fn a_set_assigns_an_object_to_the_property_set() {
+    let set = "Property Set P(ByVal v As Object)\nEnd Property\n";
+    let both = format!("Property Let P(ByVal v As Variant)\nEnd Property\n{set}");
+    assert_eq!(assigning("Dim o As Object\nSet P = o", set), bytes("6c 78 ff 10 20 00 00 00 13"));
+    assert_eq!(
+        assigning("Dim o As Object\nSet P = o", &both),
+        bytes("6c 78 ff 10 24 00 00 00 13")
+    );
+}
+
+#[test]
+fn a_property_let_calls_itself_and_a_get_assigns_its_result() {
+    let lets = "Property Let P(ByVal v As Long)\nP = v\nEnd Property\n";
+    assert_eq!(codes(lets), [bytes("6c 0c 00 10 1c 00 00 00 13")]);
+    let get = "Property Get P() As Long\nP = 1\nEnd Property\n\
+               Property Let P(ByVal v As Long)\nEnd Property\n";
+    assert_eq!(
+        codes(get),
+        [bytes("f5 01 00 00 00 71 78 ff ff 2f 0c 00 04 00"), bytes("13")]
+    );
+}
+
+#[test]
+fn an_assignment_to_an_own_property_not_implemented_is_refused() {
+    let object = "Property Set P(v As Object)\nEnd Property\n";
+    let variant = "Property Set P(v As Variant)\nEnd Property\n";
+    let by_ref = "Property Let P(v As Object)\nEnd Property\n";
+    let set = "Property Set P(ByVal v As Object)\nEnd Property\n";
+    let optional = "Property Let P(Optional ByVal i As Long, ByVal v As Long)\n\
+                    End Property\n";
+    let strings = "Property Let P(i As String, v As String)\nEnd Property\n";
+    for (body, accessors) in [
+        ("Dim o As Object\nSet P = o", object),
+        ("Dim o As Object\nSet P = o", variant),
+        ("Dim o As Object\nP = o", by_ref),
+        ("Dim v As Variant\nSet P = v", set),
+        ("P = 1", set),
+        ("P = 1", optional),
+        // As the same value in brackets, or passed to a `Variant`, is.
+        ("Dim t As Variant\nP = t", "Property Let P(v As Variant)\nEnd Property\n"),
+        ("Dim t As String\nP = Trim(t)", "Property Let P(v As String)\nEnd Property\n"),
+        ("Dim t As String\nP(1) = Trim(t)", "Property Let P(ByVal i As Long, ByVal v As String)\nEnd Property\n"),
+        // Both arguments take a temporary.
+        ("P(\"a\") = \"b\"", strings),
+    ] {
+        let source = format!("Sub S()\n{body}\nEnd Sub\n{accessors}");
+        assert_eq!(refused(&source), LowerErrorKind::UnsupportedNode, "{body} {accessors}");
+    }
 }

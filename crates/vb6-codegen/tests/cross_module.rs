@@ -907,3 +907,21 @@ fn a_class_calls_and_reads_a_standard_module_as_any_module_does() {
         )]
     );
 }
+
+#[test]
+fn a_property_of_the_module_is_assigned_by_calling_its_let() {
+    let main = "Sub S()\nP = 5\nEnd Sub\nProperty Let P(ByVal v As Long)\nEnd Property\n";
+    let module = lower(main, "Sub T()\nEnd Sub\n").expect("lowers");
+    assert_eq!(
+        module.procs[0],
+        proc(&common::bytes("f5 05 00 00 00 0a 00 00 04 00 14"), &[(6, 0)])
+    );
+    assert_eq!(module.constants, [Constant::Procedure(1)]);
+}
+
+#[test]
+fn a_property_of_another_module_is_not_assigned() {
+    let main = "Sub S()\nOther.P = 5\nEnd Sub\n";
+    let other = "Public Property Let P(ByVal v As Long)\nEnd Property\n";
+    assert_eq!(lower(main, other).map(|module| module.procs.len()), Err(LowerErrorKind::UnsupportedNode));
+}
