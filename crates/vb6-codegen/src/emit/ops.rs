@@ -264,7 +264,8 @@ impl<'a> Emitter<'a> {
             return;
         }
         if kind == 0x60 || kind == 0x69 {
-            self.emit_resolved_reference(node, &n, kind as i32, mode);
+            // As an operand of this kind the node's own flags play no part.
+            self.emit_resolved_reference(node, &n, kind as i32, mode, 0);
             return;
         }
         if kind != 5 {

@@ -2784,3 +2784,45 @@ fn assignment_0x2c_whose_value_is_used_reloads_the_target() {
     e.emit_expr(node, 2);
     assert_eq!(e.into_bytes(), [0x6c, 0xf8, 0xff, 0x71, 0x74, 0x00, 0x6c, 0x74, 0x00]);
 }
+
+/// A by-value `0x60` member reference of type `Long` carrying `flags`.
+fn flagged_member_reference(a: &mut NodeArena, flags: u32) -> NodeRef {
+    let d = a.alloc(NodeArena::node(4, 0, 4, 0, 0, 0));
+    let mut n = NodeArena::node(0x60, 8, 0, 0, 0, 0x78);
+    n.w[5] = d.0;
+    n.w[1] = flags;
+    a.alloc(n)
+}
+
+fn member_reference_with_flags(flags: u32) -> Vec<u8> {
+    let mut a = NodeArena::new();
+    let node = flagged_member_reference(&mut a, flags);
+    let mut e = Emitter::new(&a).with_symbol_context(member_record_symbol());
+    e.emit_expr(node, 1);
+    e.into_bytes()
+}
+
+#[test]
+fn member_reference_load_takes_the_node_flags() {
+    // The typed-load flag selects the typed-index instruction.
+    assert_eq!(member_reference_with_flags(0x4000), opc2(0x262, 0x78));
+    // The indirect flag selects the indirect instruction.
+    assert_eq!(member_reference_with_flags(0x1000), opc2(0x1b2, 0x78));
+    // Flags the load does not look at leave the plain load.
+    assert_eq!(member_reference_with_flags(1), MEMBER_REF_0X60_BYTES);
+}
+
+#[test]
+fn member_reference_as_a_typed_operand_ignores_the_node_flags() {
+    let mut a = NodeArena::new();
+    let node = flagged_member_reference(&mut a, 0x4000);
+    let mut e = Emitter::new(&a).with_symbol_context(member_record_symbol());
+    e.emit_typed_node(node, 1);
+    assert_eq!(e.into_bytes(), MEMBER_REF_0X60_BYTES);
+}
+
+#[test]
+#[should_panic(expected = "not read through a descriptor")]
+fn member_reference_with_the_special_flag_is_refused() {
+    member_reference_with_flags(0x400);
+}

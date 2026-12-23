@@ -13,6 +13,9 @@ enum Step {
 /// Completed emission with no sub-result.
 const DONE: Step = Step::Done(0);
 
+/// Flag of a member reference node that takes it off the descriptor path.
+const SPECIAL_REFERENCE: u32 = 0x400;
+
 impl<'a> Emitter<'a> {
     // ── Node emission ────────────────────────────────────────────────────────
 
@@ -1040,25 +1043,36 @@ impl<'a> Emitter<'a> {
     // ── References / calls ───────────────────────────────────────────────────
 
     /// Member-reference coercion (cases 0x60 / 0x69): resolve the reference,
-    /// then emit it via the value-emitter with nOp = context, fFlags = 0,
-    /// nType = node[0] >> 16. For 0x69 the operator setup first traverses and
+    /// then emit it via the value-emitter with nOp = context, fFlags = the
+    /// node's flags, nType = node[0] >> 16. For 0x69 the operator setup first traverses and
     /// emits the two operands; for 0x60 the reference resolver reads the symbol
     /// heap. The resolver itself gates the member-sub-expression and
     /// method-binding sub-paths.
     fn op_member_reference(&mut self, node: NodeRef, n: &RawNode, op: i32, context: u32) -> Step {
         let n_type = (n.w[0] >> 16) as i32;
-        self.emit_resolved_reference(node, n, op, context);
+        let flags = n.w[1] & 0xffff;
+        if flags & SPECIAL_REFERENCE != 0 {
+            unimplemented!("member reference that is not read through a descriptor");
+        }
+        self.emit_resolved_reference(node, n, op, context, flags);
         Step::Done(reference_result(context as i32, n_type))
     }
 
     /// Resolve the `0x60` / `0x69` reference and emit it with operation `context`.
-    pub(super) fn emit_resolved_reference(&mut self, node: NodeRef, n: &RawNode, op: i32, context: u32) {
+    pub(super) fn emit_resolved_reference(
+        &mut self,
+        node: NodeRef,
+        n: &RawNode,
+        op: i32,
+        context: u32,
+        flags: u32,
+    ) {
         let desc = if op == 0x69 {
             self.operator_reference_descriptor(node, n)
         } else {
             self.member_reference_descriptor(node)
         };
-        self.emit_reference(&desc, context as i32, 0, (n.w[0] >> 16) as i32);
+        self.emit_reference(&desc, context as i32, flags, (n.w[0] >> 16) as i32);
     }
 
     /// Descriptor for the operator-reference (0x69) form.
