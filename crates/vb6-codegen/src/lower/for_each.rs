@@ -104,7 +104,12 @@ fn plan(
         }
         let element = element_var_type(element).ok_or(LowerErrorKind::UnsupportedType)?;
         let mut code = Code::default();
-        group.emit_address(ctx, &mut code);
+        let resolution = ctx
+            .module
+            .resolutions
+            .get(&parts.collection_id.0)
+            .ok_or(LowerErrorKind::Unresolved)?;
+        super::element::emit_array(ctx, resolution, &mut code)?;
         let mut temps = ctx.temps.borrow_mut();
         temps.hold(LONG);
         let temporary = temps.hold(LONG);

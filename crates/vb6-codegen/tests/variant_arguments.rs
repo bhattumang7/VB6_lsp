@@ -41,7 +41,7 @@ fn a_variant_variable_or_element_is_passed_as_it_is() {
         ("Call Vv(v)", "fc ed 3c ff 0a 00 00 10 00 14"),
         ("Vv mv", "fd dd 08 00 00 00 0a 00 00 10 00 14"),
         ("Vv sv", "5f 08 00 04 00 fd 7d 00 00 0a 00 00 10 00 14"),
-        ("Vv a(1)", "f5 01 00 00 00 04 28 ff fc 9d 0a 00 00 10 00 14"),
+        ("Vv a(1)", "f5 01 00 00 00 6c 28 ff fc 9d 0a 00 00 10 00 14"),
     ]);
 }
 

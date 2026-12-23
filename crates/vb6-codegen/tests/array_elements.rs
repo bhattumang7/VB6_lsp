@@ -16,15 +16,15 @@ fn check(source: &str, expected: &str) {
 #[test]
 fn an_element_of_a_one_dimensional_local_array_by_type() {
     for (ty, expected) in [
-        ("Byte", "6c 70 ff 04 78 ff fc 90 fc f0 76 ff 14"),
-        ("Integer", "6c 70 ff 04 78 ff 9d 70 76 ff 14"),
-        ("Boolean", "6c 70 ff 04 78 ff 9d 70 76 ff 14"),
-        ("Long", "6c 70 ff 04 78 ff 9e 71 74 ff 14"),
-        ("Single", "6c 70 ff 04 78 ff a0 73 74 ff 14"),
-        ("Double", "6c 6c ff 04 78 ff a1 74 70 ff 14"),
-        ("Date", "6c 6c ff 04 78 ff a1 74 70 ff 14"),
-        ("Currency", "6c 6c ff 04 78 ff 9f 72 70 ff 14"),
-        ("String", "6c 70 ff 04 78 ff 9e 43 74 ff 14"),
+        ("Byte", "6c 70 ff 6c 78 ff fc 90 fc f0 76 ff 14"),
+        ("Integer", "6c 70 ff 6c 78 ff 9d 70 76 ff 14"),
+        ("Boolean", "6c 70 ff 6c 78 ff 9d 70 76 ff 14"),
+        ("Long", "6c 70 ff 6c 78 ff 9e 71 74 ff 14"),
+        ("Single", "6c 70 ff 6c 78 ff a0 73 74 ff 14"),
+        ("Double", "6c 6c ff 6c 78 ff a1 74 70 ff 14"),
+        ("Date", "6c 6c ff 6c 78 ff a1 74 70 ff 14"),
+        ("Currency", "6c 6c ff 6c 78 ff 9f 72 70 ff 14"),
+        ("String", "6c 70 ff 6c 78 ff 9e 43 74 ff 14"),
     ] {
         check(&format!("Sub S()\nDim a() As {ty}, r As {ty}, i As Long\nr = a(i)\nEnd Sub\n"), expected);
     }
@@ -52,7 +52,7 @@ fn an_element_of_a_two_dimensional_local_array_by_type() {
     }
     check(
         "Sub S()\nDim a() As Long, r As Long\nr = a(1, 2, 3)\nEnd Sub\n",
-        "f5 01 00 00 00 f5 02 00 00 00 f5 03 00 00 00 04 78 ff a7 03 00 8a 00 00 71 74 ff 14",
+        "f5 01 00 00 00 f5 02 00 00 00 f5 03 00 00 00 6c 78 ff a7 03 00 8a 00 00 71 74 ff 14",
     );
 }
 
@@ -69,7 +69,7 @@ fn an_element_of_an_array_of_the_module() {
     ] {
         check(
             &format!("Dim a() As {ty}\nSub S()\nDim r As {ty}\nr = a(1)\nEnd Sub\n"),
-            &format!("f5 01 00 00 00 07 08 00 00 00 {store} 14"),
+            &format!("f5 01 00 00 00 94 08 00 00 00 {store} 14"),
         );
     }
     check(
@@ -83,11 +83,11 @@ fn an_element_of_an_array_of_the_module() {
 fn an_element_of_an_array_parameter() {
     check(
         "Sub S(a() As Long)\nDim r As Long\nr = a(2)\nEnd Sub\n",
-        "f5 02 00 00 00 6c 0c 00 9e 71 78 ff 14",
+        "f5 02 00 00 00 80 0c 00 9e 71 78 ff 14",
     );
     check(
         "Sub S(a() As Long)\nDim r As Long\nr = a(2, 3)\nEnd Sub\n",
-        "f5 02 00 00 00 f5 03 00 00 00 6c 0c 00 a7 02 00 8a 00 00 71 78 ff 14",
+        "f5 02 00 00 00 f5 03 00 00 00 80 0c 00 a7 02 00 8a 00 00 71 78 ff 14",
     );
 }
 
@@ -98,20 +98,20 @@ fn an_element_within_larger_expressions() {
     let declarations = "Dim a() As Long, d() As Double, s() As String, f() As Single\n\
                         Dim y As Double, t As String\n";
     for (statement, expected) in [
-        ("y = a(1)", "f5 01 00 00 00 04 78 ff 9e ec 74 64 ff 14"),
-        ("y = a(a(1))", "f5 01 00 00 00 04 78 ff 9e 04 78 ff 9e ec 74 64 ff 14"),
-        ("y = -a(1)", "f5 01 00 00 00 04 78 ff 9e b8 ec 74 64 ff 14"),
-        ("y = Abs(d(1))", "f5 01 00 00 00 04 74 ff a1 bd 74 64 ff 14"),
-        ("y = CSng(d(1))", "f5 01 00 00 00 04 74 ff a1 fc 40 74 64 ff 14"),
-        ("y = CSng(f(1))", "f5 01 00 00 00 04 6c ff a0 74 64 ff 14"),
+        ("y = a(1)", "f5 01 00 00 00 6c 78 ff 9e ec 74 64 ff 14"),
+        ("y = a(a(1))", "f5 01 00 00 00 6c 78 ff 9e 6c 78 ff 9e ec 74 64 ff 14"),
+        ("y = -a(1)", "f5 01 00 00 00 6c 78 ff 9e b8 ec 74 64 ff 14"),
+        ("y = Abs(d(1))", "f5 01 00 00 00 6c 74 ff a1 bd 74 64 ff 14"),
+        ("y = CSng(d(1))", "f5 01 00 00 00 6c 74 ff a1 fc 40 74 64 ff 14"),
+        ("y = CSng(f(1))", "f5 01 00 00 00 6c 6c ff a0 74 64 ff 14"),
         (
             "t = s(1) & s(2)",
-            "f5 01 00 00 00 04 70 ff 9e f5 02 00 00 00 04 70 ff 9e 2a 31 60 ff 14",
+            "f5 01 00 00 00 6c 70 ff 9e f5 02 00 00 00 6c 70 ff 9e 2a 31 60 ff 14",
         ),
-        ("y = Len(s(1))", "f5 01 00 00 00 04 70 ff 9e 4a ec 74 64 ff 14"),
-        ("a(1) = a(2)", "f5 02 00 00 00 04 78 ff 9e f5 01 00 00 00 04 78 ff a3 14"),
-        ("d(1) = d(2)", "f5 02 00 00 00 04 74 ff a1 f5 01 00 00 00 04 74 ff a6 14"),
-        ("d(1) = a(2)", "f5 02 00 00 00 04 78 ff 9e ec f5 01 00 00 00 04 74 ff a6 14"),
+        ("y = Len(s(1))", "f5 01 00 00 00 6c 70 ff 9e 4a ec 74 64 ff 14"),
+        ("a(1) = a(2)", "f5 02 00 00 00 6c 78 ff 9e f5 01 00 00 00 6c 78 ff a3 14"),
+        ("d(1) = d(2)", "f5 02 00 00 00 6c 74 ff a1 f5 01 00 00 00 6c 74 ff a6 14"),
+        ("d(1) = a(2)", "f5 02 00 00 00 6c 78 ff 9e ec f5 01 00 00 00 6c 74 ff a6 14"),
     ] {
         check(&format!("Sub S()\n{declarations}{statement}\nEnd Sub\n"), expected);
     }
@@ -124,13 +124,13 @@ fn an_element_as_a_variant_operand() {
     let declarations = "Dim a() As Long, s() As String, v() As Variant, q(2, 2) As Variant\n\
                         Dim x, w\n";
     for (statement, expected) in [
-        ("x = a(1)", "f5 01 00 00 00 04 78 ff 9e fd 69 1c ff fc f6 3c ff 14"),
-        ("x = w + a(1)", "04 2c ff f5 01 00 00 00 04 78 ff 9e fd 69 1c ff fb 94 0c ff fc f6 3c ff 14"),
-        ("x = w & s(1)", "04 2c ff f5 01 00 00 00 04 74 ff 9e 46 1c ff fb ef 0c ff fc f6 3c ff 14"),
-        ("x = w + v(1)", "04 2c ff f5 01 00 00 00 04 70 ff 40 fb 94 1c ff fc f6 3c ff 14"),
-        ("x = v(1) + v(2)", "f5 01 00 00 00 04 70 ff 40 f5 02 00 00 00 04 70 ff 40 fb 94 1c ff fc f6 3c ff 14"),
+        ("x = a(1)", "f5 01 00 00 00 6c 78 ff 9e fd 69 1c ff fc f6 3c ff 14"),
+        ("x = w + a(1)", "04 2c ff f5 01 00 00 00 6c 78 ff 9e fd 69 1c ff fb 94 0c ff fc f6 3c ff 14"),
+        ("x = w & s(1)", "04 2c ff f5 01 00 00 00 6c 74 ff 9e 46 1c ff fb ef 0c ff fc f6 3c ff 14"),
+        ("x = w + v(1)", "04 2c ff f5 01 00 00 00 6c 70 ff 40 fb 94 1c ff fc f6 3c ff 14"),
+        ("x = v(1) + v(2)", "f5 01 00 00 00 6c 70 ff 40 f5 02 00 00 00 6c 70 ff 40 fb 94 1c ff fc f6 3c ff 14"),
         ("x = w + q(1, 2)", "04 2c ff f5 01 00 00 00 f5 02 00 00 00 04 50 ff a8 02 00 fb 94 1c ff fc f6 3c ff 14"),
-        ("x = w & (s(1) & s(2))", "04 2c ff f5 01 00 00 00 04 74 ff 9e f5 02 00 00 00 04 74 ff 9e 2a 46 1c ff fb ef 0c ff fc f6 3c ff 35 1c ff 14"),
+        ("x = w & (s(1) & s(2))", "04 2c ff f5 01 00 00 00 6c 74 ff 9e f5 02 00 00 00 6c 74 ff 9e 2a 46 1c ff fb ef 0c ff fc f6 3c ff 35 1c ff 14"),
     ] {
         check(&format!("Sub S()\n{declarations}{statement}\nEnd Sub\n"), expected);
     }
@@ -170,14 +170,14 @@ fn an_element_store_by_type_and_number_of_dimensions() {
         check(
             &format!("Sub S()\nDim a() As {ty}\na(1) = a(2)\nEnd Sub\n"),
             &format!(
-                "f5 02 00 00 00 04 78 ff {load} f5 01 00 00 00 04 78 ff {store} 14"
+                "f5 02 00 00 00 6c 78 ff {load} f5 01 00 00 00 6c 78 ff {store} 14"
             ),
         );
         check(
             &format!("Sub S()\nDim a() As {ty}\na(1, 2) = a(3, 4)\nEnd Sub\n"),
             &format!(
-                "f5 03 00 00 00 f5 04 00 00 00 04 78 ff a7 02 00 {two_load} 00 00 \
-                 f5 01 00 00 00 f5 02 00 00 00 04 78 ff a7 02 00 {two_store} 00 00 14"
+                "f5 03 00 00 00 f5 04 00 00 00 6c 78 ff a7 02 00 {two_load} 00 00 \
+                 f5 01 00 00 00 f5 02 00 00 00 6c 78 ff a7 02 00 {two_store} 00 00 14"
             ),
         );
     }
@@ -263,12 +263,27 @@ fn a_string_or_variant_element_store_into_an_array_of_the_module() {
     }
 }
 
+/// A dynamic array's variable holds a reference to the array, so a store loads
+/// it: from the module's data, or through the address an array parameter is.
+#[test]
+fn an_element_store_into_a_dynamic_array_of_the_module_or_a_parameter() {
+    for (declaration, header, array) in
+        [("Dim a() As Long", "Sub S()", "94 08 00 00 00"), ("", "Sub S(a() As Long)", "80 0c 00")]
+    {
+        check(
+            &format!("{declaration}\n{header}\na(1) = 2\nEnd Sub\n"),
+            &format!("f5 02 00 00 00 f5 01 00 00 00 {array} a3 14"),
+        );
+        check(
+            &format!("{declaration}\n{header}\na(1, 2) = 3\nEnd Sub\n"),
+            &format!("f5 03 00 00 00 f5 01 00 00 00 f5 02 00 00 00 {array} a7 02 00 8f 00 00 14"),
+        );
+    }
+}
+
 #[test]
 fn element_stores_into_arrays_of_the_module_that_are_not_made() {
     for (source, error) in [
-        // Dynamic arrays of the module and array parameters.
-        ("Dim a() As Long\nSub S()\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
-        ("Sub S(a() As Long)\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedNode),
         ("Dim a(3) As String * 4\nSub S()\na(1) = \"x\"\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         ("Dim a(3) As Object\nSub S()\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedType),
         ("Type T\nn As Long\nEnd Type\nDim a(3) As T\nSub S()\na(1) = 2\nEnd Sub\n", LowerErrorKind::UnsupportedType),

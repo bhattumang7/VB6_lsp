@@ -77,24 +77,24 @@ fn an_element_of_a_dynamic_array_locks_it_until_the_statement_ends() {
         (
             "Dim a() As Long",
             "Rl a(1)",
-            "f5 01 00 00 00 04 78 ff 2e 74 ff 40 0a 00 00 04 00 2d 74 ff 14",
+            "f5 01 00 00 00 6c 78 ff 2e 74 ff 40 0a 00 00 04 00 2d 74 ff 14",
         ),
         (
             "Dim a() As Long",
             "Rl a(1, 2)",
-            "f5 01 00 00 00 f5 02 00 00 00 04 78 ff 2e 74 ff a8 02 00 0a 00 00 04 00 2d 74 ff 14",
+            "f5 01 00 00 00 f5 02 00 00 00 6c 78 ff 2e 74 ff a8 02 00 0a 00 00 04 00 2d 74 ff 14",
         ),
-        ("", "Rl ma(1)", "f5 01 00 00 00 07 08 00 18 00 2e 78 ff 40 0a 00 00 04 00 2d 78 ff 14"),
-        ("", "Rl pa(1)", "f5 01 00 00 00 6c 14 00 2e 78 ff 40 0a 00 00 04 00 2d 78 ff 14"),
+        ("", "Rl ma(1)", "f5 01 00 00 00 94 08 00 18 00 2e 78 ff 40 0a 00 00 04 00 2d 78 ff 14"),
+        ("", "Rl pa(1)", "f5 01 00 00 00 80 14 00 2e 78 ff 40 0a 00 00 04 00 2d 78 ff 14"),
         (
             "Dim a() As String",
             "Rs a(1)",
-            "f5 01 00 00 00 04 78 ff 2e 74 ff 40 0a 00 00 04 00 2d 74 ff 14",
+            "f5 01 00 00 00 6c 78 ff 2e 74 ff 40 0a 00 00 04 00 2d 74 ff 14",
         ),
         (
             "Dim a() As Variant",
             "Rv a(1)",
-            "f5 01 00 00 00 04 78 ff 2e 74 ff 40 0a 00 00 04 00 2d 74 ff 14",
+            "f5 01 00 00 00 6c 78 ff 2e 74 ff 40 0a 00 00 04 00 2d 74 ff 14",
         ),
     ]);
 }
@@ -105,7 +105,7 @@ fn an_element_that_cannot_move_or_is_copied_locks_nothing() {
     check(&[
         ("Dim a(3) As Long", "Rl a(1)", "f5 01 00 00 00 04 64 ff 40 0a 00 00 04 00 14"),
         ("", "Rl mf(1)", "f5 01 00 00 00 07 08 00 20 00 40 0a 00 00 04 00 14"),
-        ("Dim a() As Long", "Rl (a(1))", "f5 01 00 00 00 04 78 ff 9e 59 74 ff 0a 00 00 04 00 14"),
+        ("Dim a() As Long", "Rl (a(1))", "f5 01 00 00 00 6c 78 ff 9e 59 74 ff 0a 00 00 04 00 14"),
     ]);
 }
 
@@ -117,13 +117,13 @@ fn several_locks_are_undone_in_the_order_taken() {
         (
             "Dim a() As Long",
             "R2 a(1), a(2)",
-            "f5 02 00 00 00 04 78 ff 2e 70 ff 40 f5 01 00 00 00 04 78 ff 2e 74 ff 40 \
+            "f5 02 00 00 00 6c 78 ff 2e 70 ff 40 f5 01 00 00 00 6c 78 ff 2e 74 ff 40 \
              0a 00 00 08 00 2d 74 ff 2d 70 ff 14",
         ),
         (
             "Dim a() As Long, b() As Long",
             "Rl a(N(b(1)))",
-            "f5 01 00 00 00 04 74 ff 2e 70 ff 40 5e 00 00 04 00 04 78 ff 2e 6c ff 40 \
+            "f5 01 00 00 00 6c 74 ff 2e 70 ff 40 5e 00 00 04 00 6c 78 ff 2e 6c ff 40 \
              0a 01 00 04 00 2d 70 ff 2d 6c ff 14",
         ),
     ]);
@@ -135,12 +135,12 @@ fn a_lock_is_undone_after_the_result_is_stored_and_before_a_branch() {
         (
             "Dim a() As Long, l As Long",
             "l = N(a(1))",
-            "f5 01 00 00 00 04 78 ff 2e 70 ff 40 5e 00 00 04 00 71 74 ff 2d 70 ff 14",
+            "f5 01 00 00 00 6c 78 ff 2e 70 ff 40 5e 00 00 04 00 71 74 ff 2d 70 ff 14",
         ),
         (
             "Dim a() As Long",
             "If N(a(1)) > 0 Then\nEnd If",
-            "f5 01 00 00 00 04 78 ff 2e 74 ff 40 5e 00 00 04 00 f5 00 00 00 00 db 2d 74 ff \
+            "f5 01 00 00 00 6c 78 ff 2e 74 ff 40 5e 00 00 04 00 f5 00 00 00 00 db 2d 74 ff \
              1c 1d 00 14",
         ),
     ]);
@@ -284,7 +284,7 @@ fn a_method_writes_to_the_variable_or_element_passed() {
             VbaType::Long,
             "Dim a() As Long",
             "c.M a(1)",
-            "f5 01 00 00 00 04 74 ff 2e 70 ff 40 04 78 ff 24 00 00 0d 1c 00 01 00 2d 70 ff 14",
+            "f5 01 00 00 00 6c 74 ff 2e 70 ff 40 04 78 ff 24 00 00 0d 1c 00 01 00 2d 70 ff 14",
         ),
     ] {
         assert_eq!(
@@ -301,7 +301,7 @@ fn a_method_statement_in_brackets_passes_a_copy_of_an_element() {
     assert_eq!(
         method_call(&[VbaType::Long], "Dim a() As Long", "c.M(a(1))"),
         Ok(bytes(
-            "f5 01 00 00 00 04 74 ff 9e 59 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 14"
+            "f5 01 00 00 00 6c 74 ff 9e 59 70 ff 04 78 ff 24 00 00 0d 1c 00 01 00 14"
         ))
     );
 }

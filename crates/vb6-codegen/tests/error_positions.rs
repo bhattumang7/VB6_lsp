@@ -55,7 +55,10 @@ fn a_parameter_array_is_reported_at_the_parameter() {
 #[test]
 fn module_data_that_is_too_large_has_no_position() {
     assert_eq!(
-        refusal("Private a As String * 32000\nPrivate b As Long\nPrivate c As String * 32000\n"),
+        refusal(
+            "Private Type R\ns As String * 32000\nEnd Type\n\
+             Private a As R\nPrivate b As Long\nPrivate c As R\n"
+        ),
         (LowerErrorKind::DataTooLarge, None)
     );
 }

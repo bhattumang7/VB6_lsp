@@ -6,6 +6,9 @@ use super::expr::unparenthesized;
 use super::stmt::lower_expr_to_bytes_coerced;
 use super::variant_operators::VARIANT;
 
+/// The type code of `Long`.
+const LONG: usize = 8;
+
 /// Whether `id` is an element of an array variable.
 pub(super) fn is_array_element(ctx: &LowerCtx, id: NodeId, expr_arena: &ExprArena) -> bool {
     let ExprNode::Call { func, args } = expr_arena.get(unparenthesized(id, expr_arena)) else {
@@ -59,9 +62,37 @@ pub(super) fn lower_variant_element_operand(
     Ok(arena.alloc(NodeArena::node(0x11, VARIANT, element.0, 0, 0, 0)))
 }
 
+/// The number of dimensions an array variable declares. A dynamic array and an
+/// array parameter declare none.
+fn declared_dimensions(ctx: &LowerCtx, resolution: &NameResolution) -> Option<u16> {
+    match resolution {
+        NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].array_dims,
+        other => ctx.module_variable(other).and_then(|(variable, _)| variable.array_dims),
+    }
+}
+
+/// Push the array `resolution` names, as the instructions working on its
+/// elements take it. An array of declared size is held in the variable itself,
+/// so that is the variable's address. A dynamic array's variable holds a
+/// reference to the array, so that is what the variable holds; an array
+/// parameter is such a variable passed by reference.
+pub(super) fn emit_array(
+    ctx: &LowerCtx,
+    resolution: &NameResolution,
+    out: &mut Code,
+) -> Result<(), LowerErrorKind> {
+    let (slot, _) = variable_slot(ctx, resolution)?;
+    if declared_dimensions(ctx, resolution).is_some() {
+        slot.emit_address(ctx, out);
+    } else {
+        slot.emit_value(ctx, LONG, out);
+    }
+    Ok(())
+}
+
 /// The reference to an element of an array variable.
 ///
-/// The indices are pushed in order as `Long`s, then the array's address; the
+/// The indices are pushed in order as `Long`s, then the array; the
 /// element is loaded by a `0x69` node, which takes the instruction for the
 /// element type, the number of indices and the use made of the element.
 ///
@@ -78,21 +109,17 @@ pub(super) fn lower_element_reference(
     let Some(resolution) = ctx.module.resolutions.get(&func.0) else {
         return Ok(None);
     };
-    let Ok((slot, VbaType::Array(element))) = variable_slot(ctx, resolution) else {
+    let Ok((_, VbaType::Array(element))) = variable_slot(ctx, resolution) else {
         return Ok(None);
     };
     let ExprNode::ArgList { args } = expr_arena.get(args_id) else {
         return Err(LowerErrorKind::UnsupportedNode);
     };
-    // The declared number of dimensions and, for `String * n`, the length.
-    let (dimensions, fixed_length) = match resolution {
-        NameResolution::Local { local_idx, .. } => {
-            let local = &ctx.proc.locals[*local_idx];
-            (local.array_dims, local.fixed_string_len)
-        }
-        other => ctx
-            .module_variable(other)
-            .map_or((None, None), |(variable, _)| (variable.array_dims, variable.fixed_string_len)),
+    let dimensions = declared_dimensions(ctx, resolution);
+    // The length, for `String * n`.
+    let fixed_length = match resolution {
+        NameResolution::Local { local_idx, .. } => ctx.proc.locals[*local_idx].fixed_string_len,
+        other => ctx.module_variable(other).and_then(|(variable, _)| variable.fixed_string_len),
     };
     // `a()` names the whole array.
     if args.is_empty() || dimensions.is_some_and(|d| usize::from(d) != args.len()) {
@@ -108,7 +135,7 @@ pub(super) fn lower_element_reference(
     for &index in args {
         code.append(&lower_expr_to_bytes_coerced(ctx, index, expr_arena, Some(8))?);
     }
-    slot.emit_address(ctx, &mut code);
+    emit_array(ctx, resolution, &mut code)?;
     if lock && dimensions.is_none() {
         lock_array(ctx, &mut code)?;
     }
@@ -121,7 +148,7 @@ pub(super) fn lower_element_reference(
     Ok(Some(arena.alloc(node)))
 }
 
-/// Lock the array whose address is on the stack, keeping in a temporary what
+/// Lock the array on the stack, keeping in a temporary what
 /// the statement unlocks it by.
 fn lock_array(ctx: &LowerCtx, code: &mut Code) -> Result<(), LowerErrorKind> {
     let mut releases = ctx.statement_releases.borrow_mut();

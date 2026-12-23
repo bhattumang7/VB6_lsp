@@ -4,7 +4,6 @@ mod common;
 
 use common::*;
 use vb6_compile::*;
-use vb6_sema::sema::VbaType;
 
 fn refused(source: &Source, adjust: impl FnOnce(&mut ModuleSource<'_>)) -> CompileError {
     let mut module = source.module();
@@ -35,8 +34,13 @@ fn a_module_that_states_binary_comparison_compiles_like_one_that_does_not() {
 fn a_long_fixed_length_string() {
     for text in ["Dim t As String * 65\n", "Sub S()\n    Dim t As String * 65\nEnd Sub\n"] {
         let source = parse("Module1", text);
-        let expected = Unsupported::VariableType { module: module(), vba_type: VbaType::String };
-        assert_eq!(unsupported(refused(&source, |_| {})), expected);
+        match refused(&source, |_| {}) {
+            CompileError::Lower { module: name, error } => assert_eq!(
+                (name, format!("{:?}", error.kind)),
+                (module(), "UnsupportedType".to_owned())
+            ),
+            other => panic!("{other:?}"),
+        }
     }
 }
 

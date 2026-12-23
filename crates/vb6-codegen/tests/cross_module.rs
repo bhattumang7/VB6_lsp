@@ -1038,8 +1038,19 @@ fn an_element_of_another_modules_fixed_array_is_stored() {
         let code = [0xf5, 2, 0, 0, 0, 0xf5, 1, 0, 0, 0, 0x05, 0, 0, 0xa3, 0x14];
         assert_eq!(module.procs, [proc(&code, &[(11, 0)])], "{statement}");
     }
-    assert_eq!(
-        lower("Sub S()\nvalues(1) = 2\nEnd Sub\n", "Public values() As Long\n"),
-        Err(LowerErrorKind::UnsupportedNode)
-    );
+}
+
+/// A dynamic array of another module is named by what its variable holds, which
+/// is loaded.
+#[test]
+fn an_element_of_another_modules_dynamic_array_loads_the_array_first() {
+    for (statement, code) in [
+        ("values(1) = 2", [0xf5, 2, 0, 0, 0, 0xf5, 1, 0, 0, 0, 0x76, 0, 0, 0xa3, 0x14]),
+        ("Other.values(1) = 2", [0xf5, 2, 0, 0, 0, 0xf5, 1, 0, 0, 0, 0x76, 0, 0, 0xa3, 0x14]),
+    ] {
+        let module = lower(&format!("Sub S()\n{statement}\nEnd Sub\n"), "Public values() As Long\n")
+            .expect(statement);
+        assert_eq!(module.constants, [variable(0)], "{statement}");
+        assert_eq!(module.procs, [proc(&code, &[(11, 0)])], "{statement}");
+    }
 }

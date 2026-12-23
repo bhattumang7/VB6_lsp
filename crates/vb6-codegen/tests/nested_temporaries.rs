@@ -238,7 +238,7 @@ fn a_class_method_call_makes_its_values_before_taking_the_temporaries_it_passes(
         (
             false,
             "c.M 6, d(1)",
-            "f5 01 00 00 00 04 54 ff 2e 4c ff 40 f5 06 00 00 00 59 50 ff 04 78 ff 24 00 00 0d 1c 00 \
+            "f5 01 00 00 00 6c 54 ff 2e 4c ff 40 f5 06 00 00 00 59 50 ff 04 78 ff 24 00 00 0d 1c 00 \
              01 00 2d 4c ff 14",
         ),
         (

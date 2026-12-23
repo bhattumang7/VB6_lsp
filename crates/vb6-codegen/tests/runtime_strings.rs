@@ -64,7 +64,7 @@ fn a_dollar_result_is_kept_in_a_string_temporary_by_what_uses_it() {
         ("s = Space$(2) + t", "f5 02 00 00 00 0b 00 00 04 00 23 50 ff 6c 70 ff 2a 31 74 ff 2f 50 ff 14"),
         ("l = Len(Chr$(1))", "f5 01 00 00 00 0b 00 00 04 00 23 50 ff 4a 71 6c ff 2f 50 ff 14"),
         ("r = s = Chr$(1)", "6c 74 ff f5 01 00 00 00 0b 00 00 04 00 23 50 ff fb 30 70 56 ff 2f 50 ff 14"),
-        ("a(1) = Trim$(s)", "6c 74 ff 0b 00 00 04 00 23 50 ff f5 01 00 00 00 04 78 ff 3b 2f 50 ff 14"),
+        ("a(1) = Trim$(s)", "6c 74 ff 0b 00 00 04 00 23 50 ff f5 01 00 00 00 6c 78 ff 3b 2f 50 ff 14"),
     ] {
         check(statement, expected);
     }

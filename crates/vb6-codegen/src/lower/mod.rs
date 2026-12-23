@@ -767,7 +767,11 @@ fn layout_frame_local<'m>(
             return Err(LowerErrorKind::UnsupportedType);
         }
         // A fixed-length string (`As String * n`) holds an inline Unicode
-        // buffer of `n` chars = 2*n bytes.
+        // buffer of `n` chars = 2*n bytes. A longer one is held elsewhere,
+        // which is not implemented.
+        if n > data::LONGEST_INLINE_STRING {
+            return Err(LowerErrorKind::UnsupportedType);
+        }
         let size = 2 * (n as i16);
         return Ok((frame.declare_anon_bytes(size), None));
     }

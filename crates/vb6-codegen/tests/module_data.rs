@@ -174,8 +174,11 @@ fn a_member_bound_that_is_not_a_literal_is_refused() {
 #[test]
 fn data_past_the_block_limit_is_refused() {
     let lowered = lower(concat!(
-        "Dim a As String * 32000\n",
-        "Dim b As String * 32000\n",
+        "Type R\n",
+        "  s As String * 32000\n",
+        "End Type\n",
+        "Dim a As R\n",
+        "Dim b As R\n",
     ));
     assert_eq!(lowered.result.as_ref().err(), Some(&LowerErrorKind::DataTooLarge));
 }

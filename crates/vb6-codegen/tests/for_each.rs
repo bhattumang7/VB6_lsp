@@ -48,7 +48,7 @@ fn an_array_loop_names_the_element_type_on_entry_and_on_next() {
     ] {
         let source = format!("Sub S()\nDim v, a() As {element}\nFor Each v In a\nNext\nEnd Sub\n");
         let code = format!(
-            "04 68 ff 04 6c ff fe 76 60 ff {var_type} 00 19 00 \
+            "6c 68 ff 04 6c ff fe 76 60 ff {var_type} 00 19 00 \
              04 6c ff fe 77 60 ff {var_type} 00 0e 00 14"
         );
         assert_eq!(
@@ -70,18 +70,33 @@ fn a_fixed_array_is_walked_the_same_way() {
 }
 
 #[test]
-fn a_byref_array_pushes_the_pointer_it_holds() {
+fn an_array_parameter_gives_the_array_its_variable_holds() {
     check_module(
         "Sub S(a() As Long)\nDim v\nFor Each v In a\nNext\nEnd Sub\n",
-        "6c 0c 00 04 6c ff fe 76 64 ff 03 00 19 00 04 6c ff fe 77 64 ff 03 00 0e 00 14",
+        "80 0c 00 04 6c ff fe 76 64 ff 03 00 19 00 04 6c ff fe 77 64 ff 03 00 0e 00 14",
     );
+}
+
+/// A module's dynamic array holds a reference to the array, which is loaded; a
+/// fixed one is the array itself, so its address is pushed.
+#[test]
+fn an_array_of_the_module_is_walked() {
+    for (declaration, array) in [("a() As Long", "94 08 00 00 00"), ("a(3) As Long", "07 08 00 04 00")] {
+        check_module(
+            &format!("Dim {declaration}\nSub S()\nDim v\nFor Each v In a\nNext\nEnd Sub\n"),
+            &format!(
+                "{array} 04 6c ff fe 76 64 ff 03 00 1b 00 \
+                 04 6c ff fe 77 64 ff 03 00 10 00 14"
+            ),
+        );
+    }
 }
 
 #[test]
 fn a_module_level_control_variable() {
     check_module(
         "Dim m\nSub S()\nDim a() As Long\nFor Each m In a\nNext\nEnd Sub\n",
-        "04 78 ff 07 08 00 00 00 fe 76 70 ff 03 00 1d 00 \
+        "6c 78 ff 07 08 00 00 00 fe 76 70 ff 03 00 1d 00 \
          07 08 00 00 00 fe 77 70 ff 03 00 10 00 14",
     );
 }
@@ -90,7 +105,7 @@ fn a_module_level_control_variable() {
 fn exit_for_leaves_an_array_loop() {
     check(
         "Dim v, a() As String\nFor Each v In a\nExit For\nNext",
-        "04 68 ff 04 6c ff fe 76 60 ff 08 00 1f 00 fd ce 60 ff 1f 00 \
+        "6c 68 ff 04 6c ff fe 76 60 ff 08 00 1f 00 fd ce 60 ff 1f 00 \
          04 6c ff fe 77 60 ff 08 00 0e 00 14",
         -160,
         &[held(TemporaryKind::Long, &[-156, -160])],
@@ -101,8 +116,8 @@ fn exit_for_leaves_an_array_loop() {
 fn nested_loops_hold_their_own_temporaries() {
     check(
         "Dim v, w, a() As Long, b() As Long\nFor Each v In a\nFor Each w In b\nNext\nNext",
-        "04 58 ff 04 6c ff fe 76 4c ff 03 00 32 00 \
-         04 54 ff 04 5c ff fe 76 44 ff 03 00 27 00 \
+        "6c 58 ff 04 6c ff fe 76 4c ff 03 00 32 00 \
+         6c 54 ff 04 5c ff fe 76 44 ff 03 00 27 00 \
          04 5c ff fe 77 44 ff 03 00 1c 00 \
          04 6c ff fe 77 4c ff 03 00 0e 00 14",
         -188,
@@ -184,7 +199,7 @@ fn exit_for_leaves_the_innermost_for_of_either_kind() {
     check(
         "Dim v, a() As Long, i As Integer\nFor i = 1 To 2\nFor Each v In a\nExit For\nNext\nNext",
         "f4 01 04 66 ff f4 02 fe 63 62 ff 34 00 \
-         04 68 ff 04 6c ff fe 76 58 ff 03 00 2c 00 fd ce 58 ff 2c 00 04 6c ff fe 77 58 ff 03 00 1b 00 \
+         6c 68 ff 04 6c ff fe 76 58 ff 03 00 2c 00 fd ce 58 ff 2c 00 04 6c ff fe 77 58 ff 03 00 1b 00 \
          04 66 ff 64 62 ff 0d 00 14",
         -168,
         &[held(TemporaryKind::Short, &[-156, -158]), held(TemporaryKind::Long, &[-164, -168])],

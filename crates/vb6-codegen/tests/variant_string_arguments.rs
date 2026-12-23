@@ -50,8 +50,8 @@ fn a_variable_or_record_field_for_a_by_value_string() {
 #[test]
 fn an_array_element_for_a_by_value_string() {
     check(&[
-        ("Ts q(1)", "f5 01 00 00 00 04 60 ff fc 96 fd fe 2c ff 0a 00 00 04 00 2f 2c ff 14"),
-        ("Ts (q(1))", "f5 01 00 00 00 04 60 ff fc 96 fd fe 2c ff 0a 00 00 04 00 2f 2c ff 14"),
+        ("Ts q(1)", "f5 01 00 00 00 6c 60 ff fc 96 fd fe 2c ff 0a 00 00 04 00 2f 2c ff 14"),
+        ("Ts (q(1))", "f5 01 00 00 00 6c 60 ff fc 96 fd fe 2c ff 0a 00 00 04 00 2f 2c ff 14"),
         ("Ts f(1)", "f5 01 00 00 00 04 48 ff fc 96 fd fe 2c ff 0a 00 00 04 00 2f 2c ff 14"),
     ]);
 }
@@ -64,7 +64,7 @@ fn a_computed_variant_for_a_by_value_string() {
         ("Ts v + 1", "04 64 ff 28 20 ff 01 00 fb 94 10 ff fd fe 0c ff 0a 00 00 04 00 2f 0c ff 35 10 ff 14"),
         (
             "Ts q(1) + 1",
-            "f5 01 00 00 00 04 60 ff 40 28 20 ff 01 00 fb 94 10 ff fd fe 0c ff 0a 00 00 04 00 \
+            "f5 01 00 00 00 6c 60 ff 40 28 20 ff 01 00 fb 94 10 ff fd fe 0c ff 0a 00 00 04 00 \
              2f 0c ff 35 10 ff 14",
         ),
         ("Ts v & s", "04 64 ff 6c 78 ff 46 20 ff fb ef 10 ff fd fe 0c ff 0a 00 00 04 00 2f 0c ff 35 10 ff 14"),
@@ -78,7 +78,7 @@ fn a_variant_for_the_string_of_a_runtime_function() {
         ("s = UCase$(v)", "04 64 ff fd fe 2c ff 0b 00 00 04 00 31 78 ff 2f 2c ff 14"),
         ("s = LCase$(v)", "04 64 ff fd fe 2c ff 0b 00 00 04 00 31 78 ff 2f 2c ff 14"),
         ("s = UCase$(z)", "5f 08 00 04 00 06 00 00 fd fe 2c ff 0b 00 00 04 00 31 78 ff 2f 2c ff 14"),
-        ("s = UCase$(q(1))", "f5 01 00 00 00 04 60 ff fc 96 fd fe 2c ff 0b 00 00 04 00 31 78 ff 2f 2c ff 14"),
+        ("s = UCase$(q(1))", "f5 01 00 00 00 6c 60 ff fc 96 fd fe 2c ff 0b 00 00 04 00 31 78 ff 2f 2c ff 14"),
         (
             "s = UCase$(v + 1)",
             "04 64 ff 28 20 ff 01 00 fb 94 10 ff fd fe 0c ff 0b 00 00 04 00 31 78 ff 2f 0c ff 35 10 ff 14",
@@ -94,7 +94,7 @@ fn a_string_made_of_a_variant_for_a_by_reference_string() {
         ("Rs (z)", "5f 08 00 04 00 06 00 00 fc 02 fd c7 2c ff 0a 00 00 04 00 2f 2c ff 14"),
         ("Rs (m)", "07 08 00 00 00 fc 02 fd c7 2c ff 0a 00 00 04 00 2f 2c ff 14"),
         ("Rs (r.v)", "04 34 ff fc 02 fd c7 2c ff 0a 00 00 04 00 2f 2c ff 14"),
-        ("Rs (q(1))", "f5 01 00 00 00 04 60 ff fc 96 fc 02 fd c7 2c ff 0a 00 00 04 00 2f 2c ff 14"),
+        ("Rs (q(1))", "f5 01 00 00 00 6c 60 ff fc 96 fc 02 fd c7 2c ff 0a 00 00 04 00 2f 2c ff 14"),
         ("Rs (f(1))", "f5 01 00 00 00 04 48 ff fc 96 fc 02 fd c7 2c ff 0a 00 00 04 00 2f 2c ff 14"),
         (
             "Rs v + 1",
